@@ -6,13 +6,13 @@ real native widgets: UIKit on iOS and Android Views on Android.
 ```
 crates/nilk           facade: `use nilk::prelude::*;`
 crates/nilk-core      reactive system, components/hooks, virtual tree, diff, scheduler, Backend trait
-crates/nilk-macros    rsx! and #[component] (code generation)
-crates/nilk-rsx       rsx! syntax tree + parser (shared with future hot reload)
+crates/nilk-macros    ui!, text! and #[component] (code generation)
+crates/nilk-syntax    ui! syntax tree + parser (shared with future hot reload)
 crates/nilk-test      MockBackend that records operations, TestApp harness
 crates/nilk-android   Backend over JNI (jni 0.21)
 crates/nilk-ios       Backend over UIKit (objc2 0.6 / objc2-ui-kit 0.3)
 examples/counter      Phase 2 demo (default app)
-examples/hello        Phase 1 demo, ported to rsx!
+examples/hello        Phase 1 demo, ported to ui!
 platforms/android     Gradle project: NilkActivity + NilkTapListener (Kotlin)
 platforms/ios         XcodeGen spec: AppDelegate + SceneDelegate (Swift)
 scripts/              build-android.sh, build-ios.sh
@@ -38,7 +38,7 @@ now `examples/hello` (`APP=hello`), and it runs unchanged on both platforms.
 |---|---|---|
 | Shell → Rust | `NilkActivity.onCreate` → `nativeStart(activity)` | `SceneDelegate.scene(_:willConnectTo:)` → `nilk_start(scene)` |
 | Teardown | `onDestroy` → `nativeStop()` | `sceneDidDisconnect` → `nilk_stop()` |
-| Tap → Rust | `NilkTapListener.onClick` → `nativeOnTap(viewId)` | Rust-defined Obj-C class `NilkTapTarget` (`onTap:`) |
+| Tap → Rust | `NilkTapListener.onClick` → `nativeOnTap(viewId)` | Rust-defined Obj-C class `NilkPressTarget` (`onTap:`) |
 | Root container | vertical `LinearLayout` (`setContentView`) | the root view controller's view, with frames stacked vertically |
 | Object handles | JNI `GlobalRef` per view | `Retained<_>` per view, window and tap target |
 | Logging | `android_logger` → Logcat, tag `nilk` | `oslog` → unified log, subsystem `dev.nilk` |
@@ -75,7 +75,7 @@ panic and return, so a panic never unwinds into Kotlin or Swift.
 - **Android:** every view is held in a `GlobalRef`. `nativeStop` drops the
   table, which deletes every global ref.
 - **iOS:** `UIControl` does not retain its targets, so Rust owns each
-  `NilkTapTarget`. Before releasing them, Rust detaches them from their
+  `NilkPressTarget`. Before releasing them, Rust detaches them from their
   buttons.
 - Every `unsafe` block has a `// SAFETY:` comment.
 
@@ -236,32 +236,142 @@ stderr, which the Xcode console shows and Console.app does not.
 
 ## Phase 2 — Core runtime
 
-Apps describe their UI declaratively with components and reactive state.
-Nilk keeps a virtual tree. When state changes it re-renders only the
-components that read that state, diffs their new output against the old,
-and sends the smallest set of changes to the native widgets through
-`Backend`.
+Apps describe their UI as a tree of widgets, built from components and
+reactive state. Nilk keeps a virtual tree. When state changes it re-renders
+only the components that read that state, diffs their new output against
+the old, and sends the smallest set of changes to the native widgets
+through `Backend`. The app code is the same on Android and iOS.
+
+### One widget API, two syntaxes
+
+Every widget is a builder: `new(required args)`, then snake_case setters,
+then `Into<Widget>`. `ui!` is a shorter way to write the same builder
+calls. It has no features of its own, so anything written in `ui!` can be
+written with builders.
 
 ```rust
 use nilk::prelude::*;
 
 #[component]
-fn Counter(start: i32) -> Element {
+fn Counter(start: i32) -> Widget {
     let mut count = use_signal(|| start);
-    rsx! {
-        View {
-            Text { "Count: {count}" }
-            Button { label: "+1", on_tap: move |_| count += 1 }
-            if count.get() > 5 {
-                Text { "That's a lot of taps" }
-            }
-        }
+    ui! {
+        Column(children: [
+            Text("Count: {count}"),
+            Button(label: "+1", on_pressed: move |_| count += 1),
+            if count() > 5 { Text("That's a lot of presses") },
+        ])
     }
+}
+
+// The same component with builders:
+#[component]
+fn CounterBuilders(start: i32) -> Widget {
+    let mut count = use_signal(|| start);
+    Column::new()
+        .children(widgets![
+            text!("Count: {count}"),
+            Button::new().label("+1").on_pressed(move |_| count += 1),
+            (count() > 5).then(|| Text::new("That's a lot of presses")),
+        ])
+        .into()
 }
 ```
 
-`examples/counter` is the full demo: +1, −1 and Reset buttons, a message
-shown above 5, and a keyed list of taps that you can add to and clear.
+`crates/nilk/tests/widgets.rs` checks that these two emit identical native
+operations, and `examples/counter` contains the whole demo app written
+both ways, with a test that compares them op for op.
+
+**Built-in widgets**
+
+| Widget | Builder | `ui!` |
+|---|---|---|
+| `Column` (vertical stack) | `Column::new().children(..)` | `Column(children: [..])` |
+| `Text` | `Text::new("hi")`, `text!("n = {n}")` | `Text("n = {n}")` |
+| `Button` | `Button::new().label("Go").enabled(b).on_pressed(\|_\| ..)` | `Button(label: "Go", enabled: b, on_pressed: \|_\| ..)` |
+| `Fragment` | `Fragment::new().children(..)` | `Fragment(children: [..])` |
+| any component | `Counter::new().start(3)` | `Counter(start: 3)` |
+
+- Every widget has `.key(k)` (`key: k` in `ui!`), where `k` is any `Display`
+  value.
+- `children(..)` takes anything iterable whose items are `Into<Widget>`: a
+  `Vec`, an array, an iterator, or an `Option`. Use `widgets![a, b, c]`
+  when the children have different types.
+
+**`ui!` syntax**
+- The form is `WidgetName(positional.., named: value, ..)`, which becomes
+  `WidgetName::new(positional..).named(value)..`. Positional arguments must
+  come first.
+- `children: [..]` items can be:
+  - a widget;
+  - `if cond { .. } else if .. { .. } else { .. }`, where a missing `else`
+    renders nothing;
+  - `for pat in iter { .. }`;
+  - `{expr}` for any `Into<Widget>` value.
+- **When is a value a widget?** An argument is treated as a widget when it
+  is a call to an `UpperCamelCase` path (other than `Some`, `Ok` or `Err`)
+  with nothing after it. Anything else is an ordinary Rust expression.
+  Wrap a value in `{..}` to force it to be an expression.
+- String literals interpolate like `format!`. They also accept field
+  access and method calls: `"{press.label}"`, `"{items.len():>3}"`.
+  `text!("..")` does the same for builders.
+- **Errors point at your code.** The generated code is spanned at the
+  widget name and at each argument name, so mistakes are ordinary rustc
+  errors in the right place, with rustc's suggestions:
+  - an unknown widget: "a struct with a similar name exists: `Text`";
+  - an unknown argument: "there is a method `label` with a similar name";
+  - a wrong argument type;
+  - a missing required prop: "missing required prop `start` for component
+    `Counter`".
+
+  Their exact output is locked in by trybuild tests in
+  `crates/nilk/tests/ui`.
+- The parser lives in `nilk-syntax`, a normal library that builds a
+  syntax tree, so the Phase 4 hot reload can parse the same syntax at
+  runtime. `nilk-macros` only generates code.
+
+**Components** (`#[component]`)
+- `#[component] fn Name(props..) -> Widget` generates a builder named
+  `Name`, which you use like a built-in widget.
+- Required props are type parameters of the builder (`Unset`/`Set`), so a
+  missing one is a compile error naming it, in both syntaxes.
+- Optional props:
+  - `Option<T>` and `Widget` props;
+  - a `children: Vec<Widget>` (or `Widget`) prop, set with
+    `.children(..)`;
+  - any prop marked `#[props(default)]` or `#[props(default = expr)]`.
+- An `EventHandler<T>` prop takes a closure, the way `on_pressed` does.
+- `key` and `new` are reserved names and can't be props.
+
+### Signals and hooks
+
+| Hook | Purpose |
+|---|---|
+| `use_signal(\|\| init)` → `Signal<T>` | state: `count()`, `get()`, `peek()`, `set()`, `update(\|v\| ..)`, `with(\|v\| ..)`, `+=`, `-=`, `Display` |
+| `use_memo(\|\| ..)` → `Memo<T>` | derived value (`total()`); its readers update only when the value changes |
+| `use_effect(\|\| ..)` | runs after mount, and after any commit where its inputs changed |
+| `on_cleanup(\|\| ..)` | inside an effect: runs before the effect's next run and on unmount |
+| `use_hook(\|\| ..)` | the primitive: a value kept across renders |
+
+**Call syntax without `unsafe`.** `count()` works because `Signal<T>` and
+`Memo<T>` implement `Deref<Target = dyn Fn() -> T>`.
+- The `Fn` is a small closure leaked as `&'static`. Closures are pooled
+  per value type and reused when a signal is freed, so the leak is bounded
+  by the largest number of call-syntax signals alive at once.
+- The closure reads through the signal's generational key, so calling a
+  stale handle panics with a clear message instead of reading freed state.
+- `nilk-core` stays `#![forbid(unsafe_code)]`.
+
+**Hook rules**
+1. Call hooks only at the top level of a component, never inside `if`,
+   loops, closures or event handlers.
+2. Call them in the same order on every render. Each hook slot records the
+   source location it was created at. A different order, or a different
+   number of hooks, panics with both locations.
+3. Don't call hooks inside a hook's initialiser closure.
+4. The closures passed to `use_memo` and `use_effect` are captured on the
+   **first** render. Read changing inputs through signals, not through
+   captured props.
 
 ### Architecture
 
@@ -277,34 +387,29 @@ shown above 5, and a keyed list of taps that you can add to and clear.
 
 **Reactive system** (`nilk-core/src/reactive.rs`)
 - All values live in thread-local generational arenas, so `Signal<T>` and
-  `Memo<T>` are `Copy` handles: an index plus a generation. They are `!Send`,
-  because they carry a raw-pointer marker.
+  `Memo<T>` are `Copy` handles: an index plus a generation. They are
+  `!Send`. The runtime is single-threaded.
 - **Observers** are the things that react to signals: component renders,
   memos and effects. Reading a signal while an observer runs subscribes that
   observer. Its dependencies are rebuilt on every run, so `if` branches are
   tracked correctly.
-- **Writes don't do any work right away.** A write marks the components that
-  read the signal dirty, marks memos stale and queues effects.
+- **Writes are batched.** A write marks the components that read the
+  signal dirty, marks memos stale, and queues effects. Nothing re-renders
+  until the next flush, and all the writes made during one event produce a
+  single `request_flush`.
 - **Memos are lazy.** They recompute when read, or at the start of a flush,
   and notify their readers only if the new value is `!=` the old one.
 - **Ownership:** signals, memos and effects created while a component renders
-  belong to that component and are freed, with effect cleanups run, when it
-  unmounts.
-- No `RefCell` borrow is held while user code runs, and `nilk-core` is
-  `#![forbid(unsafe_code)]`.
+  belong to that component. They are freed, after their effect cleanups
+  run, when it unmounts.
+- No `RefCell` borrow is held while user code runs. The core never touches
+  a platform API; everything native goes through `Backend`.
 
-**Components** (`vnode.rs`, `vdom.rs`, `hooks.rs`)
-- A component is a function `fn(Props) -> Element`. `#[component]` generates
-  the `Props` struct and a typed builder from the function's arguments:
-  - `Option<T>` and `Element` props are optional;
-  - `#[props(default)]` and `#[props(default = expr)]` make other props
-    optional;
-  - an `EventHandler<T>` prop takes a closure;
-  - a missing required prop is a compile error that names the prop.
+**Components** (`widget.rs`, `vdom.rs`, `hooks.rs`)
 - Each mounted component has a **scope** holding its props, its hook slots,
   its render observer, its last rendered tree, and the native parent node.
 - **A component re-renders when:** a signal or memo it read changed, or its
-  parent re-rendered and its props are not equal (`PartialEq`). `Element` and
+  parent re-rendered and its props are not equal (`PartialEq`). `Widget` and
   `EventHandler` props never compare equal, so a component that takes them
   re-renders with its parent.
 - **Lifecycle:**
@@ -315,8 +420,8 @@ shown above 5, and a keyed list of taps that you can add to and clear.
     signals are freed.
 
 **Virtual tree and diff**
-- Node kinds: `View` (a vertical stack), `Text`, `Button`, fragments,
-  components, and `Empty`, which a false `if` renders.
+- `Widget` is `Empty` (a false `if`), an element (`Column`, `Text`,
+  `Button`), a `Fragment`, or a component.
 - **Native node ids:** the core allocates every `NodeId` and never reuses
   one. It also keeps a mirror of each native node's children, so every
   insert is "before node X" turned into an index.
@@ -354,48 +459,13 @@ fn mount_root(&mut self, node: NodeId);
 fn request_flush(&mut self);
 ```
 Native events come back as `VirtualDom::handle_event(backend, node,
-Event::Tap(..))`.
+Event::Press(PressEvent))`.
 
-**Scheduling.** All the writes made during one event produce one
-`request_flush`. The flush itself runs from the platform's main loop:
+**Scheduling.** The flush runs from the platform's main loop:
 - **Android:** `request_flush` calls `NilkActivity.requestFlush()`, which
   `post`s `nativeFlush` to the main `Handler`.
 - **iOS:** `request_flush` calls `DispatchQueue::main().exec_async(flush)`
   through `dispatch2`.
-
-**`rsx!`**
-- `nilk-rsx` parses the syntax into a syntax tree (it's a library, so Phase 4
-  hot reload can parse the same syntax at runtime). `nilk-macros` generates
-  builder calls.
-- Built-in elements are typed builders (`nilk::elements::{View, Text,
-  Button}`). Each prop becomes a method call spanned at the prop's name.
-  So an unknown prop, a wrong prop type, an unknown element and a missing
-  prop are all ordinary compiler errors at the right spot. Their exact
-  output is locked in by trybuild tests (`crates/nilk/tests/ui`).
-- Strings interpolate like `format!`, plus arbitrary expressions:
-  `"{count}"`, `"{item.label}"`, `"{items.len():>3}"`.
-- `if` / `else if` / `else`, `for pat in iter { .. }`, `{ expr }` (any
-  `IntoVNode`), and `key: ..` on any element or component.
-
-### Hooks and their rules
-
-| Hook | Purpose |
-|---|---|
-| `use_signal(\|\| init)` → `Signal<T>` | state: `get()`, `peek()`, `set()`, `update(\|v\| ..)`, `with(\|v\| ..)`, `+=`, `-=`, `Display` |
-| `use_memo(\|\| ..)` → `Memo<T>` | derived value; readers update only when it changes |
-| `use_effect(\|\| ..)` | runs after mount and after any commit where its inputs changed |
-| `on_cleanup(\|\| ..)` | inside an effect: runs before the next run and on unmount |
-| `use_hook(\|\| ..)` | the primitive: a value kept across renders |
-
-1. Call hooks only at the top level of a component, never inside `if`,
-   loops, closures or event handlers.
-2. Call them in the same order on every render. Each hook slot records the
-   source location it was created at. A different order, or a different
-   number of hooks, panics with both locations.
-3. Don't call hooks inside a hook's initialiser closure.
-4. The closures passed to `use_memo` and `use_effect` are captured on the
-   **first** render. Read changing inputs through signals, not through
-   captured props.
 
 ### Tests
 
@@ -411,9 +481,17 @@ Event::Tap(..))`.
     hook-order panic.
   - `MockBackend` checks every op against a model of the native tree, so an
     invalid sequence fails the test.
-- **`crates/nilk/tests/rsx.rs`** covers the macros end to end, plus trybuild
-  compile-error tests.
-- **`examples/counter/tests`** runs the demo app on the mock backend.
+- **`crates/nilk/tests/widgets.rs`** covers both syntaxes end to end:
+  - the `ui!` and builder versions of the same Counter being identical;
+  - components used in both syntaxes;
+  - props with defaults, `children` and `child`;
+  - a keyed `for`;
+  - a child with equal props not re-rendering;
+  - the trybuild compile-error tests.
+- **`crates/nilk-core`** unit tests cover call syntax (tracking, reader
+  reuse, stale handles), memos, effect cleanups and the operators.
+- **`examples/counter/tests`** runs the demo app on the mock backend, in
+  both syntaxes.
 
 Debug builds log every backend op at debug level, so you can check on a
 device that only the changed nodes update:
@@ -425,23 +503,27 @@ xcrun simctl spawn booted log stream --level debug --predicate 'subsystem == "de
 
 ### Status
 
-- **Android:** the `examples/counter` op logs from a physical device match
-  the host tests op for op, and Back unmounts with 0 view references left.
+- **Android:** `examples/counter` runs on a physical phone (arm64-v8a,
+  Android 14). Pressing +1, −1, Reset and Clear presses logs the same
+  minimal ops as the host tests: one `request_flush` per press, `set_text`
+  only on changed texts, the conditional message inserted and removed, and
+  keyed rows created and destroyed.
 - **iOS:** the code type-checks (`clippy -D warnings` for device and
   simulator), but it has **not** been built or run yet. This machine has
   no Xcode.
 
 ### Known limitations
 
-- **No layout or styling yet.** `View` is a plain vertical stack: a
+- **No layout or styling yet.** `Column` is a plain vertical stack: a
   `LinearLayout` on Android, a `UIStackView` on iOS.
-- **Signal syntax.** `count()` call syntax is not supported, because it
-  would need `unsafe` code or unstable Rust. Use `count.get()`. `"{count}"`,
-  `count += 1` and `count -= 1` work as written.
+- **Widget detection in `ui!`** is syntactic (see above). A function call
+  with an `UpperCamelCase` name that isn't a widget needs `{..}` around
+  it.
+- **Call syntax** needs `T: Clone` for signals and `T: Clone + PartialEq`
+  for memos. Each pooled reader closure is a small allocation that is
+  never freed (the bounded leak described above).
 - **One `VirtualDom` per thread.** State resets when the Android Activity is
   recreated (for example on rotation) or the iOS scene reconnects.
-- **Stale handles.** Using a signal after the component that owns it has
-  unmounted panics with a clear message (`ffi_guard` catches it).
 - **Unowned signals.** Signals created outside a render (for example inside
   an event handler) have no owning component and live until the
   `VirtualDom` is dropped.
@@ -451,6 +533,4 @@ xcrun simctl spawn booted log stream --level debug --predicate 'subsystem == "de
   stops after 100 flush rounds, with an error in the log.
 - **Components** can't be generic yet. Every prop must be `Clone +
   PartialEq`.
-- **Strings in `rsx!`.** Text is only allowed inside `Text`, and components
-  can't take text children.
-- **Events.** `on_tap` is the only event, and only on `Button`.
+- **Events.** `on_pressed` is the only event, and only on `Button`.

@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use nilk_core::{
-    Backend, Event, EventKind, NodeId, NodeKind, PropValue, TapEvent, VNode, VirtualDom,
+    Backend, Event, EventKind, NodeId, NodeKind, PressEvent, PropValue, VirtualDom, Widget,
+    component_fn,
 };
 
 /// One recorded backend call.
@@ -135,7 +136,7 @@ impl MockBackend {
             let n = &b.nodes[&id];
             out.push_str(&"  ".repeat(depth));
             match n.kind {
-                NodeKind::View => out.push_str("View"),
+                NodeKind::Column => out.push_str("Column"),
                 NodeKind::Text => out.push_str(&format!("Text {:?}", n.text)),
                 NodeKind::Button => match n.props.get("label") {
                     Some(PropValue::Str(l)) => out.push_str(&format!("Button {l:?}")),
@@ -264,12 +265,17 @@ pub struct TestApp {
 }
 
 impl TestApp {
-    /// Creates and mounts `app`.
-    pub fn new<F: Fn(()) -> VNode + 'static>(app: F) -> Self {
-        let mut dom = VirtualDom::new(app);
+    /// Creates and mounts `root` (typically `App::new()`).
+    pub fn new(root: impl Into<Widget>) -> Self {
+        let mut dom = VirtualDom::new(root);
         let mut backend = MockBackend::new();
         dom.rebuild(&mut backend);
         TestApp { dom, backend }
+    }
+
+    /// Mounts a root component given as a closure (it may use hooks).
+    pub fn with(render: impl Fn() -> Widget + 'static) -> Self {
+        Self::new(component_fn(render))
     }
 
     /// Operations since the last call, in their compact text form.
@@ -277,19 +283,19 @@ impl TestApp {
         self.backend.take_ops().iter().map(Op::to_string).collect()
     }
 
-    /// Delivers a tap to `node` (like the platform does). Does not flush.
-    pub fn tap(&mut self, node: NodeId) {
+    /// Delivers a press to `node` (like the platform does). Does not flush.
+    pub fn press(&mut self, node: NodeId) {
         assert!(
             self.dom
-                .handle_event(&mut self.backend, node, Event::Tap(TapEvent)),
-            "no tap handler on {node}"
+                .handle_event(&mut self.backend, node, Event::Press(PressEvent)),
+            "no press handler on {node}"
         );
     }
 
-    /// Taps the button whose label is `label`, then flushes.
-    pub fn tap_button(&mut self, label: &str) {
+    /// Presses the button whose label is `label`, then flushes.
+    pub fn press_button(&mut self, label: &str) {
         let id = self.button(label);
-        self.tap(id);
+        self.press(id);
         self.flush();
     }
 

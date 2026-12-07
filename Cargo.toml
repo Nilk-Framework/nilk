@@ -5,7 +5,7 @@ members = [
     "crates/nilk-android",
     "crates/nilk-ios",
     "crates/nilk-test",
-    "crates/nilk-rsx",
+    "crates/nilk-syntax",
     "crates/nilk-macros",
     "crates/nilk",
     "examples/hello",
@@ -22,7 +22,7 @@ license = "MIT OR Apache-2.0"
 nilk-core = { path = "crates/nilk-core" }
 nilk-android = { path = "crates/nilk-android" }
 nilk-ios = { path = "crates/nilk-ios" }
-nilk-rsx = { path = "crates/nilk-rsx" }
+nilk-syntax = { path = "crates/nilk-syntax" }
 nilk-test = { path = "crates/nilk-test" }
 nilk-macros = { path = "crates/nilk-macros" }
 nilk = { path = "crates/nilk" }

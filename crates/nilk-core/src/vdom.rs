@@ -9,7 +9,7 @@ use crate::arena::Arena;
 use crate::backend::{Backend, EventKind, NodeId, NodeKind, PropValue};
 use crate::hooks::{self, HookSlot};
 use crate::reactive::{self, ObserverKey, ScopeId};
-use crate::vnode::{AnyComponent, Event, Handler, VComponent, VElement, VNode, root_component};
+use crate::widget::{AnyComponent, Event, Handler, VComponent, VElement, Widget, component};
 
 /// Rounds of memo/render/effect processing one flush may take before it
 /// gives up (an effect that keeps writing the signals it reads).
@@ -28,7 +28,7 @@ struct Scope {
     hooks: Vec<HookSlot>,
     observer: ObserverKey,
     /// The last render. `Empty` while the scope is being diffed.
-    rendered: VNode,
+    rendered: Widget,
     /// Native node the scope's top-level nodes are children of.
     native_parent: NodeId,
 }
@@ -57,12 +57,16 @@ enum Find {
 }
 
 impl VirtualDom {
-    /// Creates a virtual DOM for the root component `app` (a `#[component]`
-    /// without props). Nothing is rendered until [`rebuild`](Self::rebuild).
-    pub fn new<F>(app: F) -> Self
-    where
-        F: Fn(()) -> VNode + 'static,
-    {
+    /// Creates a virtual DOM for the root widget, typically an app
+    /// component (`App::new()`). Nothing is rendered until
+    /// [`rebuild`](Self::rebuild).
+    pub fn new(root: impl Into<Widget>) -> Self {
+        let root: Widget = root.into();
+        // The root scope only renders `root`; it reads no signals, so it
+        // never re-renders.
+        let Widget::Component(root_component) = component(move |()| root.clone(), ()) else {
+            unreachable!()
+        };
         ACTIVE.with(|active| {
             assert!(
                 !active.replace(true),
@@ -73,10 +77,10 @@ impl VirtualDom {
         let root_scope = ScopeId(scopes.insert_with(|key| Scope {
             parent: None,
             depth: 0,
-            component: root_component(app),
+            component: root_component.component,
             hooks: Vec::new(),
             observer: reactive::create_scope_observer(ScopeId(key)),
-            rendered: VNode::Empty,
+            rendered: Widget::Empty,
             native_parent: NodeId(0),
         }));
         VirtualDom {
@@ -95,7 +99,7 @@ impl VirtualDom {
     pub fn rebuild(&mut self, b: &mut dyn Backend) {
         assert!(self.root_node.is_none(), "rebuild called twice");
         let root = self.alloc_node();
-        b.create_node(root, NodeKind::View);
+        b.create_node(root, NodeKind::Column);
         self.children.insert(root, Vec::new());
         self.root_node = Some(root);
 
@@ -205,12 +209,12 @@ impl VirtualDom {
             component,
             hooks: Vec::new(),
             observer: reactive::create_scope_observer(ScopeId(key)),
-            rendered: VNode::Empty,
+            rendered: Widget::Empty,
             native_parent,
         }))
     }
 
-    fn render_scope(&mut self, sid: ScopeId) -> VNode {
+    fn render_scope(&mut self, sid: ScopeId) -> Widget {
         let scope = self.scope_mut(sid);
         let component = scope.component.clone();
         let observer = scope.observer;
@@ -294,12 +298,12 @@ impl VirtualDom {
         b.remove_child(parent, child);
     }
 
-    fn first_native(&self, node: &VNode) -> Option<NodeId> {
+    fn first_native(&self, node: &Widget) -> Option<NodeId> {
         match node {
-            VNode::Empty => None,
-            VNode::Element(e) => e.native.get(),
-            VNode::Fragment(f) => self.first_native_in(&f.children),
-            VNode::Component(c) => c
+            Widget::Empty => None,
+            Widget::Element(e) => e.native.get(),
+            Widget::Fragment(f) => self.first_native_in(&f.children),
+            Widget::Component(c) => c
                 .scope
                 .get()
                 .and_then(|sid| self.scopes.get(sid.0))
@@ -307,17 +311,17 @@ impl VirtualDom {
         }
     }
 
-    fn first_native_in(&self, nodes: &[VNode]) -> Option<NodeId> {
+    fn first_native_in(&self, nodes: &[Widget]) -> Option<NodeId> {
         nodes.iter().find_map(|n| self.first_native(n))
     }
 
     /// All top-level native nodes of `node`, in order.
-    fn natives(&self, node: &VNode, out: &mut Vec<NodeId>) {
+    fn natives(&self, node: &Widget, out: &mut Vec<NodeId>) {
         match node {
-            VNode::Empty => {}
-            VNode::Element(e) => out.extend(e.native.get()),
-            VNode::Fragment(f) => f.children.iter().for_each(|c| self.natives(c, out)),
-            VNode::Component(c) => {
+            Widget::Empty => {}
+            Widget::Element(e) => out.extend(e.native.get()),
+            Widget::Fragment(f) => f.children.iter().for_each(|c| self.natives(c, out)),
+            Widget::Component(c) => {
                 if let Some(scope) = c.scope.get().and_then(|sid| self.scopes.get(sid.0)) {
                     self.natives(&scope.rendered, out);
                 }
@@ -339,20 +343,20 @@ impl VirtualDom {
         }
     }
 
-    fn find_after(&self, node: &VNode, target: ScopeId) -> Find {
+    fn find_after(&self, node: &Widget, target: ScopeId) -> Find {
         match node {
-            VNode::Component(c) if c.scope.get() == Some(target) => Find::Bubble,
-            VNode::Component(_) | VNode::Empty => Find::NotHere,
+            Widget::Component(c) if c.scope.get() == Some(target) => Find::Bubble,
+            Widget::Component(_) | Widget::Empty => Find::NotHere,
             // Reaching the end of a native element's children: append.
-            VNode::Element(e) => match self.find_in(&e.children, target) {
+            Widget::Element(e) => match self.find_in(&e.children, target) {
                 Find::Bubble => Find::Done(None),
                 other => other,
             },
-            VNode::Fragment(f) => self.find_in(&f.children, target),
+            Widget::Fragment(f) => self.find_in(&f.children, target),
         }
     }
 
-    fn find_in(&self, nodes: &[VNode], target: ScopeId) -> Find {
+    fn find_in(&self, nodes: &[Widget], target: ScopeId) -> Find {
         for (i, node) in nodes.iter().enumerate() {
             match self.find_after(node, target) {
                 Find::NotHere => continue,
@@ -376,19 +380,19 @@ impl VirtualDom {
     fn create(
         &mut self,
         b: &mut dyn Backend,
-        node: &VNode,
+        node: &Widget,
         scope: ScopeId,
         parent: NodeId,
     ) -> Vec<NodeId> {
         match node {
-            VNode::Empty => Vec::new(),
-            VNode::Element(e) => vec![self.create_element(b, e, scope)],
-            VNode::Fragment(f) => f
+            Widget::Empty => Vec::new(),
+            Widget::Element(e) => vec![self.create_element(b, e, scope)],
+            Widget::Fragment(f) => f
                 .children
                 .iter()
                 .flat_map(|c| self.create(b, c, scope, parent))
                 .collect(),
-            VNode::Component(c) => self.create_component(b, c, scope, parent),
+            Widget::Component(c) => self.create_component(b, c, scope, parent),
         }
     }
 
@@ -435,7 +439,7 @@ impl VirtualDom {
 
     /// Detaches `node`'s top-level natives from `parent`, then destroys its
     /// whole subtree.
-    fn remove(&mut self, b: &mut dyn Backend, node: &VNode, parent: NodeId) {
+    fn remove(&mut self, b: &mut dyn Backend, node: &Widget, parent: NodeId) {
         let mut tops = Vec::new();
         self.natives(node, &mut tops);
         for n in tops {
@@ -446,10 +450,10 @@ impl VirtualDom {
 
     /// Destroys natives children-first and unmounts components
     /// children-first.
-    fn destroy_tree(&mut self, b: &mut dyn Backend, node: &VNode) {
+    fn destroy_tree(&mut self, b: &mut dyn Backend, node: &Widget) {
         match node {
-            VNode::Empty => {}
-            VNode::Element(e) => {
+            Widget::Empty => {}
+            Widget::Element(e) => {
                 for child in &e.children {
                     self.destroy_tree(b, child);
                 }
@@ -461,12 +465,12 @@ impl VirtualDom {
                     b.destroy_node(id);
                 }
             }
-            VNode::Fragment(f) => {
+            Widget::Fragment(f) => {
                 for child in &f.children {
                     self.destroy_tree(b, child);
                 }
             }
-            VNode::Component(c) => {
+            Widget::Component(c) => {
                 if let Some(sid) = c.scope.get() {
                     if let Some(scope) = self.scopes.get_mut(sid.0) {
                         let rendered = std::mem::take(&mut scope.rendered);
@@ -486,21 +490,21 @@ impl VirtualDom {
     fn diff(
         &mut self,
         b: &mut dyn Backend,
-        old: &VNode,
-        new: &VNode,
+        old: &Widget,
+        new: &Widget,
         scope: ScopeId,
         parent: NodeId,
         after: Option<NodeId>,
     ) {
         match (old, new) {
-            (VNode::Empty, VNode::Empty) => {}
-            (VNode::Element(o), VNode::Element(n)) if o.kind == n.kind && o.key == n.key => {
+            (Widget::Empty, Widget::Empty) => {}
+            (Widget::Element(o), Widget::Element(n)) if o.kind == n.kind && o.key == n.key => {
                 self.diff_element(b, o, n, scope);
             }
-            (VNode::Fragment(o), VNode::Fragment(n)) if o.key == n.key => {
+            (Widget::Fragment(o), Widget::Fragment(n)) if o.key == n.key => {
                 self.diff_children(b, &o.children, &n.children, scope, parent, after);
             }
-            (VNode::Component(o), VNode::Component(n))
+            (Widget::Component(o), Widget::Component(n))
                 if o.key == n.key && o.component.fn_id() == n.component.fn_id() =>
             {
                 self.diff_component(b, o, n, after);
@@ -512,8 +516,8 @@ impl VirtualDom {
     fn replace(
         &mut self,
         b: &mut dyn Backend,
-        old: &VNode,
-        new: &VNode,
+        old: &Widget,
+        new: &Widget,
         scope: ScopeId,
         parent: NodeId,
         after: Option<NodeId>,
@@ -581,8 +585,8 @@ impl VirtualDom {
     fn diff_children(
         &mut self,
         b: &mut dyn Backend,
-        old: &[VNode],
-        new: &[VNode],
+        old: &[Widget],
+        new: &[Widget],
         scope: ScopeId,
         parent: NodeId,
         after: Option<NodeId>,
@@ -598,8 +602,8 @@ impl VirtualDom {
     fn diff_unkeyed(
         &mut self,
         b: &mut dyn Backend,
-        old: &[VNode],
-        new: &[VNode],
+        old: &[Widget],
+        new: &[Widget],
         scope: ScopeId,
         parent: NodeId,
         after: Option<NodeId>,
@@ -625,8 +629,8 @@ impl VirtualDom {
     fn diff_keyed(
         &mut self,
         b: &mut dyn Backend,
-        old: &[VNode],
-        new: &[VNode],
+        old: &[Widget],
+        new: &[Widget],
         scope: ScopeId,
         parent: NodeId,
         after: Option<NodeId>,
@@ -720,7 +724,7 @@ impl Drop for VirtualDom {
 
 /// True if every node has a key and the keys are unique. Duplicate keys log
 /// a warning and fall back to positional diffing.
-fn keyed(nodes: &[VNode]) -> bool {
+fn keyed(nodes: &[Widget]) -> bool {
     if nodes.is_empty() || nodes.iter().any(|n| n.key().is_none()) {
         return false;
     }

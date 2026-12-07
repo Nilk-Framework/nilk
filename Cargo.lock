@@ -298,14 +298,14 @@ dependencies = [
 name = "nilk-macros"
 version = "0.1.0"
 dependencies = [
- "nilk-rsx",
+ "nilk-syntax",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
 ]
 
 [[package]]
-name = "nilk-rsx"
+name = "nilk-syntax"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",

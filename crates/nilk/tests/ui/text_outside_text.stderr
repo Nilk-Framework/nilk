@@ -1,5 +1,0 @@
-error: text must be inside a `Text` element, e.g. `Text { "..." }`
- --> tests/ui/text_outside_text.rs:5:19
-  |
-5 |     rsx! { View { "loose text" } }
-  |                   ^^^^^^^^^^^^

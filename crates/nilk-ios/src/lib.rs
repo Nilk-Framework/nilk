@@ -10,7 +10,7 @@
 //! | `sceneDidDisconnect(_:)` → `nilk_stop()`        | [`stop`]  |
 //!
 //! Taps don't pass through Swift: Rust defines an Objective-C class
-//! (`NilkTapTarget`) and registers it with
+//! (`NilkPressTarget`) and registers it with
 //! `addTarget:action:forControlEvents:`. `Backend::request_flush` posts
 //! [`flush`] to the main dispatch queue with GCD (`dispatch2`).
 //!
@@ -26,7 +26,7 @@
 //! # Handles
 //! Every UIKit object Rust creates is a `Retained<_>` (+1) in a table keyed
 //! by [`NodeId`]; `destroy_node` releases it. `UIControl` does not retain
-//! its targets, so the table owns each `NilkTapTarget` and detaches it from
+//! its targets, so the table owns each `NilkPressTarget` and detaches it from
 //! its button before releasing it. [`stop`] unmounts the whole tree.
 #![cfg(target_os = "ios")]
 
@@ -36,7 +36,7 @@ use std::ffi::c_void;
 
 use dispatch2::DispatchQueue;
 use nilk_core::{
-    Backend, Event, EventKind, NodeId, NodeKind, PropValue, TapEvent, VNode, VirtualDom,
+    Backend, Event, EventKind, NodeId, NodeKind, PressEvent, PropValue, VirtualDom, Widget,
 };
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
@@ -49,17 +49,18 @@ use objc2_ui_kit::{
 };
 
 /// Generates the C entry points for an app whose root component is `$app`
-/// (a `#[component]` without props). Use it once, in the `staticlib`.
+/// (a `#[component]` without required props; mounted as `$app::new()`).
+/// Use it once, in the `staticlib`.
 #[macro_export]
 macro_rules! export_app {
-    ($app:path) => {
+    ($app:ty) => {
         /// Called from `SceneDelegate.scene(_:willConnectTo:options:)` with
         /// an unretained pointer to the `UIWindowScene`.
         // SAFETY: (no_mangle) unique C symbol, declared in nilk.h with a
         // matching signature.
         #[unsafe(no_mangle)]
         pub extern "C" fn nilk_start(scene: *mut ::core::ffi::c_void) {
-            $crate::start(scene, $app);
+            $crate::start(scene, <$app>::new());
         }
 
         /// Called from `SceneDelegate.sceneDidDisconnect(_:)`.
@@ -82,33 +83,33 @@ define_class!(
     /// button's `NodeId`, to the `VirtualDom`.
     // SAFETY:
     // - NSObject has no subclassing requirements.
-    // - `NilkTapTarget` does not implement `Drop`.
+    // - `NilkPressTarget` does not implement `Drop`.
     // - The class is main-thread-only, matching how UIKit sends actions.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "NilkTapTarget"]
+    #[name = "NilkPressTarget"]
     #[ivars = NodeId]
-    struct TapTarget;
+    struct PressTarget;
 
     // SAFETY: NSObjectProtocol has no safety requirements.
-    unsafe impl NSObjectProtocol for TapTarget {}
+    unsafe impl NSObjectProtocol for PressTarget {}
 
-    impl TapTarget {
+    impl PressTarget {
         // SAFETY: the selector `onTap:` takes one object argument and returns
         // void, matching this signature.
         #[unsafe(method(onTap:))]
         fn on_tap(&self, _sender: Option<&AnyObject>) {
             let node = *self.ivars();
-            nilk_core::ffi_guard("NilkTapTarget.onTap:", (), || {
+            nilk_core::ffi_guard("NilkPressTarget.onTap:", (), || {
                 with_state("tap", |dom, b| {
-                    dom.handle_event(b, node, Event::Tap(TapEvent));
+                    dom.handle_event(b, node, Event::Press(PressEvent));
                 });
             });
         }
     }
 );
 
-impl TapTarget {
+impl PressTarget {
     fn new(mtm: MainThreadMarker, node: NodeId) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(node);
         // SAFETY: `init` is NSObject's designated initialiser, and the ivars
@@ -124,7 +125,7 @@ enum NativeView {
     Button {
         button: Retained<UIButton>,
         /// Kept alive here because UIControl does not retain its targets.
-        target: Option<Retained<TapTarget>>,
+        target: Option<Retained<PressTarget>>,
     },
 }
 
@@ -219,10 +220,7 @@ fn with_state(what: &str, f: impl FnOnce(&mut VirtualDom, &mut IosBackend<'_>)) 
 
 /// Implementation of `nilk_start(scene)`.
 #[doc(hidden)]
-pub fn start<F>(scene: *mut c_void, app: F)
-where
-    F: Fn(()) -> VNode + 'static,
-{
+pub fn start(scene: *mut c_void, root: impl Into<Widget>) {
     init_logging();
     nilk_core::ffi_guard("nilk_start", (), || {
         let mtm = MainThreadMarker::new().expect("nilk_start called off the main thread");
@@ -248,7 +246,7 @@ where
                 window: window.clone(),
                 container,
                 nodes: HashMap::new(),
-                dom: VirtualDom::new(app),
+                dom: VirtualDom::new(root),
             })
         });
         with_state("nilk_start", |dom, b| dom.rebuild(b));
@@ -314,7 +312,7 @@ impl Backend for IosBackend<'_> {
     fn create_node(&mut self, id: NodeId, kind: NodeKind) {
         op(format_args!("create {id} {kind:?}"));
         let view = match kind {
-            NodeKind::View => {
+            NodeKind::Column => {
                 let stack = UIStackView::new(self.mtm);
                 stack.setAxis(UILayoutConstraintAxis::Vertical);
                 stack.setSpacing(SPACING);
@@ -399,10 +397,10 @@ impl Backend for IosBackend<'_> {
 
     fn set_event_handler(&mut self, node: NodeId, event: EventKind, enabled: bool) {
         op(format_args!("listen {node} {event:?} {enabled}"));
-        let EventKind::Tap = event;
+        let EventKind::Press = event;
         let mtm = self.mtm;
         let Some(NativeView::Button { button, target }) = self.nodes.get_mut(&node) else {
-            log::warn!("tap handlers are only supported on buttons ({node})");
+            log::warn!("press handlers are only supported on buttons ({node})");
             return;
         };
         if let Some(old) = target.take() {
@@ -417,8 +415,8 @@ impl Backend for IosBackend<'_> {
             };
         }
         if enabled {
-            let new = TapTarget::new(mtm, node);
-            // SAFETY: `onTap:` is implemented by `TapTarget` with the action
+            let new = PressTarget::new(mtm, node);
+            // SAFETY: `onTap:` is implemented by `PressTarget` with the action
             // signature UIKit expects. UIControl does not retain the target;
             // it is kept alive in `target` and detached before release.
             unsafe {

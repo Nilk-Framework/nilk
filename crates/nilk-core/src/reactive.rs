@@ -6,12 +6,12 @@
 //! Closures and values are cloned (`Rc`) out of the runtime, the borrow is
 //! released, and only then is the user code called.
 
-use std::any::Any;
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::any::{Any, TypeId};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::marker::PhantomData;
-use std::ops::{AddAssign, SubAssign};
+use std::ops::{AddAssign, Deref, SubAssign};
 use std::rc::Rc;
 
 use crate::arena::{Arena, Key};
@@ -34,6 +34,10 @@ const DISPOSED: &str = "signal or memo used after the component that created it 
 struct ValueSlot {
     value: Rc<RefCell<Box<dyn Any>>>,
     subscribers: BTreeSet<ObserverKey>,
+    /// For memo values: the observer that recomputes them.
+    memo: Option<ObserverKey>,
+    /// The `&'static dyn Fn() -> T` handed out for call syntax, if any.
+    reader: Option<PooledReader>,
 }
 
 pub(crate) enum ObserverKind {
@@ -72,6 +76,8 @@ struct Runtime {
     dirty_scopes: RefCell<BTreeSet<ScopeId>>,
     stale_memos: RefCell<Vec<ObserverKey>>,
     effects: RefCell<Vec<ObserverKey>>,
+    /// Call-syntax readers freed with their values, ready for reuse.
+    reader_pool: RefCell<HashMap<ReaderKind, Vec<PooledReader>>>,
 }
 
 thread_local! {
@@ -90,6 +96,8 @@ pub(crate) fn create_value(value: Box<dyn Any>) -> ValueKey {
         let key = ValueKey(rt.values.borrow_mut().insert(ValueSlot {
             value: Rc::new(RefCell::new(value)),
             subscribers: BTreeSet::new(),
+            memo: None,
+            reader: None,
         }));
         if let Some(&owner) = rt.owners.borrow().last() {
             rt.owned
@@ -279,7 +287,86 @@ fn dispose_observer(observer: ObserverKey) {
 fn dispose_value(key: ValueKey) {
     // Bind first so the value is dropped after the borrow is released.
     let slot = rt(|rt| rt.values.borrow_mut().remove(key.0));
+    if let Some(reader) = slot.as_ref().and_then(|s| s.reader.clone()) {
+        rt(|rt| {
+            rt.reader_pool
+                .borrow_mut()
+                .entry(reader.kind)
+                .or_default()
+                .push(reader)
+        });
+    }
     drop(slot);
+}
+
+// ---------------------------------------------------------------------------
+// Call syntax: `count()`
+//
+// `Signal<T>` and `Memo<T>` implement `Deref<Target = dyn Fn() -> T>`, so
+// `count()` reads the value. Deref has to return a reference that lives as
+// long as `&self`; with no `unsafe`, the only such reference to a closure
+// is a `'static` one. So each value gets a leaked reader closure that reads
+// whatever value its `Cell` points at. When the value is freed, the reader
+// goes back to a per-type pool and is reused (re-pointed) by the next value
+// of that type that uses call syntax. Leaked memory is therefore bounded by
+// the largest number of such values alive at once. A stale handle never
+// reaches a reused reader: deref looks the reader up through the handle's
+// generational key first, and panics if the value is gone.
+
+/// Pool bucket: value type plus reader function (signal or memo).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ReaderKind(TypeId, usize);
+
+#[derive(Clone)]
+struct PooledReader {
+    kind: ReaderKind,
+    target: Rc<Cell<ValueKey>>,
+    /// `&'static (dyn Fn() -> T)`, type-erased.
+    f: Rc<dyn Any>,
+}
+
+fn reader_for<T: 'static>(key: ValueKey, read: fn(ValueKey) -> T) -> &'static dyn Fn() -> T {
+    type Reader<T> = &'static dyn Fn() -> T;
+    let kind = ReaderKind(TypeId::of::<T>(), read as usize);
+    let existing = rt(|rt| {
+        rt.values
+            .borrow()
+            .get(key.0)
+            .map(|slot| slot.reader.as_ref().map(|r| r.f.clone()))
+    });
+    let reader = match existing {
+        None => panic!("{DISPOSED}"),
+        Some(Some(f)) => f,
+        Some(None) => {
+            let pooled = rt(|rt| {
+                rt.reader_pool
+                    .borrow_mut()
+                    .get_mut(&kind)
+                    .and_then(Vec::pop)
+            });
+            let pooled = pooled.unwrap_or_else(|| {
+                let target = Rc::new(Cell::new(key));
+                let t = target.clone();
+                let f: Reader<T> = Box::leak(Box::new(move || read(t.get())));
+                PooledReader {
+                    kind,
+                    target,
+                    f: Rc::new(f),
+                }
+            });
+            pooled.target.set(key);
+            let f = pooled.f.clone();
+            rt(|rt| {
+                if let Some(slot) = rt.values.borrow_mut().get_mut(key.0) {
+                    slot.reader = Some(pooled);
+                }
+            });
+            f
+        }
+    };
+    *reader
+        .downcast_ref::<Reader<T>>()
+        .expect("reader type mismatch")
 }
 
 /// Registers `f` to run before the current effect re-runs and when its
@@ -384,6 +471,13 @@ pub(crate) fn reset() {
             cleanup();
         }
     }
+    // Keep call-syntax readers for reuse; the closures are leaked.
+    rt(|rt| {
+        let mut pool = rt.reader_pool.borrow_mut();
+        for reader in values.iter().filter_map(|v| v.reader.clone()) {
+            pool.entry(reader.kind).or_default().push(reader);
+        }
+    });
     drop(values);
 }
 
@@ -474,6 +568,23 @@ impl<T: 'static> Signal<T> {
     }
 }
 
+/// `count()` reads the value (like [`Signal::get`]), subscribing the
+/// current observer.
+impl<T: Clone + 'static> Deref for Signal<T> {
+    type Target = dyn Fn() -> T;
+
+    fn deref(&self) -> &Self::Target {
+        fn read<T: Clone + 'static>(key: ValueKey) -> T {
+            Signal::<T> {
+                key,
+                _marker: PhantomData,
+            }
+            .get()
+        }
+        reader_for(self.key, read::<T>)
+    }
+}
+
 impl<T: fmt::Display + 'static> fmt::Display for Signal<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.with(|v| v.fmt(f))
@@ -545,6 +656,11 @@ impl<T: PartialEq + 'static> Memo<T> {
             }
         };
         let observer = create_observer(ObserverKind::Memo(Rc::new(RefCell::new(thunk))));
+        rt(|rt| {
+            if let Some(slot) = rt.values.borrow_mut().get_mut(value.0) {
+                slot.memo = Some(observer);
+            }
+        });
         run_observer(observer);
         Memo {
             value,
@@ -574,6 +690,25 @@ impl<T: PartialEq + 'static> Memo<T> {
         T: Clone,
     {
         self.with(T::clone)
+    }
+}
+
+/// `doubled()` reads the value (like [`Memo::get`]).
+impl<T: PartialEq + Clone + 'static> Deref for Memo<T> {
+    type Target = dyn Fn() -> T;
+
+    fn deref(&self) -> &Self::Target {
+        fn read<T: PartialEq + Clone + 'static>(value: ValueKey) -> T {
+            let observer = rt(|rt| rt.values.borrow().get(value.0).and_then(|s| s.memo))
+                .unwrap_or_else(|| panic!("{DISPOSED}"));
+            Memo::<T> {
+                value,
+                observer,
+                _marker: PhantomData,
+            }
+            .get()
+        }
+        reader_for(self.value, read::<T>)
     }
 }
 
@@ -662,6 +797,40 @@ mod tests {
         run_effects();
         reset();
         assert_eq!(*log.borrow(), ["run 0", "cleanup 0", "run 1", "cleanup 1"]);
+    }
+
+    #[test]
+    fn call_syntax_reads_and_tracks() {
+        let s = Signal::new(3);
+        let doubled = Memo::new(move || s() * 2);
+        assert_eq!(s(), 3);
+        assert_eq!(doubled(), 6);
+        s.set(5);
+        assert_eq!(doubled(), 10);
+        reset();
+    }
+
+    #[test]
+    fn call_syntax_readers_are_reused_and_stale_handles_panic() {
+        let owner = ScopeId(crate::arena::Arena::<()>::default().insert(()));
+        let first = with_owner(owner, || Signal::new(1u8));
+        let f1: *const dyn Fn() -> u8 = &*first;
+        let observer = create_scope_observer(owner);
+        dispose_scope(owner, observer);
+        let second = Signal::new(2u8);
+        let f2: *const dyn Fn() -> u8 = &*second;
+        assert!(std::ptr::addr_eq(f1, f2), "the freed reader is reused");
+        assert_eq!(second(), 2);
+        let stale = std::panic::catch_unwind(|| {
+            // Goes through Deref, like `first()`.
+            let read: &dyn Fn() -> u8 = &*first;
+            read()
+        });
+        assert!(
+            stale.is_err(),
+            "a stale handle must not read the reused reader"
+        );
+        reset();
     }
 
     #[test]

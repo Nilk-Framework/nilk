@@ -1,23 +1,27 @@
-//! Phase 2 demo. Written only against `nilk`; the two lines at the bottom
-//! export it through each platform's entry points.
+//! Phase 2 demo: +1 / -1 / Reset, a message above 5, and a keyed list of
+//! presses you can add to and clear.
+//!
+//! The same app is written twice, once per syntax: [`ui_syntax::App`]
+//! (exported to the platforms) and [`builders::App`]. A test checks that
+//! both emit exactly the same native operations.
 
 use nilk::prelude::*;
 
-/// One entry in the list of taps.
+/// One entry in the list of presses.
 #[derive(Clone, PartialEq)]
-struct TapRecord {
+pub struct Press {
     id: u32,
     label: String,
 }
 
-/// Appends a record of what was tapped (newest first).
-fn record(taps: Signal<Vec<TapRecord>>, next_id: Signal<u32>, what: &str) {
+/// Appends a record of what was pressed (newest first).
+fn record(presses: Signal<Vec<Press>>, next_id: Signal<u32>, what: &str) {
     let id = next_id.peek();
     next_id.set(id + 1);
-    taps.update(|t| {
-        t.insert(
+    presses.update(|p| {
+        p.insert(
             0,
-            TapRecord {
+            Press {
                 id,
                 label: format!("#{id}: {what}"),
             },
@@ -25,58 +29,94 @@ fn record(taps: Signal<Vec<TapRecord>>, next_id: Signal<u32>, what: &str) {
     });
 }
 
-#[component]
-pub fn App() -> Element {
-    let mut count = use_signal(|| 0i32);
-    let taps = use_signal(Vec::<TapRecord>::new);
-    let next_id = use_signal(|| 1u32);
-    let tap_count = use_memo(move || taps.with(Vec::len));
+pub mod ui_syntax {
+    use super::*;
 
-    use_effect(move || nilk::log::info!("count is now {count}"));
+    #[component]
+    pub fn App() -> Widget {
+        let mut count = use_signal(|| 0i32);
+        let presses = use_signal(Vec::<Press>::new);
+        let next_id = use_signal(|| 1u32);
+        let total = use_memo(move || presses.with(Vec::len));
 
-    rsx! {
-        View {
-            Text { "Count: {count}" }
-            if count.get() > 5 {
-                Text { "That's a lot of taps!" }
-            }
-            Button {
-                label: "+1",
-                on_tap: move |_| {
+        use_effect(move || nilk::log::info!("count is now {count}"));
+
+        ui! {
+            Column(children: [
+                Text("Count: {count}"),
+                if count() > 5 { Text("That's a lot of presses!") },
+                Button(label: "+1", on_pressed: move |_| {
                     count += 1;
-                    record(taps, next_id, "+1");
-                }
-            }
-            Button {
-                label: "-1",
-                on_tap: move |_| {
+                    record(presses, next_id, "+1");
+                }),
+                Button(label: "-1", on_pressed: move |_| {
                     count -= 1;
-                    record(taps, next_id, "-1");
-                }
-            }
-            Button {
-                label: "Reset",
-                enabled: count.get() != 0,
-                on_tap: move |_| {
+                    record(presses, next_id, "-1");
+                }),
+                Button(label: "Reset", enabled: count() != 0, on_pressed: move |_| {
                     count.set(0);
-                    record(taps, next_id, "reset");
-                }
-            }
-            Text { "Taps: {tap_count}" }
-            Button {
-                label: "Clear taps",
-                enabled: tap_count.get() > 0,
-                on_tap: move |_| taps.set(Vec::new())
-            }
-            for tap in taps.get() {
-                Text { key: tap.id, "{tap.label}" }
-            }
+                    record(presses, next_id, "reset");
+                }),
+                Text("Presses: {total}"),
+                Button(label: "Clear presses", enabled: total() > 0,
+                       on_pressed: move |_| presses.set(Vec::new())),
+                for press in presses() {
+                    Text("{press.label}", key: press.id)
+                },
+            ])
         }
     }
 }
 
+pub mod builders {
+    use super::*;
+
+    #[component]
+    pub fn App() -> Widget {
+        let mut count = use_signal(|| 0i32);
+        let presses = use_signal(Vec::<Press>::new);
+        let next_id = use_signal(|| 1u32);
+        let total = use_memo(move || presses.with(Vec::len));
+
+        use_effect(move || nilk::log::info!("count is now {count}"));
+
+        let rows: Vec<Text> = presses()
+            .into_iter()
+            .map(|press| Text::new(press.label).key(press.id))
+            .collect();
+
+        Column::new()
+            .children(widgets![
+                text!("Count: {count}"),
+                (count() > 5).then(|| Text::new("That's a lot of presses!")),
+                Button::new().label("+1").on_pressed(move |_| {
+                    count += 1;
+                    record(presses, next_id, "+1");
+                }),
+                Button::new().label("-1").on_pressed(move |_| {
+                    count -= 1;
+                    record(presses, next_id, "-1");
+                }),
+                Button::new()
+                    .label("Reset")
+                    .enabled(count() != 0)
+                    .on_pressed(move |_| {
+                        count.set(0);
+                        record(presses, next_id, "reset");
+                    }),
+                text!("Presses: {total}"),
+                Button::new()
+                    .label("Clear presses")
+                    .enabled(total() > 0)
+                    .on_pressed(move |_| presses.set(Vec::new())),
+                rows,
+            ])
+            .into()
+    }
+}
+
 #[cfg(target_os = "android")]
-nilk_android::export_app!(App);
+nilk_android::export_app!(ui_syntax::App);
 
 #[cfg(target_os = "ios")]
-nilk_ios::export_app!(App);
+nilk_ios::export_app!(ui_syntax::App);

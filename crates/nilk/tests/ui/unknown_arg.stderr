@@ -1,0 +1,11 @@
+error[E0599]: no method named `lable` found for struct `nilk::Button` in the current scope
+ --> tests/ui/unknown_arg.rs:5:18
+  |
+5 |     ui! { Button(lable: "hi") }
+  |                  ^^^^^
+  |
+help: there is a method `label` with a similar name
+  |
+5 -     ui! { Button(lable: "hi") }
+5 +     ui! { Button(label: "hi") }
+  |

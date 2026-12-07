@@ -1,13 +1,13 @@
 use nilk::prelude::*;
 
 #[component]
-fn Counter(start: i32) -> Element {
-    rsx! { Text { "{start}" } }
+fn Counter(start: i32) -> Widget {
+    ui! { Text("{start}") }
 }
 
 #[component]
-fn App() -> Element {
-    rsx! { Counter {} }
+fn App() -> Widget {
+    ui! { Column(children: [Counter()]) }
 }
 
 fn main() {}

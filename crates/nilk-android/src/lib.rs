@@ -35,17 +35,18 @@ use jni::JNIEnv;
 use jni::objects::{GlobalRef, JObject, JValue};
 use jni::sys::jlong;
 use nilk_core::{
-    Backend, Event, EventKind, NodeId, NodeKind, PropValue, TapEvent, VNode, VirtualDom,
+    Backend, Event, EventKind, NodeId, NodeKind, PressEvent, PropValue, VirtualDom, Widget,
 };
 
 #[doc(hidden)]
 pub use jni;
 
 /// Generates the JNI entry points for an app whose root component is
-/// `$app` (a `#[component]` without props). Use it once, in the `cdylib`.
+/// `$app` (a `#[component]` without required props; mounted as
+/// `$app::new()`). Use it once, in the `cdylib`.
 #[macro_export]
 macro_rules! export_app {
-    ($app:path) => {
+    ($app:ty) => {
         // SAFETY: (no_mangle) unique JNI symbol; signature matches the
         // Kotlin `external fun nativeStart(activity: Activity)`.
         #[unsafe(no_mangle)]
@@ -54,7 +55,7 @@ macro_rules! export_app {
             _this: $crate::jni::objects::JObject<'local>,
             activity: $crate::jni::objects::JObject<'local>,
         ) {
-            $crate::start(env, activity, $app);
+            $crate::start(env, activity, <$app>::new());
         }
 
         // SAFETY: (no_mangle) unique JNI symbol; matches `nativeFlush()`.
@@ -149,10 +150,7 @@ fn with_state(
 
 /// Implementation of `NilkActivity.nativeStart(activity)`.
 #[doc(hidden)]
-pub fn start<F>(mut env: JNIEnv<'_>, activity: JObject<'_>, app: F)
-where
-    F: Fn(()) -> VNode + 'static,
-{
+pub fn start(mut env: JNIEnv<'_>, activity: JObject<'_>, root: impl Into<Widget>) {
     init_logging();
     nilk_core::ffi_guard("nativeStart", (), || {
         debug_assert_main_thread(&mut env);
@@ -167,7 +165,7 @@ where
             *s = Some(State {
                 activity,
                 nodes: HashMap::new(),
-                dom: VirtualDom::new(app),
+                dom: VirtualDom::new(root),
             })
         });
         with_state(&mut env, "nativeStart", |dom, b| dom.rebuild(b));
@@ -203,7 +201,7 @@ pub fn on_tap(mut env: JNIEnv<'_>, node_id: jlong) {
         debug_assert_main_thread(&mut env);
         let node = NodeId(node_id as u64);
         with_state(&mut env, "nativeOnTap", |dom, b| {
-            dom.handle_event(b, node, Event::Tap(TapEvent));
+            dom.handle_event(b, node, Event::Press(PressEvent));
         });
     });
 }
@@ -268,7 +266,7 @@ impl Backend for AndroidBackend<'_, '_> {
             let ctx = [JValue::Object(activity.as_obj())];
             let sig = "(Landroid/content/Context;)V";
             let view = match kind {
-                NodeKind::View => {
+                NodeKind::Column => {
                     let layout = env.new_object("android/widget/LinearLayout", sig, &ctx)?;
                     env.call_method(&layout, "setOrientation", "(I)V", &[JValue::Int(VERTICAL)])?;
                     env.call_method(
@@ -367,7 +365,7 @@ impl Backend for AndroidBackend<'_, '_> {
 
     fn set_event_handler(&mut self, node: NodeId, event: EventKind, enabled: bool) {
         op(format_args!("listen {node} {event:?} {enabled}"));
-        let EventKind::Tap = event;
+        let EventKind::Press = event;
         let view = self.view(node);
         self.frame("setOnClickListener", |env| {
             let listener = if enabled {
