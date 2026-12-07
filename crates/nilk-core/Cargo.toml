@@ -1,10 +1,14 @@
 [package]
 name = "nilk-core"
-description = "Platform-agnostic core of Nilk: the Backend trait, tap dispatch and FFI panic guard."
+description = "Core of Nilk: signals, components and hooks, the virtual tree and diff, Flutter-style layout on Taffy, and the Backend trait."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
 
 [dependencies]
 log.workspace = true

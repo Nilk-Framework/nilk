@@ -235,7 +235,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "nilk"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "log",
  "nilk-core",
@@ -246,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-android"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "android_logger",
  "jni",
@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "log",
  "taffy",
@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-counter"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-feed"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-hello"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-ios"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "dispatch2",
  "log",
@@ -309,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-login"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -319,7 +319,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-macros"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "nilk-syntax",
  "proc-macro2",
@@ -329,7 +329,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-syntax"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -338,7 +338,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-test"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "nilk-core",
 ]
