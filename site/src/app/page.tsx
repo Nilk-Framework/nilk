@@ -77,6 +77,7 @@ const ROADMAP = [
   { done: true, title: "Phase 2: Core runtime", body: <>Signals, components and hooks, a virtual tree and diff, the <code>ui!</code> macro, and the builder API.</> },
   { done: true, title: "Phase 3: Layout and widgets", body: <>Flutter-style layout, text and decoration, gestures, text fields, images, scroll views and virtualized lists.</> },
   { done: true, title: "React Native style", body: <>The <code>rsx!</code> macro, with <code>View</code>, <code>TextInput</code>, <code>FlatList</code> and <code>StyleSheet!</code>, mapped onto the same widgets.</> },
+  { done: true, title: "The cargo nilk CLI", body: <>Create, build and run apps: <code>cargo nilk new</code>, <code>run android</code>, <code>build ios</code> and <code>doctor</code>. The Gradle and Xcode projects are generated for you.</> },
   { done: false, title: "Phase 4: Hot reload", body: <>Edit a <code>ui!</code> block and see the change on the device without rebuilding.</> },
 ];
 
@@ -103,7 +104,7 @@ export default function Home() {
           <div className="wrap hero-inner">
             <div className="hero-copy">
               <p className="eyebrow">
-                <span className="dot" aria-hidden="true" /> Early preview · 0.0.2 on crates.io
+                <span className="dot" aria-hidden="true" /> Early preview · 0.0.3 on crates.io
               </p>
               <h1>
                 Native mobile apps,
@@ -210,9 +211,9 @@ export default function Home() {
           <div className="wrap">
             <h2>Where it’s at</h2>
             <p className="sub">
-              Nilk is in early development. An early preview, <a href="https://crates.io/crates/nilk">0.0.2, is on crates.io</a>,
-              but the Android and iOS app shells aren’t published yet, so it can’t build a phone app on its own. Here’s what’s
-              done and what has been checked.
+              Nilk is in early development. An early preview, <a href="https://crates.io/crates/nilk">0.0.3, is on crates.io</a>.
+              Start an app with <code>cargo install cargo-nilk</code>, then <code>cargo nilk new my_app</code> and{" "}
+              <code>cargo nilk run android</code>. Here’s what’s done and what has been checked.
             </p>
             <ol className="roadmap">
               {ROADMAP.map((r) => (

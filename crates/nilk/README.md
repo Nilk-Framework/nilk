@@ -4,10 +4,13 @@ A mobile UI framework written in Rust. Apps are written in Rust with a
 Flutter-style widget API and render real native widgets: Android Views on
 Android and UIKit on iOS. Website: <https://nilk.dev>
 
-> **Early preview (0.0.x).** The API will change. The Android and iOS app
-> shells (Gradle and Xcode projects and build scripts) are not published
-> yet, so these crates can't build a phone app on their own. You can write
-> components and test them on your machine with `nilk-test`.
+> **Early preview (0.0.x).** The API will change.
+
+```sh
+cargo install cargo-nilk
+cargo nilk new my_app && cd my_app
+cargo nilk run android
+```
 
 ```rust
 use nilk::prelude::*;
@@ -78,7 +81,8 @@ run on an iPhone yet. Hot reload is next.
 | `nilk-core` | Runtime, widgets, layout and the `Backend` trait |
 | `nilk-macros` / `nilk-syntax` | `ui!`, `rsx!`, `StyleSheet!`, `text!`, `widgets!`, `#[component]` |
 | `nilk-test` | Mock backend for tests |
-| `nilk-android` / `nilk-ios` | Platform backends |
+| `nilk-android` / `nilk-ios` | Platform backends, with the Kotlin / Swift app shell |
+| `cargo-nilk` | The CLI: `cargo nilk new`, `run`, `build`, `doctor` |
 
 ## License
 

@@ -1,21 +1,4 @@
 /target
 **/*.rs.bk
-
-# Android
-platforms/android/.gradle/
-platforms/android/build/
-platforms/android/app/build/
-platforms/android/local.properties
-platforms/android/app/src/main/jniLibs/
-platforms/android/.idea/
-*.iml
-
-# iOS
-platforms/ios/Frameworks/
-# Copied from examples/<app>/assets by scripts/build-ios.sh.
-platforms/ios/assets/
-platforms/ios/*.xcodeproj/
-platforms/ios/build/
-xcuserdata/
-DerivedData/
+# Gradle and Xcode projects are generated into target/nilk by cargo-nilk.
 .DS_Store

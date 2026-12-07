@@ -1,0 +1,179 @@
+//! iOS (macOS only): builds the app as a static library for device and
+//! simulator, wraps it in an XCFramework, and generates an Xcode project
+//! with XcodeGen in `target/nilk/<app>/ios`.
+//!
+//! Not yet run on a Mac: written to match `scripts/build-ios.sh`, which
+//! it replaces.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+
+use crate::android::Profile;
+use crate::files::{self, step};
+use crate::project::{Project, cargo};
+
+pub const DEVICE: &str = "aarch64-apple-ios";
+/// Apple-silicon simulators only.
+pub const SIMULATOR: &str = "aarch64-apple-ios-sim";
+
+pub struct Built {
+    pub xcodeproj: PathBuf,
+    pub scheme: String,
+}
+
+/// Builds the libraries for `targets` and generates the Xcode project.
+pub fn build(project: &Project, profile: Profile, targets: &[&str]) -> Result<Built> {
+    if !cfg!(target_os = "macos") {
+        bail!("iOS apps can only be built on macOS, with Xcode installed");
+    }
+    project.require_crate_type("staticlib", "iOS")?;
+    let runtime = project.ios_runtime.as_ref().context(
+        "the app does not depend on nilk-ios: add it under \
+         [target.'cfg(target_os = \"ios\")'.dependencies]",
+    )?;
+    let out = project.out_dir("ios");
+    let include = out.join("include");
+    for file in ["nilk.h", "module.modulemap"] {
+        files::write(&include.join(file), std::fs::read(runtime.join(file))?)?;
+    }
+
+    let lib = format!("lib{}.a", project.lib_name);
+    let dir = match profile {
+        Profile::Debug => "debug",
+        Profile::Release => "release",
+    };
+    let mut xc_args: Vec<std::ffi::OsString> = Vec::new();
+    for target in targets {
+        step("Compiling", format!("{} for {target}", project.package));
+        let mut cmd = Command::new(cargo());
+        cmd.args(["build", "--lib", "--target", target, "--manifest-path"])
+            .arg(&project.manifest)
+            .env(
+                "IPHONEOS_DEPLOYMENT_TARGET",
+                &project.config.ios.deployment_target,
+            );
+        if profile == Profile::Release {
+            cmd.arg("--release");
+        }
+        files::run(&mut cmd, "cargo build").map_err(|e| {
+            e.context(format!(
+                "if the target is missing, run `rustup target add {target}`"
+            ))
+        })?;
+        xc_args.push("-library".into());
+        xc_args.push(project.target_dir.join(target).join(dir).join(&lib).into());
+        xc_args.push("-headers".into());
+        xc_args.push(include.clone().into());
+    }
+
+    let xcframework = out.join("Frameworks/NilkFFI.xcframework");
+    if xcframework.exists() {
+        std::fs::remove_dir_all(&xcframework)?;
+    }
+    std::fs::create_dir_all(xcframework.parent().unwrap())?;
+    step("Packaging", "NilkFFI.xcframework");
+    files::output(
+        Command::new("xcrun")
+            .args(["xcodebuild", "-create-xcframework"])
+            .args(&xc_args)
+            .arg("-output")
+            .arg(&xcframework),
+        "xcodebuild -create-xcframework",
+    )?;
+
+    generate(project, runtime, &out)?;
+    let scheme = project.project_name();
+    step("Generating", format!("{scheme}.xcodeproj"));
+    files::output(
+        Command::new("xcodegen")
+            .args(["generate", "--quiet"])
+            .current_dir(&out),
+        "xcodegen (install it with `brew install xcodegen`)",
+    )?;
+    Ok(Built {
+        xcodeproj: out.join(format!("{scheme}.xcodeproj")),
+        scheme,
+    })
+}
+
+fn generate(project: &Project, runtime: &Path, out: &Path) -> Result<()> {
+    let app = &project.config.app;
+    let ios = &project.config.ios;
+    let name = project.project_name();
+    let build_number = app.build.to_string();
+    let vars = [
+        ("project", name.as_str()),
+        ("app_id", app.id.as_str()),
+        (
+            "deployment_target",
+            &files::quoted_str(&ios.deployment_target),
+        ),
+        ("team_id", &files::quoted_str(&ios.team_id)),
+        ("version", &files::quoted_str(&app.version)),
+        ("build_number", build_number.as_str()),
+        ("app_name", &files::quoted_str(&app.name)),
+    ];
+    files::write(
+        &out.join("project.yml"),
+        files::render(include_str!("../templates/ios/project.yml"), &vars),
+    )?;
+    for file in ["AppDelegate.swift", "SceneDelegate.swift"] {
+        files::write(
+            &out.join("Sources").join(file),
+            std::fs::read(runtime.join(file))?,
+        )?;
+    }
+    files::sync_dir(&project.assets_dir(), &out.join("assets"))
+}
+
+/// Builds for the simulator, then installs and launches on the booted one.
+pub fn run_simulator(project: &Project, profile: Profile) -> Result<()> {
+    let built = build(project, profile, &[SIMULATOR])?;
+    let config = match profile {
+        Profile::Debug => "Debug",
+        Profile::Release => "Release",
+    };
+    let derived = project.out_dir("ios").join("build");
+    step("Building", format!("{} for the simulator", built.scheme));
+    files::run(
+        Command::new("xcodebuild")
+            .arg("-project")
+            .arg(&built.xcodeproj)
+            .args(["-scheme", &built.scheme, "-configuration", config])
+            .args([
+                "-sdk",
+                "iphonesimulator",
+                "-destination",
+                "generic/platform=iOS Simulator",
+            ])
+            .arg("-derivedDataPath")
+            .arg(&derived)
+            .args(["-quiet", "build"]),
+        "xcodebuild",
+    )?;
+    let app = derived.join(format!(
+        "Build/Products/{config}-iphonesimulator/{}.app",
+        built.scheme
+    ));
+    let booted = files::output(
+        Command::new("xcrun").args(["simctl", "list", "devices", "booted"]),
+        "xcrun simctl list",
+    )?;
+    if !booted.contains("(Booted)") {
+        bail!("no simulator is running: start one with `open -a Simulator`, then run again");
+    }
+    step("Installing", "on the booted simulator");
+    files::run(
+        Command::new("xcrun")
+            .args(["simctl", "install", "booted"])
+            .arg(&app),
+        "xcrun simctl install",
+    )?;
+    step("Launching", &project.config.app.id);
+    files::run(
+        Command::new("xcrun").args(["simctl", "launch", "booted", &project.config.app.id]),
+        "xcrun simctl launch",
+    )
+}

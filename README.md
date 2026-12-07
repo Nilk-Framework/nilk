@@ -11,15 +11,65 @@ crates/nilk-syntax    ui! and rsx! syntax tree + parsers (shared with future hot
 crates/nilk-test      MockBackend that records operations, TestApp harness
 crates/nilk-android   Backend over JNI (jni 0.21)
 crates/nilk-ios       Backend over UIKit (objc2 0.6 / objc2-ui-kit 0.3)
+crates/cargo-nilk     the CLI: cargo nilk new / build / run / doctor
 examples/counter      Phase 2 demo (default app)
 examples/hello        Phase 1 demo, now a Phase 3 gallery (text, decoration, Stack, Wrap)
 examples/login        Phase 3 demo: TextField, GestureDetector, Image.asset
 examples/feed         Phase 3 demo: 1,000-post virtualized ListView, Image.network
 examples/todo         rsx! demo: View, TextInput, FlatList, StyleSheet!
-platforms/android     Gradle project: NilkActivity, NilkView, NilkWidgets (Kotlin)
-platforms/ios         XcodeGen spec: AppDelegate + SceneDelegate (Swift)
-scripts/              build-android.sh, build-ios.sh
 ```
+
+The Kotlin shell (`NilkActivity`, `NilkView`, `NilkWidgets`) ships inside
+`crates/nilk-android/runtime`, and the Swift one (`AppDelegate`,
+`SceneDelegate`, `nilk.h`) inside `crates/nilk-ios/runtime`.
+
+## Getting started
+
+```sh
+cargo install cargo-nilk
+cargo nilk new my_app        # a counter app, with a test
+cd my_app
+cargo test                   # runs it on the mock backend
+cargo nilk run android       # builds, installs and launches; shows its log
+cargo nilk doctor            # says what is missing, and how to install it
+```
+
+An app is a library crate with a `Nilk.toml` next to its `Cargo.toml`:
+
+```toml
+[app]
+name = "My App"              # shown under the icon
+id = "com.example.my_app"    # Android applicationId, iOS bundle id
+version = "0.1.0"
+build = 1                    # versionCode / CFBundleVersion
+
+[android]
+min_sdk = 24
+
+[ios]
+deployment_target = "15.0"
+team_id = ""                 # for running on an iPhone
+```
+
+There are no Gradle or Xcode files to maintain. Each build generates them
+into `target/nilk/<crate>/{android,ios}`, with the Kotlin and Swift shell
+taken from the `nilk-android` / `nilk-ios` crates the app depends on, so
+the native side always matches the Rust side. Files that didn't change are
+not rewritten, so Gradle and Xcode stay incremental.
+
+| Command | |
+|---|---|
+| `cargo nilk run android` | Builds only the connected device's ABI, installs, launches, then shows the app's log (`--no-logs` to skip). `--device <serial>` picks one of several. |
+| `cargo nilk build android` | Builds an APK for arm64-v8a and x86_64 (`--abi arm64-v8a,x86_64,armeabi-v7a,x86`). |
+| `cargo nilk run ios` | macOS: builds for the simulator, installs and launches on the booted one. |
+| `cargo nilk build ios` | macOS: builds for device and simulator and generates an Xcode project to open (to run on an iPhone). |
+| `--release` | Optimized build. Android release APKs are debug-signed for now. |
+| `--app <dir>` | The app to build (default: the nearest directory with a `Nilk.toml`). |
+
+`cargo nilk new --nilk-path <checkout>` depends on a local Nilk checkout
+instead of crates.io. The examples in this repo each have a `Nilk.toml`:
+`cargo nilk run android --app examples/todo`. Inside the repo, run the CLI
+with `cargo run -p cargo-nilk -- nilk run android --app examples/todo`.
 
 ## Phase 1 — Bootstrap
 
@@ -27,13 +77,13 @@ Phase 1 shows that Rust can own the app on both platforms. A thin native
 shell loads the Rust library. Rust creates a native label and button. When
 you tap the button, the native side calls into Rust, which updates the
 label: "Tapped 1 times", "Tapped 2 times", and so on. The demo is
-now `examples/hello` (`APP=hello`), and it runs unchanged on both platforms.
+now `examples/hello`, and it runs unchanged on both platforms.
 
 > Phase 2 replaced the Phase 1 `Backend` trait, `Runtime` and `Ctx` with the
 > core runtime described in [Phase 2 — Core runtime](#phase-2--core-runtime).
 > The platform bootstrap described here (entry points, threading, panics,
-> logging, toolchains, build commands) still applies. The build scripts
-> now build `examples/counter` unless you set `APP=<name>`.
+> logging, toolchains, build commands) still applies. Building and running
+> is now done by `cargo nilk` (see [Getting started](#getting-started)).
 
 ### How it fits together
 
@@ -85,19 +135,17 @@ panic and return, so a panic never unwinds into Kotlin or Swift.
 ### Setup
 
 Rust is pinned to **1.100** by `rust-toolchain.toml`, which also lists the
-four mobile targets. `rustup` installs them automatically the first time you
-build.
+four mobile targets. `cargo nilk doctor` checks everything below.
 
 **Android** (Linux, macOS or Windows):
-- JDK 17.
-- Android SDK with platform `android-36`, and `ANDROID_HOME` set (for
-  example `~/Android/Sdk`).
-- NDK **27.1.12297006**. Install it with
-  `sdkmanager "ndk;27.1.12297006"`. A different NDK also works if you
-  update `ndkVersion` in `platforms/android/app/build.gradle.kts`.
-- `cargo install cargo-ndk` (4.x).
-- Gradle doesn't need installing, because the wrapper is checked in. It uses
-  Gradle 8.14.3, AGP 8.11.1 and Kotlin 2.2.0.
+- JDK 17 or newer.
+- Android SDK with platform `android-36`, found through `ANDROID_HOME` or
+  the default location (`~/Android/Sdk`, `~/Library/Android/sdk`).
+- An NDK, for example `sdkmanager "ndk;27.1.12297006"`. The newest one
+  installed is used (or `ANDROID_NDK_HOME`). `cargo nilk` links with it
+  directly; `cargo-ndk` is not needed.
+- Gradle doesn't need installing: the generated project has the wrapper.
+  It uses Gradle 8.14.3, AGP 8.11.1 and Kotlin 2.2.0.
 
 **iOS** (macOS only):
 - Xcode 16 or later, with its command-line tools
@@ -105,28 +153,17 @@ build.
 - `brew install xcodegen`.
 - A Mac with Apple silicon. Only `aarch64-apple-ios-sim` is built, so
   Intel-Mac simulators are not supported.
-- For a real device, an Apple developer team ID.
+- For a real device, an Apple developer team ID in `Nilk.toml`.
 
-### Android: build and run
-
-```sh
-scripts/build-android.sh                    # debug, arm64-v8a + x86_64, examples/counter
-APP=hello scripts/build-android.sh          # another example (package dev.nilk.hello)
-scripts/build-android.sh --release          # release (debug-signed)
-ABIS=x86_64 scripts/build-android.sh        # emulator ABI only (faster)
-ABIS=arm64-v8a scripts/build-android.sh     # device ABI only (faster)
-```
-
-**Emulator:**
+### Android: run on a device or emulator
 
 ```sh
-$ANDROID_HOME/emulator/emulator -list-avds
-$ANDROID_HOME/emulator/emulator -avd <AVD_NAME> &
-adb wait-for-device
-adb install -r platforms/android/app/build/outputs/apk/debug/app-debug.apk
-adb shell am start -n dev.nilk.counter/dev.nilk.NilkActivity   # dev.nilk.<APP>
-adb logcat -s nilk:* AndroidRuntime:E
+cargo nilk run android --app examples/counter
+cargo nilk run android --app examples/feed --release
 ```
+
+**Emulator:** start one first (`$ANDROID_HOME/emulator/emulator -avd <name>`),
+or use Android Studio's Device Manager.
 
 **Physical device:**
 
@@ -134,8 +171,6 @@ adb logcat -s nilk:* AndroidRuntime:E
 2. Connect the phone and accept the "Allow USB debugging?" prompt.
 3. Check that `adb devices` lists the phone as `device`, not
    `unauthorized`.
-4. Run the same `adb install` / `am start` / `logcat` commands as for the
-   emulator. If more than one device is connected, add `-s <serial>`.
 
 > **Xiaomi / Redmi / POCO (MIUI, HyperOS):**
 > - Also turn on **Developer options → Install via USB**. Without it, the
@@ -147,52 +182,21 @@ adb logcat -s nilk:* AndroidRuntime:E
 
 ### iOS: build and run
 
-```sh
-scripts/build-ios.sh             # debug → platforms/ios/Frameworks/NilkFFI.xcframework
-                                 #       + platforms/ios/NilkHello.xcodeproj
-scripts/build-ios.sh --release
-```
-
-The script builds `libnilk_<APP>.a` (default `counter`) for `aarch64-apple-ios` and
-`aarch64-apple-ios-sim`. It wraps both, along with `include/nilk.h` and the
-`NilkFFI` module map, into an XCFramework, then runs `xcodegen generate`.
-
-**Simulator:**
+> Not run yet: this repo has only been developed on Linux. `cargo nilk`'s
+> iOS commands do what the old `scripts/build-ios.sh` did, plus the
+> simulator steps below.
 
 ```sh
-cd platforms/ios
-xcrun simctl list devices available          # pick a simulator name
-xcodebuild -project NilkHello.xcodeproj -scheme NilkHello \
-  -destination 'platform=iOS Simulator,name=iPhone 16' \
-  -derivedDataPath build build
-xcrun simctl boot "iPhone 16"; open -a Simulator
-xcrun simctl install booted build/Build/Products/Debug-iphonesimulator/NilkHello.app
-xcrun simctl launch --console-pty booted dev.nilk.counter   # dev.nilk.<APP>
-# Rust logs (in a second terminal):
-xcrun simctl spawn booted log stream --level debug --predicate 'subsystem == "dev.nilk"'
+cargo nilk run ios --app examples/counter      # on the booted simulator (open -a Simulator)
+cargo nilk build ios --app examples/counter    # → target/nilk/nilk-counter/ios/NilkCounter.xcodeproj
 ```
 
-Alternatively, `open NilkHello.xcodeproj`, choose a simulator and press ⌘R.
-The Rust logs appear in Xcode's console.
-
-**Physical device:**
-
-```sh
-export NILK_TEAM_ID=<your 10-character team id>
-scripts/build-ios.sh             # regenerates the project with your team
-cd platforms/ios
-xcodebuild -project NilkHello.xcodeproj -scheme NilkHello \
-  -destination 'generic/platform=iOS' -allowProvisioningUpdates \
-  -derivedDataPath build build
-xcrun devicectl list devices
-xcrun devicectl device install app --device <UDID> build/Build/Products/Debug-iphoneos/NilkHello.app
-xcrun devicectl device process launch --device <UDID> dev.nilk.counter
-```
-
-The simplest way to see logs is to run from Xcode (⌘R with the phone
-selected). You can also use Console.app: select the device and filter on
-subsystem `dev.nilk`. The first run needs Developer Mode turned on, and your
-developer certificate trusted on the device.
+`build ios` builds `libnilk_<app>.a` for `aarch64-apple-ios` and
+`aarch64-apple-ios-sim`, wraps both with `nilk.h` and the `NilkFFI` module
+map into an XCFramework, and runs `xcodegen generate`. To run on an iPhone,
+set `ios.team_id` in `Nilk.toml`, open the generated project and press ⌘R.
+Rust logs appear in Xcode's console, or in Console.app filtered on
+subsystem `dev.nilk`.
 
 ### Checks
 
@@ -549,13 +553,12 @@ those measurements. Layout-only widgets (`Padding`, `Row`, `Center`, ...)
 create no native view.
 
 ```sh
-APP=login scripts/build-android.sh     # or APP=feed, APP=hello
-APP=feed  scripts/build-android.sh --release
-APP=login scripts/build-ios.sh
+cargo nilk run android --app examples/login     # or examples/feed, examples/hello
+cargo nilk run android --app examples/feed --release
 ```
 
-`Image.asset("logo.png")` reads `examples/<app>/assets/logo.png`. Gradle
-packages that folder; `build-ios.sh` copies it into the app bundle.
+`Image.asset("logo.png")` reads the app's `assets/logo.png`. Gradle
+packages that folder; on iOS it is copied into the app bundle.
 
 ### Widget reference
 
@@ -757,7 +760,7 @@ StyleSheet! {
 ```
 
 ```sh
-APP=todo scripts/build-android.sh      # the rsx! todo app
+cargo nilk run android --app examples/todo   # the rsx! todo app
 ```
 
 ### Syntax
