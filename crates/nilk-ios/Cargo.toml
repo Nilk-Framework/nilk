@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 nilk-core.workspace = true
@@ -24,3 +28,8 @@ default = ["oslog"]
 # against the iOS SDK, so it needs Xcode. Without it, logs go to stderr,
 # which the Xcode console also shows.
 oslog = ["dep:oslog"]
+
+[package.metadata.docs.rs]
+targets = ["aarch64-apple-ios"]
+# oslog compiles C against the iOS SDK, which docs.rs does not have.
+no-default-features = true

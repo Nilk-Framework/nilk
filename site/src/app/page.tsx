@@ -103,7 +103,7 @@ export default function Home() {
           <div className="wrap hero-inner">
             <div className="hero-copy">
               <p className="eyebrow">
-                <span className="dot" aria-hidden="true" /> Early development · Phase 3 done
+                <span className="dot" aria-hidden="true" /> Early preview · 0.0.1 on crates.io
               </p>
               <h1>
                 Native mobile apps,
@@ -210,7 +210,11 @@ export default function Home() {
         <section id="status" className="section alt">
           <div className="wrap">
             <h2>Where it’s at</h2>
-            <p className="sub">Nilk is in early development and not released yet. Here’s what’s done and what has been checked.</p>
+            <p className="sub">
+              Nilk is in early development. An early preview, <a href="https://crates.io/crates/nilk">0.0.1, is on crates.io</a>,
+              but the Android and iOS app shells aren’t published yet, so it can’t build a phone app on its own. Here’s what’s
+              done and what has been checked.
+            </p>
             <ol className="roadmap">
               {ROADMAP.map((r) => (
                 <li key={r.title} className={r.done ? "done" : "next"}>

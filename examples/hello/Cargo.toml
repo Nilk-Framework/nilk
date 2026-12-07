@@ -1,6 +1,6 @@
 [package]
 name = "nilk-hello"
-description = "Phase 1 demo, now in rsx!: a label and a button that counts taps."
+description = "Phase 1 demo, now a Phase 3 gallery (text, decoration, Stack, Wrap)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

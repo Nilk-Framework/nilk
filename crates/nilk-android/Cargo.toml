@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
 
 # Everything is gated on target_os = "android" so the workspace still builds
 # and tests on desktop hosts.
@@ -13,3 +17,6 @@ nilk-core.workspace = true
 log.workspace = true
 jni.workspace = true
 android_logger.workspace = true
+
+[package.metadata.docs.rs]
+targets = ["aarch64-linux-android"]
