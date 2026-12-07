@@ -2,7 +2,7 @@
 //!
 //! # FFI surface
 //! [`export_app!`] generates two C functions in the app's `staticlib`
-//! (declared in `platforms/ios/include/nilk.h`):
+//! (declared in `runtime/nilk.h`):
 //!
 //! | Swift (`SceneDelegate`)                         | Rust      |
 //! |-------------------------------------------------|-----------|

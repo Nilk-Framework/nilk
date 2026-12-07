@@ -1,0 +1,16 @@
+# How cargo-nilk packages this app. See `cargo nilk --help`.
+[app]
+name = "{{app_name}}"
+id = "{{app_id}}"
+version = "0.1.0"
+# Increase for every release you upload (Android versionCode,
+# iOS CFBundleVersion).
+build = 1
+
+[android]
+min_sdk = 24
+
+[ios]
+deployment_target = "15.0"
+# Your Apple team id, for running on a device. Not needed for the simulator.
+team_id = ""
