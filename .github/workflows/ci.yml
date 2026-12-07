@@ -32,10 +32,10 @@ jobs:
       - run: cargo test --workspace
       # Type-check the platform backends through the example apps.
       - name: Clippy (Android)
-        run: cargo clippy --target aarch64-linux-android -p nilk-hello -p nilk-counter -p nilk-login -p nilk-feed -- -D warnings
+        run: cargo clippy --target aarch64-linux-android -p nilk-hello -p nilk-counter -p nilk-login -p nilk-feed -p nilk-todo -- -D warnings
       # --no-default-features turns off oslog, whose build script needs the iOS SDK.
       - name: Clippy (iOS)
-        run: cargo clippy --target aarch64-apple-ios -p nilk-hello -p nilk-counter -p nilk-login -p nilk-feed --no-default-features -- -D warnings
+        run: cargo clippy --target aarch64-apple-ios -p nilk-hello -p nilk-counter -p nilk-login -p nilk-feed -p nilk-todo --no-default-features -- -D warnings
 
   site:
     name: Site (build)

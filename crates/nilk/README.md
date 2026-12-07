@@ -37,6 +37,24 @@ Column::new()
     ])
 ```
 
+Or, coming from React Native, `rsx!` with `View`, `TextInput`, `FlatList`
+and `StyleSheet!`. All three styles emit the same native operations:
+
+```rust
+rsx! {
+    <View style={styles.container}>
+        <Text>"Count: {count}"</Text>
+        <Button label="+1" on_press={move |_| count += 1} />
+    </View>
+}
+
+StyleSheet! {
+    styles {
+        container: { gap: 12 },
+    }
+}
+```
+
 ## What's in it
 
 - Signals, components and hooks; only components that read a signal
@@ -58,7 +76,7 @@ run on an iPhone yet. Hot reload is next.
 |---|---|
 | `nilk` | The one to depend on: `use nilk::prelude::*;` |
 | `nilk-core` | Runtime, widgets, layout and the `Backend` trait |
-| `nilk-macros` / `nilk-syntax` | `ui!`, `text!`, `widgets!`, `#[component]` |
+| `nilk-macros` / `nilk-syntax` | `ui!`, `rsx!`, `StyleSheet!`, `text!`, `widgets!`, `#[component]` |
 | `nilk-test` | Mock backend for tests |
 | `nilk-android` / `nilk-ios` | Platform backends |
 

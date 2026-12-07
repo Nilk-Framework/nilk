@@ -1,6 +1,6 @@
 [package]
 name = "nilk-syntax"
-description = "The ui! syntax tree and parser, shared by the proc macros and (later) hot reload."
+description = "The ui! and rsx! syntax tree and parsers, shared by the proc macros and (later) hot reload."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -36,6 +36,7 @@ fn builder(w: &WidgetCall) -> TokenStream {
                 let items = items.iter().map(item);
                 quote!([#(#items),*])
             }
+            ArgValue::Child(list) => items(list),
             ArgValue::Value(v) => value(v),
         };
         calls.push(quote_spanned!(method.span()=> .#method(#v)));

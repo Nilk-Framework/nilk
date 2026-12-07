@@ -34,7 +34,7 @@ const FEATURES = [
   {
     title: "Three styles, one engine",
     icon: <path d="M8 6 2 12l6 6M16 6l6 6-6 6" />,
-    body: <>Write plain Rust builders, Flutter-style <code>ui!</code>, or React Native-style <code>rsx!</code> (in preview). You can mix them in one app, and they all build the same widgets.</>,
+    body: <>Write plain Rust builders, Flutter-style <code>ui!</code>, or React Native-style <code>rsx!</code>. You can mix them in one app, and they all build the same widgets.</>,
   },
   {
     title: "Test without a phone",
@@ -50,7 +50,6 @@ const COMING_FROM: { id: string; title: string; guide: string; preview?: boolean
     id: "react-native",
     title: "Coming from React Native?",
     guide: "/docs/from-react-native",
-    preview: true,
     rows: [
       { from: "<View>", to: "<View>", anchor: "view" },
       { from: "<Text>", to: "<Text>", anchor: "text" },
@@ -77,6 +76,7 @@ const ROADMAP = [
   { done: true, title: "Phase 1: Bootstrap", body: <>Rust drives native views on Android over JNI and on iOS through UIKit.</> },
   { done: true, title: "Phase 2: Core runtime", body: <>Signals, components and hooks, a virtual tree and diff, the <code>ui!</code> macro, and the builder API.</> },
   { done: true, title: "Phase 3: Layout and widgets", body: <>Flutter-style layout, text and decoration, gestures, text fields, images, scroll views and virtualized lists.</> },
+  { done: true, title: "React Native style", body: <>The <code>rsx!</code> macro, with <code>View</code>, <code>TextInput</code>, <code>FlatList</code> and <code>StyleSheet!</code>, mapped onto the same widgets.</> },
   { done: false, title: "Phase 4: Hot reload", body: <>Edit a <code>ui!</code> block and see the change on the device without rebuilding.</> },
 ];
 
@@ -103,7 +103,7 @@ export default function Home() {
           <div className="wrap hero-inner">
             <div className="hero-copy">
               <p className="eyebrow">
-                <span className="dot" aria-hidden="true" /> Early preview · 0.0.1 on crates.io
+                <span className="dot" aria-hidden="true" /> Early preview · 0.0.2 on crates.io
               </p>
               <h1>
                 Native mobile apps,
@@ -152,8 +152,7 @@ export default function Home() {
 
             <p className="ways-line">Same engine. Same native output. Mix styles in one app.</p>
             <p className="note">
-              The React Native style (<code>rsx!</code>) is in preview and not in the current build yet. Builders and{" "}
-              <code>ui!</code> are tested to produce identical native operations.
+              All three are tested to produce identical native operations.
             </p>
           </div>
         </section>
@@ -211,7 +210,7 @@ export default function Home() {
           <div className="wrap">
             <h2>Where it’s at</h2>
             <p className="sub">
-              Nilk is in early development. An early preview, <a href="https://crates.io/crates/nilk">0.0.1, is on crates.io</a>,
+              Nilk is in early development. An early preview, <a href="https://crates.io/crates/nilk">0.0.2, is on crates.io</a>,
               but the Android and iOS app shells aren’t published yet, so it can’t build a phone app on its own. Here’s what’s
               done and what has been checked.
             </p>

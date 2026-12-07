@@ -1,9 +1,11 @@
 //! Nilk: native mobile UI in Rust, Flutter-style.
 //!
-//! One widget API, two syntaxes. Every widget is a builder: required
-//! arguments go in `new(..)`, everything else is a chained setter, and it
-//! converts into [`Widget`]. The [`ui!`] macro is call syntax for exactly
-//! those builders, nothing more.
+//! One widget API, three ways to write it. Every widget is a builder:
+//! required arguments go in `new(..)`, everything else is a chained setter,
+//! and it converts into [`Widget`]. The [`ui!`] macro is Flutter-like call
+//! syntax for exactly those builders, and [`rsx!`] is React Native-like
+//! markup for the same calls. Nothing more: all three emit the same native
+//! operations.
 //!
 //! ```ignore
 //! use nilk::prelude::*;
@@ -51,6 +53,37 @@
 //! - `TextSpan(text: .., style: .., children: [TextSpan(..), ..])` builds
 //!   span trees for `Text::rich`.
 //!
+//! # `rsx!`
+//! ```ignore
+//! #[component]
+//! fn Counter() -> Widget {
+//!     let mut count = use_signal(|| 0);
+//!     rsx! {
+//!         <View style={styles.container}>
+//!             <Text>"Count: {count}"</Text>
+//!             <Button label="+1" on_press={move |_| count += 1} />
+//!         </View>
+//!     }
+//! }
+//!
+//! StyleSheet! {
+//!     styles {
+//!         container: { gap: 12, padding: 16 },
+//!     }
+//! }
+//! ```
+//! - `<Name attr={expr} />` is `Name::new().attr(expr)`, for every widget
+//!   and component. `<Name::ctor(args)>` calls a named constructor.
+//! - Attribute values: `"text"` (interpolated), `{expr}`, `{<Element />}`,
+//!   or a closure whose body is an element. A bare attribute is `true`.
+//! - Children go to `.child(..)` for single-child widgets and to
+//!   `.children(..)` otherwise; `if`, `for` and `{expr}` work there.
+//! - Text goes inside `<Text>`: `<Text>"Hi {name}"</Text>`.
+//! - React Native's widgets: [`View`] (styled by a [`Style`]),
+//!   [`TextInput`], [`FlatList`], and `Button`'s `on_press`.
+//!   [`StyleSheet!`] builds a static of named [`Style`]s.
+//! - A `View` lays out like a `Column`: `align_items` defaults to `Center`.
+//!
 //! # `#[component]`
 //! Function arguments become props.
 //! - `Option<T>`, `child: Widget` and `children` props are optional.
@@ -66,7 +99,7 @@
 //! of the component, in the same order on every render.
 
 pub use nilk_core::*;
-pub use nilk_macros::{component, text, ui};
+pub use nilk_macros::{StyleSheet, component, rsx, text, ui};
 
 /// Re-exported so apps can log (to Logcat / the unified log) without
 /// another dependency: `nilk::log::info!(...)`.
@@ -74,17 +107,18 @@ pub use log;
 
 pub mod prelude {
     pub use crate::{
-        Align, Alignment, AspectRatio, Axis, Border, BorderRadius, BorderSide, BoxConstraints,
-        BoxDecoration, BoxFit, BoxShadow, BoxShape, Button, Center, ClipRRect, Color, Colors,
-        Column, Container, CrossAxisAlignment, DecoratedBox, DragEvent, EdgeInsets, EventHandler,
-        Expanded, FlexFit, Flexible, FontStyle, FontWeight, Fragment, GestureDetector, Image,
-        InputDecoration, LinearGradient, ListView, MainAxisAlignment, MainAxisSize, Memo, Offset,
-        Opacity, Orientation, Padding, Positioned, PressEvent, Row, SafeArea, ScrollController,
-        ScrollEvent, Signal, SingleChildScrollView, SizedBox, Spacer, Stack, StackFit, TapEvent,
-        Text, TextAlign, TextDecoration, TextField, TextInputAction, TextInputType, TextOverflow,
-        TextSpan, TextStyle, TextWidthBasis, Widget, Wrap, WrapAlignment, WrapCrossAlignment,
-        component, on_cleanup, text, ui, untrack, use_effect, use_hook, use_memo, use_safe_area,
-        use_scroll_controller, use_signal, use_window, widgets,
+        Align, AlignItems, Alignment, AspectRatio, Axis, Border, BorderRadius, BorderSide,
+        BoxConstraints, BoxDecoration, BoxFit, BoxShadow, BoxShape, Button, Center, ClipRRect,
+        Color, Colors, Column, Container, CrossAxisAlignment, DecoratedBox, DragEvent, EdgeInsets,
+        EventHandler, Expanded, FlatList, FlexDirection, FlexFit, Flexible, FontStyle, FontWeight,
+        Fragment, GestureDetector, Image, InputDecoration, JustifyContent, LinearGradient,
+        ListView, MainAxisAlignment, MainAxisSize, Memo, Offset, Opacity, Orientation, Padding,
+        Positioned, PressEvent, Row, SafeArea, ScrollController, ScrollEvent, Signal,
+        SingleChildScrollView, SizedBox, Spacer, Stack, StackFit, Style, StyleSheet, TapEvent,
+        Text, TextAlign, TextDecoration, TextField, TextInput, TextInputAction, TextInputType,
+        TextOverflow, TextSpan, TextStyle, TextWidthBasis, View, Widget, Wrap, WrapAlignment,
+        WrapCrossAlignment, component, on_cleanup, rsx, text, ui, untrack, use_effect, use_hook,
+        use_memo, use_safe_area, use_scroll_controller, use_signal, use_window, widgets,
     };
 }
 

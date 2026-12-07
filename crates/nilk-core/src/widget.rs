@@ -14,7 +14,7 @@ use crate::layout::{
 };
 use crate::reactive::ScopeId;
 use crate::style::{Color, StyleProp};
-use crate::text::{TextAlign, TextLayout, TextOverflow, TextSpan, TextStyle, TextWidthBasis};
+use crate::text::{TextAlign, TextLayout, TextOverflow, TextSpan, TextWidthBasis};
 
 /// A press on a button. Carries no data yet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -718,9 +718,11 @@ impl Text {
         self.0.text.get_or_insert_default()
     }
 
-    /// The style of the whole text (spans of `Text::rich` override it).
-    pub fn style(mut self, style: TextStyle) -> Self {
-        self.layout().style = style;
+    /// The style of the whole text (spans of `Text::rich` override it): a
+    /// [`TextStyle`], or a React Native-style [`Style`](crate::Style), whose
+    /// text properties (colour, size, weight, alignment) apply.
+    pub fn style(mut self, style: impl crate::rn::TextStyleSource) -> Self {
+        style.apply_to(self.layout());
         self
     }
 
@@ -791,6 +793,11 @@ impl Button {
             _ => None,
         });
         self
+    }
+
+    /// React Native's name for [`on_pressed`](Self::on_pressed).
+    pub fn on_press<M>(self, handler: impl IntoEventHandler<PressEvent, M>) -> Self {
+        self.on_pressed(handler)
     }
 }
 

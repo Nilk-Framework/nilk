@@ -1,0 +1,13 @@
+error[E0599]: no method named `gapp` found for struct `Style` in the current scope
+ --> tests/ui/stylesheet_unknown_property.rs:5:17
+  |
+3 | StyleSheet! {
+4 |     styles {
+5 |         card: { gapp: 12 },
+  |                 ^^^^
+  |
+help: there is a method `gap` with a similar name
+  |
+5 -         card: { gapp: 12 },
+5 +         card: { gap: 12 },
+  |

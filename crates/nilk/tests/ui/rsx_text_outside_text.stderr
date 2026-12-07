@@ -1,0 +1,5 @@
+error: text goes in a <Text>: `<Text>".."</Text>`
+ --> tests/ui/rsx_text_outside_text.rs:5:18
+  |
+5 |     rsx! { <View>"hi" <Text>"there"</Text></View> }
+  |                  ^^^^

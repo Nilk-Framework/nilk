@@ -1,6 +1,6 @@
 [package]
 name = "nilk-macros"
-description = "The ui!, text! and widgets! macros and #[component] for Nilk."
+description = "The ui!, rsx!, StyleSheet!, text! and widgets! macros and #[component] for Nilk."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

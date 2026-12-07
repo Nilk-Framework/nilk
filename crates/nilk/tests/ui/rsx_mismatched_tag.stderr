@@ -1,0 +1,5 @@
+error: expected `</View>`, found `</Viw>`
+ --> tests/ui/rsx_mismatched_tag.rs:5:37
+  |
+5 |     rsx! { <View><Text>"hi"</Text></Viw> }
+  |                                     ^^^

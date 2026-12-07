@@ -1,0 +1,11 @@
+error[E0599]: no method named `lable` found for struct `nilk::Button` in the current scope
+ --> tests/ui/rsx_unknown_attr.rs:5:20
+  |
+5 |     rsx! { <Button lable="hi" /> }
+  |                    ^^^^^
+  |
+help: there is a method `label` with a similar name
+  |
+5 -     rsx! { <Button lable="hi" /> }
+5 +     rsx! { <Button label="hi" /> }
+  |
