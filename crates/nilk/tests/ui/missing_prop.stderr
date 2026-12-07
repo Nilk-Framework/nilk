@@ -1,0 +1,13 @@
+error[E0277]: missing required prop `start` for component `Counter`
+  --> tests/ui/missing_prop.rs:10:12
+   |
+10 |     rsx! { Counter {} }
+   |            ^^^^^^^ add `start: ...`
+   |
+   = help: the trait `__Counter_start_Required` is not implemented for `nilk::__private::Unset`
+note: required by a bound in `CounterPropsBuilder::<__start>::build`
+  --> tests/ui/missing_prop.rs:4:4
+   |
+ 3 | #[component]
+ 4 | fn Counter(start: i32) -> Element {
+   |    ^^^^^^^ required by this bound in `CounterPropsBuilder::<__start>::build`

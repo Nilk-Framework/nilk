@@ -3,8 +3,9 @@
 # as platforms/ios/Frameworks/NilkFFI.xcframework, and generates the Xcode
 # project.
 #
-#   scripts/build-ios.sh            # debug
-#   scripts/build-ios.sh --release  # release
+#   scripts/build-ios.sh              # debug, examples/counter
+#   scripts/build-ios.sh --release    # release
+#   APP=hello scripts/build-ios.sh    # another example (crate nilk-<APP>)
 #
 # Requires: macOS with Xcode (and its command-line tools), the Rust targets
 # aarch64-apple-ios + aarch64-apple-ios-sim (installed by rust-toolchain.toml),
@@ -16,6 +17,9 @@ IOS_DIR="$ROOT/platforms/ios"
 XCFRAMEWORK="$IOS_DIR/Frameworks/NilkFFI.xcframework"
 TARGETS=(aarch64-apple-ios aarch64-apple-ios-sim)
 export IPHONEOS_DEPLOYMENT_TARGET=15.0   # must match project.yml
+APP="${APP:-counter}"
+export NILK_APP="$APP"                   # read by project.yml (bundle id)
+LIB="libnilk_${APP}.a"
 
 PROFILE=debug
 CARGO_FLAGS=()
@@ -27,9 +31,9 @@ fi
 cd "$ROOT"
 XC_ARGS=()
 for target in "${TARGETS[@]}"; do
-    echo "==> Building Rust ($PROFILE) for $target"
-    cargo build -p nilk-hello --lib --target "$target" "${CARGO_FLAGS[@]}"
-    XC_ARGS+=(-library "$ROOT/target/$target/$PROFILE/libnilk_hello.a"
+    echo "==> Building nilk-$APP ($PROFILE) for $target"
+    cargo build -p "nilk-$APP" --lib --target "$target" "${CARGO_FLAGS[@]}"
+    XC_ARGS+=(-library "$ROOT/target/$target/$PROFILE/$LIB"
               -headers "$IOS_DIR/include")
 done
 

@@ -1,6 +1,6 @@
 [package]
 name = "nilk-hello"
-description = "Phase 1 demo: a native label and a button that counts taps."
+description = "Phase 1 demo, now in rsx!: a label and a button that counts taps."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,11 +9,10 @@ publish = false
 
 [lib]
 name = "nilk_hello"
-# cdylib -> libnilk_hello.so (Android); staticlib -> libnilk_hello.a (iOS).
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-nilk-core.workspace = true
+nilk.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 nilk-android.workspace = true

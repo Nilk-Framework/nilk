@@ -1,57 +1,55 @@
 //! iOS backend for Nilk.
 //!
 //! # FFI surface
-//! [`export_app!`] generates two C-ABI functions in the app's `staticlib`
+//! [`export_app!`] generates two C functions in the app's `staticlib`
 //! (declared in `platforms/ios/include/nilk.h`):
 //!
-//! | Swift (`SceneDelegate`)                       | Rust      |
-//! |-----------------------------------------------|-----------|
+//! | Swift (`SceneDelegate`)                         | Rust      |
+//! |-------------------------------------------------|-----------|
 //! | `scene(_:willConnectTo:)` → `nilk_start(scene)` | [`start`] |
 //! | `sceneDidDisconnect(_:)` → `nilk_stop()`        | [`stop`]  |
 //!
-//! Taps never pass through Swift: Rust defines an Objective-C class
+//! Taps don't pass through Swift: Rust defines an Objective-C class
 //! (`NilkTapTarget`) and registers it with
-//! `addTarget:action:forControlEvents:`.
+//! `addTarget:action:forControlEvents:`. `Backend::request_flush` posts
+//! [`flush`] to the main dispatch queue with GCD (`dispatch2`).
 //!
 //! # Main thread
-//! - UIKit calls the scene delegate and control actions on the main thread.
-//! - Every entry point obtains a [`MainThreadMarker`], which panics (and is
-//!   caught and logged by `ffi_guard`) if it is called from another thread.
-//! - `objc2-ui-kit` requires that marker to create any view, so creating a
-//!   UIKit view off the main thread does not compile.
-//! - All state lives in a `thread_local!`.
+//! - UIKit calls the scene delegate and control actions on the main thread,
+//!   and flushes are posted to the main queue.
+//! - Every entry point obtains a [`MainThreadMarker`], which panics (caught
+//!   and logged by `ffi_guard`) when called from any other thread.
+//! - `objc2-ui-kit` requires that marker to create any view, so UIKit views
+//!   cannot be created off the main thread.
+//! - All state (including the `VirtualDom`) lives in a `thread_local!`.
 //!
 //! # Handles
-//! Every UIKit object we create is held as a `Retained<_>` (a +1 retain)
-//! in a table keyed by [`ViewId`]. `UIControl` does not retain its targets,
-//! so the table also owns every `NilkTapTarget`, and detaches them from
-//! their buttons before releasing them. [`stop`] drops everything.
+//! Every UIKit object Rust creates is a `Retained<_>` (+1) in a table keyed
+//! by [`NodeId`]; `destroy_node` releases it. `UIControl` does not retain
+//! its targets, so the table owns each `NilkTapTarget` and detaches it from
+//! its button before releasing it. [`stop`] unmounts the whole tree.
 #![cfg(target_os = "ios")]
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 
-use nilk_core::{AppFn, Backend, Runtime, ViewId};
+use dispatch2::DispatchQueue;
+use nilk_core::{
+    Backend, Event, EventKind, NodeId, NodeKind, PropValue, TapEvent, VNode, VirtualDom,
+};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::NSString;
 use objc2_ui_kit::{
     NSTextAlignment, UIButton, UIButtonType, UIColor, UIControlEvents, UIControlState, UIFont,
-    UILabel, UIView, UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene,
+    UILabel, UILayoutConstraintAxis, UIStackView, UIStackViewAlignment, UIView, UIViewController,
+    UIWindow, UIWindowScene,
 };
 
-#[doc(hidden)]
-pub use nilk_core;
-
-/// Generates the C entry points for an app. Use it once, in the crate that
-/// builds the `staticlib`:
-///
-/// ```ignore
-/// nilk_ios::export_app!(nilk_core::demo::hello);
-/// ```
+/// Generates the C entry points for an app whose root component is `$app`
+/// (a `#[component]` without props). Use it once, in the `staticlib`.
 #[macro_export]
 macro_rules! export_app {
     ($app:path) => {
@@ -75,16 +73,13 @@ macro_rules! export_app {
 }
 
 const LOG_SUBSYSTEM: &str = "dev.nilk";
-
-// Phase 1 "layout": a hard-coded vertical stack.
 const MARGIN: f64 = 20.0;
-const TOP: f64 = 160.0;
-const ROW_HEIGHT: f64 = 48.0;
 const SPACING: f64 = 12.0;
+const FONT_SIZE: f64 = 20.0;
 
 define_class!(
-    /// Target object for `UIButton` touch-up-inside events. Carries the
-    /// `ViewId` of the button and forwards taps to the Rust runtime.
+    /// Target of a button's touch-up-inside events; forwards them, with the
+    /// button's `NodeId`, to the `VirtualDom`.
     // SAFETY:
     // - NSObject has no subclassing requirements.
     // - `NilkTapTarget` does not implement `Drop`.
@@ -92,7 +87,7 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "NilkTapTarget"]
-    #[ivars = ViewId]
+    #[ivars = NodeId]
     struct TapTarget;
 
     // SAFETY: NSObjectProtocol has no safety requirements.
@@ -103,75 +98,53 @@ define_class!(
         // void, matching this signature.
         #[unsafe(method(onTap:))]
         fn on_tap(&self, _sender: Option<&AnyObject>) {
-            let view = *self.ivars();
-            nilk_core::ffi_guard("NilkTapTarget.onTap:", (), || dispatch_tap(view));
+            let node = *self.ivars();
+            nilk_core::ffi_guard("NilkTapTarget.onTap:", (), || {
+                with_state("tap", |dom, b| {
+                    dom.handle_event(b, node, Event::Tap(TapEvent));
+                });
+            });
         }
     }
 );
 
 impl TapTarget {
-    fn new(mtm: MainThreadMarker, view: ViewId) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(view);
+    fn new(mtm: MainThreadMarker, node: NodeId) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(node);
         // SAFETY: `init` is NSObject's designated initialiser, and the ivars
         // have just been set.
         unsafe { msg_send![super(this), init] }
     }
 }
 
-/// A view we own, typed so `set_text` knows which setter to call.
+/// A native view Rust owns, typed so each op knows which UIKit API to use.
 enum NativeView {
-    Container(Retained<UIView>),
+    Stack(Retained<UIStackView>),
     Label(Retained<UILabel>),
-    Button(Retained<UIButton>),
+    Button {
+        button: Retained<UIButton>,
+        /// Kept alive here because UIControl does not retain its targets.
+        target: Option<Retained<TapTarget>>,
+    },
 }
 
 impl NativeView {
     fn as_view(&self) -> &UIView {
         match self {
-            NativeView::Container(v) => v,
+            NativeView::Stack(v) => v,
             NativeView::Label(v) => v,
-            NativeView::Button(v) => v,
-        }
-    }
-}
-
-/// Every native object Rust owns, keyed by `ViewId`.
-struct ViewTable {
-    views: HashMap<ViewId, NativeView>,
-    /// `(button, target)` pairs: UIControl keeps an *unretained* pointer to
-    /// its target, so we must keep the target alive as long as the button
-    /// can fire.
-    targets: Vec<(Retained<UIButton>, Retained<TapTarget>)>,
-    next_id: u64,
-    /// Next free y position in the root's vertical stack.
-    next_y: f64,
-}
-
-impl Drop for ViewTable {
-    fn drop(&mut self) {
-        for (button, target) in &self.targets {
-            // SAFETY: `target` is a live object; `None` for the action removes
-            // all of its actions, so the button can no longer message it after
-            // we release it below.
-            unsafe {
-                button.removeTarget_action_forControlEvents(
-                    Some(target),
-                    None,
-                    UIControlEvents::AllEvents,
-                );
-            }
+            NativeView::Button { button, .. } => button,
         }
     }
 }
 
 struct State {
-    /// Keeps the window (and with it the whole view hierarchy) alive.
+    /// Keeps the window (and the view hierarchy) alive.
     window: Retained<UIWindow>,
-    /// Dropped after `window` (field order); its `Drop` detaches tap
-    /// targets before they are released.
-    views: ViewTable,
-    runtime: Runtime,
-    root: ViewId,
+    /// The root view controller's view; the root stack is pinned inside it.
+    container: Retained<UIView>,
+    nodes: HashMap<NodeId, NativeView>,
+    dom: VirtualDom,
 }
 
 thread_local! {
@@ -215,13 +188,45 @@ impl log::Log for StderrLogger {
     fn flush(&self) {}
 }
 
+/// Runs `f` with the `VirtualDom` and a backend. Panics (caught by the
+/// caller's `ffi_guard`) off the main thread.
+fn with_state(what: &str, f: impl FnOnce(&mut VirtualDom, &mut IosBackend<'_>)) {
+    let mtm = MainThreadMarker::new().expect("Nilk entry point called off the main thread");
+    STATE.with(|cell| {
+        // Entry points run from the main run loop, never inside each other;
+        // try_borrow_mut turns a violation into a logged panic.
+        let mut guard = cell
+            .try_borrow_mut()
+            .expect("re-entrant call into nilk state");
+        let Some(State {
+            container,
+            nodes,
+            dom,
+            ..
+        }) = guard.as_mut()
+        else {
+            log::warn!("{what} after nilk_stop; ignoring");
+            return;
+        };
+        let mut backend = IosBackend {
+            mtm,
+            container,
+            nodes,
+        };
+        f(dom, &mut backend);
+    });
+}
+
 /// Implementation of `nilk_start(scene)`.
 #[doc(hidden)]
-pub fn start(scene: *mut c_void, app: AppFn) {
+pub fn start<F>(scene: *mut c_void, app: F)
+where
+    F: Fn(()) -> VNode + 'static,
+{
     init_logging();
     nilk_core::ffi_guard("nilk_start", (), || {
         let mtm = MainThreadMarker::new().expect("nilk_start called off the main thread");
-        log::info!("nilk_start: Rust is taking over the scene");
+        log::info!("nilk_start: mounting app");
 
         // SAFETY: Swift passes `Unmanaged.passUnretained(windowScene)
         // .toOpaque()`, a valid pointer to a live UIWindowScene for the
@@ -234,88 +239,59 @@ pub fn start(scene: *mut c_void, app: AppFn) {
 
         let window = UIWindow::initWithWindowScene(UIWindow::alloc(mtm), &scene);
         let controller = UIViewController::new(mtm);
-        let root_view = controller.view().expect("view controller has no view");
-        root_view.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+        let container = controller.view().expect("view controller has no view");
+        container.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
         window.setRootViewController(Some(&controller));
 
-        let mut views = ViewTable {
-            views: HashMap::new(),
-            targets: Vec::new(),
-            next_id: 0,
-            next_y: TOP,
-        };
-        let root = views.insert(NativeView::Container(root_view));
-
-        let mut runtime = Runtime::new();
-        let mut backend = IosBackend {
-            mtm,
-            views: &mut views,
-            root,
-            width: window.bounds().size.width,
-        };
-        runtime.start(&mut backend, app);
-
-        window.makeKeyAndVisible();
         STATE.with_borrow_mut(|s| {
             *s = Some(State {
-                window,
-                views,
-                runtime,
-                root,
+                window: window.clone(),
+                container,
+                nodes: HashMap::new(),
+                dom: VirtualDom::new(app),
             })
         });
+        with_state("nilk_start", |dom, b| dom.rebuild(b));
+        window.makeKeyAndVisible();
     });
+}
+
+/// Runs a flush requested by `Backend::request_flush`.
+fn flush() {
+    nilk_core::ffi_guard("flush", (), || with_state("flush", |dom, b| dom.flush(b)));
 }
 
 /// Implementation of `nilk_stop()`.
 #[doc(hidden)]
 pub fn stop() {
     nilk_core::ffi_guard("nilk_stop", (), || {
-        let _mtm = MainThreadMarker::new().expect("nilk_stop called off the main thread");
+        with_state("nilk_stop", |dom, b| dom.unmount(b));
         if let Some(state) = STATE.with_borrow_mut(Option::take) {
-            log::info!("nilk_stop: releasing {} views", state.views.views.len());
+            log::info!("nilk_stop: {} views left", state.nodes.len());
             state.window.setHidden(true);
-            // Dropping `State` detaches tap targets, then releases every
-            // Retained (window, views, targets).
-            drop(state);
         }
     });
 }
 
-fn dispatch_tap(view: ViewId) {
-    let mtm = MainThreadMarker::new().expect("tap delivered off the main thread");
-    STATE.with(|cell| {
-        // Taps arrive from the run loop, never while we already hold the
-        // state; try_borrow_mut turns a violation into a logged panic.
-        let mut guard = cell
-            .try_borrow_mut()
-            .expect("re-entrant call into nilk state");
-        let Some(state) = guard.as_mut() else {
-            log::warn!("tap on {view:?} after nilk_stop; ignoring");
-            return;
-        };
-        let mut backend = IosBackend {
-            mtm,
-            width: state.window.bounds().size.width,
-            views: &mut state.views,
-            root: state.root,
-        };
-        state.runtime.dispatch_tap(&mut backend, view);
-    });
+/// [`Backend`] over UIKit. Holding a `MainThreadMarker` makes it `!Send`.
+struct IosBackend<'a> {
+    mtm: MainThreadMarker,
+    container: &'a UIView,
+    nodes: &'a mut HashMap<NodeId, NativeView>,
 }
 
-impl ViewTable {
-    fn insert(&mut self, view: NativeView) -> ViewId {
-        self.next_id += 1;
-        let id = ViewId(self.next_id);
-        self.views.insert(id, view);
-        id
+impl IosBackend<'_> {
+    fn node(&self, id: NodeId) -> &NativeView {
+        self.nodes
+            .get(&id)
+            .unwrap_or_else(|| panic!("unknown node {id}"))
     }
 
-    fn get(&self, id: ViewId) -> &NativeView {
-        self.views
-            .get(&id)
-            .unwrap_or_else(|| panic!("unknown view {id:?}"))
+    fn stack(&self, id: NodeId) -> Retained<UIStackView> {
+        match self.node(id) {
+            NativeView::Stack(s) => s.clone(),
+            _ => panic!("{id} is not a View"),
+        }
     }
 }
 
@@ -328,79 +304,173 @@ fn set_font(label: &UILabel, size: f64) {
     unsafe { label.setFont(Some(&font)) };
 }
 
-/// [`Backend`] over UIKit. Holding a `MainThreadMarker` makes it `!Send`.
-struct IosBackend<'a> {
-    mtm: MainThreadMarker,
-    views: &'a mut ViewTable,
-    root: ViewId,
-    width: f64,
+fn op(args: std::fmt::Arguments<'_>) {
+    if cfg!(debug_assertions) {
+        log::debug!("op: {args}");
+    }
 }
 
 impl Backend for IosBackend<'_> {
-    fn root(&self) -> ViewId {
-        self.root
+    fn create_node(&mut self, id: NodeId, kind: NodeKind) {
+        op(format_args!("create {id} {kind:?}"));
+        let view = match kind {
+            NodeKind::View => {
+                let stack = UIStackView::new(self.mtm);
+                stack.setAxis(UILayoutConstraintAxis::Vertical);
+                stack.setSpacing(SPACING);
+                stack.setAlignment(UIStackViewAlignment::Fill);
+                NativeView::Stack(stack)
+            }
+            NodeKind::Text => {
+                let label = UILabel::new(self.mtm);
+                label.setTextAlignment(NSTextAlignment::Center);
+                label.setNumberOfLines(0);
+                set_font(&label, FONT_SIZE);
+                NativeView::Label(label)
+            }
+            NodeKind::Button => {
+                let button = UIButton::buttonWithType(UIButtonType::System, self.mtm);
+                if let Some(title) = button.titleLabel() {
+                    set_font(&title, FONT_SIZE);
+                }
+                NativeView::Button {
+                    button,
+                    target: None,
+                }
+            }
+        };
+        self.nodes.insert(id, view);
     }
 
-    fn create_label(&mut self, text: &str) -> ViewId {
-        let label = UILabel::new(self.mtm);
-        label.setText(Some(&NSString::from_str(text)));
-        label.setTextAlignment(NSTextAlignment::Center);
-        set_font(&label, 24.0);
-        self.views.insert(NativeView::Label(label))
-    }
-
-    fn create_button(&mut self, title: &str) -> ViewId {
-        let button = UIButton::buttonWithType(UIButtonType::System, self.mtm);
-        button.setTitle_forState(Some(&NSString::from_str(title)), UIControlState::Normal);
-        if let Some(title_label) = button.titleLabel() {
-            set_font(&title_label, 24.0);
+    fn set_prop(&mut self, node: NodeId, name: &str, value: &PropValue) {
+        op(format_args!("set_prop {node} {name}={value:?}"));
+        let NativeView::Button { button, .. } = self.node(node) else {
+            log::warn!("unsupported prop {name} on {node}");
+            return;
+        };
+        match (name, value) {
+            ("label", PropValue::Str(s)) => {
+                button.setTitle_forState(Some(&NSString::from_str(s)), UIControlState::Normal)
+            }
+            ("label", PropValue::Unset) => button.setTitle_forState(None, UIControlState::Normal),
+            ("enabled", PropValue::Bool(_) | PropValue::Unset) => {
+                button.setEnabled(!matches!(value, PropValue::Bool(false)))
+            }
+            _ => log::warn!("unsupported prop {name}={value:?} on {node}"),
         }
-        self.views.insert(NativeView::Button(button))
     }
 
-    fn set_text(&mut self, view: ViewId, text: &str) {
+    fn set_text(&mut self, node: NodeId, text: &str) {
+        op(format_args!("set_text {node} {text:?}"));
         let text = NSString::from_str(text);
-        match self.views.get(view) {
+        match self.node(node) {
             NativeView::Label(label) => label.setText(Some(&text)),
-            NativeView::Button(button) => {
+            NativeView::Button { button, .. } => {
                 button.setTitle_forState(Some(&text), UIControlState::Normal)
             }
-            NativeView::Container(_) => panic!("set_text on container {view:?}"),
+            NativeView::Stack(_) => log::warn!("set_text on View {node}"),
         }
     }
 
-    fn add_child(&mut self, parent: ViewId, child: ViewId) {
-        assert_eq!(
-            parent, self.root,
-            "Phase 1 only supports children of the root"
-        );
-        let y = self.views.next_y;
-        self.views.next_y += ROW_HEIGHT + SPACING;
-        let child = self.views.get(child).as_view();
-        child.setFrame(CGRect::new(
-            CGPoint::new(MARGIN, y),
-            CGSize::new(self.width - 2.0 * MARGIN, ROW_HEIGHT),
-        ));
-        child.setAutoresizingMask(UIViewAutoresizing::FlexibleWidth);
-        self.views.get(parent).as_view().addSubview(child);
+    fn insert_child(&mut self, parent: NodeId, child: NodeId, index: usize) {
+        op(format_args!("insert {parent} <- {child} @{index}"));
+        let stack = self.stack(parent);
+        let child = self.node(child).as_view();
+        // A move: take the view out first so `index` means its final
+        // position, as the Backend contract says.
+        if child
+            .superview()
+            .is_some_and(|s| std::ptr::eq(&*s, &**stack as &UIView))
+        {
+            stack.removeArrangedSubview(child);
+            child.removeFromSuperview();
+        }
+        stack.insertArrangedSubview_atIndex(child, index);
     }
 
-    fn on_tap(&mut self, view: ViewId) {
-        let NativeView::Button(button) = self.views.get(view) else {
-            panic!("Phase 1 only supports on_tap for buttons, got {view:?}");
+    fn remove_child(&mut self, parent: NodeId, child: NodeId) {
+        op(format_args!("remove {parent} -/- {child}"));
+        let stack = self.stack(parent);
+        let child = self.node(child).as_view();
+        // removeArrangedSubview keeps it as a subview; also detach it.
+        stack.removeArrangedSubview(child);
+        child.removeFromSuperview();
+    }
+
+    fn set_event_handler(&mut self, node: NodeId, event: EventKind, enabled: bool) {
+        op(format_args!("listen {node} {event:?} {enabled}"));
+        let EventKind::Tap = event;
+        let mtm = self.mtm;
+        let Some(NativeView::Button { button, target }) = self.nodes.get_mut(&node) else {
+            log::warn!("tap handlers are only supported on buttons ({node})");
+            return;
         };
-        let button = button.clone();
-        let target = TapTarget::new(self.mtm, view);
-        // SAFETY: `onTap:` is implemented by `TapTarget` with the action
-        // signature UIKit expects. UIControl does not retain the target; we
-        // keep it alive in `ViewTable::targets` and detach it in `Drop`.
-        unsafe {
-            button.addTarget_action_forControlEvents(
-                Some(&target),
-                sel!(onTap:),
-                UIControlEvents::TouchUpInside,
-            );
+        if let Some(old) = target.take() {
+            // SAFETY: `old` is alive (we hold it); `None` removes all its
+            // actions, so the button no longer messages it once released.
+            unsafe {
+                button.removeTarget_action_forControlEvents(
+                    Some(&old),
+                    None,
+                    UIControlEvents::AllEvents,
+                )
+            };
         }
-        self.views.targets.push((button, target));
+        if enabled {
+            let new = TapTarget::new(mtm, node);
+            // SAFETY: `onTap:` is implemented by `TapTarget` with the action
+            // signature UIKit expects. UIControl does not retain the target;
+            // it is kept alive in `target` and detached before release.
+            unsafe {
+                button.addTarget_action_forControlEvents(
+                    Some(&new),
+                    sel!(onTap:),
+                    UIControlEvents::TouchUpInside,
+                )
+            };
+            *target = Some(new);
+        }
+    }
+
+    fn destroy_node(&mut self, node: NodeId) {
+        op(format_args!("destroy {node}"));
+        if let Some(NativeView::Button {
+            button,
+            target: Some(target),
+        }) = self.nodes.remove(&node)
+        {
+            // SAFETY: as in `set_event_handler`: detach before releasing.
+            unsafe {
+                button.removeTarget_action_forControlEvents(
+                    Some(&target),
+                    None,
+                    UIControlEvents::AllEvents,
+                )
+            };
+        }
+    }
+
+    fn mount_root(&mut self, node: NodeId) {
+        op(format_args!("mount_root {node}"));
+        let root = self.stack(node);
+        root.setTranslatesAutoresizingMaskIntoConstraints(false);
+        self.container.addSubview(&root);
+        let guide = self.container.safeAreaLayoutGuide();
+        for constraint in [
+            root.topAnchor()
+                .constraintEqualToAnchor_constant(&guide.topAnchor(), MARGIN),
+            root.leadingAnchor()
+                .constraintEqualToAnchor_constant(&guide.leadingAnchor(), MARGIN),
+            guide
+                .trailingAnchor()
+                .constraintEqualToAnchor_constant(&root.trailingAnchor(), MARGIN),
+        ] {
+            constraint.setActive(true);
+        }
+    }
+
+    fn request_flush(&mut self) {
+        op(format_args!("request_flush"));
+        DispatchQueue::main().exec_async(flush);
     }
 }

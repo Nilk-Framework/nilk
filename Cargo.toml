@@ -4,7 +4,12 @@ members = [
     "crates/nilk-core",
     "crates/nilk-android",
     "crates/nilk-ios",
+    "crates/nilk-test",
+    "crates/nilk-rsx",
+    "crates/nilk-macros",
+    "crates/nilk",
     "examples/hello",
+    "examples/counter",
 ]
 
 [workspace.package]
@@ -17,6 +22,10 @@ license = "MIT OR Apache-2.0"
 nilk-core = { path = "crates/nilk-core" }
 nilk-android = { path = "crates/nilk-android" }
 nilk-ios = { path = "crates/nilk-ios" }
+nilk-rsx = { path = "crates/nilk-rsx" }
+nilk-test = { path = "crates/nilk-test" }
+nilk-macros = { path = "crates/nilk-macros" }
+nilk = { path = "crates/nilk" }
 
 log = "0.4.35"
 jni = "0.21.1"
@@ -26,6 +35,11 @@ objc2-foundation = "0.3.2"
 objc2-core-foundation = "0.3.2"
 objc2-ui-kit = "0.3.2"
 oslog = "0.2.0"
+dispatch2 = "0.3.1"
+syn = { version = "2.0", features = ["full", "extra-traits"] }
+quote = "1.0.47"
+proc-macro2 = "1.0.107"
+trybuild = "1.0.126"
 
 # Panics must unwind so `ffi_guard` can catch them at the FFI boundary.
 # Never switch these profiles to `panic = "abort"`.
