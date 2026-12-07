@@ -17,7 +17,7 @@ impl fmt::Display for NodeId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NodeKind {
     /// A container that stacks its children vertically.
-    View,
+    Column,
     /// A text label. Content is set with [`Backend::set_text`].
     Text,
     /// A push button. Props: `label` (Str), `enabled` (Bool).
@@ -36,7 +36,7 @@ pub enum PropValue {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EventKind {
-    Tap,
+    Press,
 }
 
 /// Renderer interface. All methods are called on the UI thread, in the

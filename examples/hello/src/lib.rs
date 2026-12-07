@@ -1,19 +1,19 @@
-//! The Phase 1 demo, rewritten with `rsx!`.
+//! The Phase 1 demo, rewritten with `ui!`.
 
 use nilk::prelude::*;
 
 #[component]
-pub fn App() -> Element {
-    let mut taps = use_signal(|| 0u32);
-    rsx! {
-        View {
-            if taps.get() == 0 {
-                Text { "Tap the button" }
+pub fn App() -> Widget {
+    let mut presses = use_signal(|| 0u32);
+    ui! {
+        Column(children: [
+            if presses() == 0 {
+                Text("Tap the button")
             } else {
-                Text { "Tapped {taps} times" }
-            }
-            Button { label: "Tap me", on_tap: move |_| taps += 1 }
-        }
+                Text("Tapped {presses} times")
+            },
+            Button(label: "Tap me", on_pressed: move |_| presses += 1),
+        ])
     }
 }
 

@@ -1,6 +1,13 @@
-//! `#[component]`: generates `XProps`, a typed builder whose `build()` only
-//! exists once every required prop is set, and rewrites the function to
-//! take the props struct.
+//! `#[component]`: turns `fn Name(props..) -> Widget` into a widget type.
+//!
+//! Generates:
+//! - `NameProps`, the props (`Clone + PartialEq`, compared to skip
+//!   re-renders);
+//! - `Name<..>`, a builder with one setter per prop plus `key`, whose type
+//!   parameters track which required props are set (`Unset`/`Set`);
+//! - `impl From<Name<Set, ..>> for Widget`, available only once every
+//!   required prop is set, with a readable error otherwise;
+//! - the render function, renamed `__Name_render`.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
@@ -10,20 +17,29 @@ use syn::{Expr, FnArg, Ident, ItemFn, Pat, PatType, Type};
 enum PropDefault {
     /// Must be set.
     Required,
-    /// `Option<T>` or `#[props(default)]`.
+    /// `Option<T>`, `Widget`, or `#[props(default)]`.
     Trait,
     /// `#[props(default = expr)]`.
     Expr(Expr),
+}
+
+enum Setter {
+    /// `impl Into<T>`.
+    Into,
+    /// `Option<T>` field: `impl Into<T>`, stored as `Some`.
+    Option(Type),
+    /// `EventHandler<T>`: a closure.
+    Handler(Type),
+    /// `children: Widget` / `children: Vec<Widget>`: any iterable of
+    /// widgets.
+    Children { vec: bool },
 }
 
 struct Field {
     name: Ident,
     ty: Type,
     default: PropDefault,
-    /// `Some(T)` if the type is `Option<T>` (setter takes `T`).
-    option_inner: Option<Type>,
-    /// `Some(T)` if the type is `EventHandler<T>` (setter takes a closure).
-    handler_arg: Option<Type>,
+    setter: Setter,
 }
 
 pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
@@ -52,6 +68,15 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
                 "component arguments must be plain identifiers",
             ));
         };
+        let field_name = pat_ident.ident.clone();
+        if field_name == "key" || field_name == "new" {
+            return Err(syn::Error::new(
+                field_name.span(),
+                format!(
+                    "`{field_name}` is reserved; every widget already has `.key(..)` and `::new()`"
+                ),
+            ));
+        }
         let mut default = PropDefault::Required;
         let mut rest = Vec::new();
         for attr in attrs.drain(..) {
@@ -73,22 +98,31 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
             }
         }
         *attrs = rest;
-        let option_inner = generic_arg(ty, "Option");
-        // `Option<T>` and `Element` (e.g. `children`) props are optional.
-        let optional_by_type = option_inner.is_some()
-            || last_segment_is(ty, "Element")
-            || last_segment_is(ty, "VNode");
-        if optional_by_type && matches!(default, PropDefault::Required) {
+
+        let is_widget = last_segment_is(ty, "Widget");
+        let setter = if field_name == "children"
+            && (is_widget || generic_arg(ty, "Vec").is_some_and(|t| last_segment_is(&t, "Widget")))
+        {
+            Setter::Children { vec: !is_widget }
+        } else if let Some(inner) = generic_arg(ty, "Option") {
+            Setter::Option(inner)
+        } else if let Some(arg) = generic_arg(ty, "EventHandler") {
+            Setter::Handler(arg)
+        } else if last_segment_is(ty, "EventHandler") {
+            Setter::Handler(syn::parse_quote!(()))
+        } else {
+            Setter::Into
+        };
+        // Optional by type: Option<T>, Widget props (child/children).
+        let optional = matches!(setter, Setter::Option(_) | Setter::Children { .. }) || is_widget;
+        if optional && matches!(default, PropDefault::Required) {
             default = PropDefault::Trait;
         }
-        let handler_arg = generic_arg(ty, "EventHandler")
-            .or_else(|| last_segment_is(ty, "EventHandler").then(|| syn::parse_quote!(())));
         fields.push(Field {
-            name: pat_ident.ident.clone(),
+            name: field_name,
             ty: (**ty).clone(),
             default,
-            option_inner,
-            handler_arg,
+            setter,
         });
     }
 
@@ -96,21 +130,12 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
     let attrs = &f.attrs;
     let block = &f.block;
     let output = &f.sig.output;
-
-    if fields.is_empty() {
-        return Ok(quote! {
-            #(#attrs)*
-            #[allow(non_snake_case)]
-            #vis fn #name(_: ()) #output #block
-        });
-    }
-
     let props = format_ident!("{}Props", name);
-    let builder = format_ident!("{}PropsBuilder", name);
+    let render = format_ident!("__{}_render", name);
     let field_names: Vec<_> = fields.iter().map(|f| &f.name).collect();
     let field_types: Vec<_> = fields.iter().map(|f| &f.ty).collect();
 
-    // One type parameter per required field: `Unset` until its setter runs.
+    // One type parameter per required prop: `Unset` until its setter runs.
     let required: Vec<usize> = fields
         .iter()
         .enumerate()
@@ -123,43 +148,43 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
         .collect();
     let unset = quote!(::nilk::__private::Unset);
     let set = quote!(::nilk::__private::Set);
-    let all_unset = params.iter().map(|_| &unset);
+    let param_defaults = params.iter().map(|p| quote!(#p = #unset));
+    let all_unset: Vec<_> = params.iter().map(|_| unset.clone()).collect();
 
     let setters = fields.iter().enumerate().map(|(i, field)| {
         let fname = &field.name;
         let span = fname.span();
-        let (arg_ty, store) = if let Some(arg) = &field.handler_arg {
-            (
+        let (arg_ty, generics, store) = match &field.setter {
+            Setter::Handler(arg) => (
                 quote!(impl ::std::ops::FnMut(#arg) + 'static),
+                quote!(),
                 quote!(::nilk::EventHandler::new(value)),
-            )
-        } else if let Some(inner) = &field.option_inner {
-            (
+            ),
+            Setter::Option(inner) => (
                 quote!(impl ::std::convert::Into<#inner>),
+                quote!(),
                 quote!(::std::option::Option::Some(value.into())),
-            )
-        } else {
-            let ty = &field.ty;
-            (quote!(impl ::std::convert::Into<#ty>), quote!(value.into()))
+            ),
+            Setter::Children { vec } => {
+                let collect = quote!(::std::iter::IntoIterator::into_iter(value).map(::std::convert::Into::into).collect::<::std::vec::Vec<::nilk::Widget>>());
+                let store = if *vec { collect } else { quote!(::nilk::Widget::from(#collect)) };
+                (
+                    quote!(__I),
+                    quote!(<__I: ::std::iter::IntoIterator<Item: ::std::convert::Into<::nilk::Widget>>>),
+                    store,
+                )
+            }
+            Setter::Into => {
+                let ty = &field.ty;
+                (quote!(impl ::std::convert::Into<#ty>), quote!(), quote!(value.into()))
+            }
         };
         let doc = format!("Sets the `{fname}` prop.");
         match required.iter().position(|&r| r == i) {
             Some(slot) => {
-                // Generic over every other required parameter.
-                let others: Vec<_> = params
-                    .iter()
-                    .enumerate()
-                    .filter(|(k, _)| *k != slot)
-                    .map(|(_, p)| p)
-                    .collect();
-                let before = params
-                    .iter()
-                    .enumerate()
-                    .map(|(k, p)| if k == slot { unset.clone() } else { quote!(#p) });
-                let after = params
-                    .iter()
-                    .enumerate()
-                    .map(|(k, p)| if k == slot { set.clone() } else { quote!(#p) });
+                let others: Vec<_> = params.iter().enumerate().filter(|(k, _)| *k != slot).map(|(_, p)| p).collect();
+                let before = params.iter().enumerate().map(|(k, p)| if k == slot { unset.clone() } else { quote!(#p) });
+                let after = params.iter().enumerate().map(|(k, p)| if k == slot { set.clone() } else { quote!(#p) });
                 let moves = field_names.iter().map(|n| {
                     if *n == fname {
                         quote!(#n: ::std::option::Option::Some(#store))
@@ -169,19 +194,19 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
                 });
                 quote_spanned! {span=>
                     #[allow(non_camel_case_types)]
-                    impl<#(#others),*> #builder<#(#before),*> {
+                    impl<#(#others),*> #name<#(#before),*> {
                         #[doc = #doc]
-                        pub fn #fname(self, value: #arg_ty) -> #builder<#(#after),*> {
-                            #builder { #(#moves,)* __state: ::std::marker::PhantomData }
+                        pub fn #fname #generics(self, value: #arg_ty) -> #name<#(#after),*> {
+                            #name { #(#moves,)* __key: self.__key, __state: ::std::marker::PhantomData }
                         }
                     }
                 }
             }
             None => quote_spanned! {span=>
                 #[allow(non_camel_case_types)]
-                impl<#(#params),*> #builder<#(#params),*> {
+                impl<#(#params),*> #name<#(#params),*> {
                     #[doc = #doc]
-                    pub fn #fname(mut self, value: #arg_ty) -> Self {
+                    pub fn #fname #generics(mut self, value: #arg_ty) -> Self {
                         self.#fname = ::std::option::Option::Some(#store);
                         self
                     }
@@ -191,7 +216,7 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
     });
 
     // `#[diagnostic::on_unimplemented]` turns a missing prop into a readable
-    // error at the `.build()` call (spanned at the component in `rsx!`).
+    // error where the component is converted into a `Widget`.
     let markers: Vec<Ident> = required
         .iter()
         .map(|i| format_ident!("__{}_{}_Required", name, fields[*i].name))
@@ -201,7 +226,10 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
             "missing required prop `{}` for component `{}`",
             fields[*i].name, name
         );
-        let label = format!("add `{}: ...`", fields[*i].name);
+        let label = format!(
+            "add `{}: ...` (ui!) or `.{}(...)` (builder)",
+            fields[*i].name, fields[*i].name
+        );
         quote! {
             #[doc(hidden)]
             #[diagnostic::on_unimplemented(message = #msg, label = #label)]
@@ -213,57 +241,79 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
     let build_fields = fields.iter().map(|f| {
         let n = &f.name;
         match &f.default {
-            PropDefault::Required => quote!(#n: self.#n.expect("required prop set")),
-            PropDefault::Trait => quote!(#n: self.#n.unwrap_or_default()),
-            PropDefault::Expr(e) => quote!(#n: self.#n.unwrap_or_else(|| #e)),
+            PropDefault::Required => quote!(#n: w.#n.expect("required prop set")),
+            PropDefault::Trait => quote!(#n: w.#n.unwrap_or_default()),
+            PropDefault::Expr(e) => quote!(#n: w.#n.unwrap_or_else(|| #e)),
         }
     });
 
+    let doc = format!(
+        "The `{name}` component. Build it with `{name}::new()` and its prop setters, \
+         or `{name}(..)` in `ui!`; it converts into a `Widget`."
+    );
     let props_doc = format!("Props of [`{name}`].");
     Ok(quote! {
         #[doc = #props_doc]
+        #[doc(hidden)]
         #[derive(::std::clone::Clone, ::std::cmp::PartialEq)]
         #vis struct #props {
             #(pub #field_names: #field_types,)*
         }
 
-        #[doc(hidden)]
+        impl ::nilk::Properties for #props {
+            fn memo_eq(&self, other: &Self) -> bool {
+                self == other
+            }
+        }
+
+        #(#attrs)*
+        #[doc = #doc]
         #[allow(non_camel_case_types)]
-        #vis struct #builder<#(#params),*> {
+        #[must_use = "a widget does nothing until it is used in the tree"]
+        #vis struct #name<#(#param_defaults),*> {
             #(#field_names: ::std::option::Option<#field_types>,)*
+            __key: ::std::option::Option<::std::string::String>,
             __state: ::std::marker::PhantomData<(#(#params,)*)>,
         }
 
         #(#marker_defs)*
 
-        impl ::nilk::Properties for #props {
-            type Builder = #builder<#(#all_unset),*>;
-            fn builder() -> Self::Builder {
-                #builder {
+        impl #name<#(#all_unset),*> {
+            #[allow(clippy::new_without_default)]
+            pub fn new() -> Self {
+                #name {
                     #(#field_names: ::std::option::Option::None,)*
+                    __key: ::std::option::Option::None,
                     __state: ::std::marker::PhantomData,
                 }
             }
-            fn memo_eq(&self, other: &Self) -> bool {
-                self == other
+        }
+
+        #[allow(non_camel_case_types)]
+        impl<#(#params),*> #name<#(#params),*> {
+            /// Key for list diffing.
+            pub fn key(mut self, key: impl ::std::fmt::Display) -> Self {
+                self.__key = ::std::option::Option::Some(key.to_string());
+                self
             }
         }
 
         #(#setters)*
 
         #[allow(non_camel_case_types)]
-        impl<#(#params),*> #builder<#(#params),*> {
-            pub fn build(self) -> #props
-            where
-                #(#params: #markers,)*
-            {
-                #props { #(#build_fields,)* }
+        impl<#(#params),*> ::std::convert::From<#name<#(#params),*>> for ::nilk::Widget
+        where
+            #(#params: #markers,)*
+        {
+            fn from(w: #name<#(#params),*>) -> ::nilk::Widget {
+                let props = #props { #(#build_fields,)* };
+                ::nilk::component(#render, props).set_key(w.__key)
             }
         }
 
-        #(#attrs)*
         #[allow(non_snake_case)]
-        #vis fn #name(__props: #props) #output {
+        #[doc(hidden)]
+        fn #render(__props: #props) #output {
             let #props { #(#field_names,)* } = __props;
             #block
         }

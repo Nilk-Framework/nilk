@@ -1,45 +1,68 @@
-//! Nilk: declarative, reactive native UI in Rust.
+//! Nilk: native mobile UI in Rust, Flutter-style.
+//!
+//! One widget API, two syntaxes. Every widget is a builder: required
+//! arguments go in `new(..)`, everything else is a chained setter, and it
+//! converts into [`Widget`]. The [`ui!`] macro is call syntax for exactly
+//! those builders, nothing more.
 //!
 //! ```ignore
 //! use nilk::prelude::*;
 //!
 //! #[component]
-//! fn Counter(start: i32) -> Element {
+//! fn Counter(start: i32) -> Widget {
 //!     let mut count = use_signal(|| start);
-//!     rsx! {
-//!         View {
-//!             Text { "Count: {count}" }
-//!             Button { label: "+1", on_tap: move |_| count += 1 }
-//!             if count.get() > 5 {
-//!                 Text { "That's a lot of taps" }
-//!             }
-//!         }
+//!     ui! {
+//!         Column(children: [
+//!             Text("Count: {count}"),
+//!             Button(label: "+1", on_pressed: move |_| count += 1),
+//!             if count() > 5 { Text("That's a lot") },
+//!         ])
 //!     }
+//! }
+//!
+//! // The same, with builders:
+//! #[component]
+//! fn CounterB(start: i32) -> Widget {
+//!     let mut count = use_signal(|| start);
+//!     Column::new()
+//!         .children(widgets![
+//!             text!("Count: {count}"),
+//!             Button::new().label("+1").on_pressed(move |_| count += 1),
+//!             (count() > 5).then(|| Text::new("That's a lot")),
+//!         ])
+//!         .into()
 //! }
 //! ```
 //!
-//! # `rsx!`
-//! - Built-in elements: `View { children }`, `Text { "string" }`,
-//!   `Button { label, enabled, on_tap }`. Any element takes `key: value`.
-//! - Any other name is a component: `Counter { start: 3 }`. Children become
-//!   its `children: Element` prop.
-//! - String literals interpolate like `format!`: `"Count: {count}"`.
-//! - `if` / `else if` / `else`, `for pat in iter { ... }`, and
-//!   `{ expr }` for any `IntoVNode` (a node, an `Option`, an iterator).
+//! # `ui!`
+//! - `Name(positional.., named: value, ..)` is `Name::new(positional..)`
+//!   followed by `.named(value)` for each named argument. This works the
+//!   same for built-in widgets and components.
+//! - `children: [..]` takes widgets, `if cond { .. } else { .. }`,
+//!   `for pat in iter { .. }` and `{expr}` (anything `Into<Widget>`).
+//! - An argument value that is a call to an `UpperCamelCase` name, like
+//!   `child: Text("hi")`, is a nested widget. `Some`, `Ok` and `Err` are
+//!   not. Wrap any other Rust expression in `{ .. }` to force it.
+//! - String literals interpolate like `format!`, plus expressions:
+//!   `"Count: {count}"`, `"{item.label}"`. In builders, use [`text!`].
+//! - Every widget takes `key: ..` for list diffing.
 //!
 //! # `#[component]`
-//! Function arguments become props. `Option<T>` props are optional;
-//! `#[props(default)]` and `#[props(default = expr)]` make others optional.
-//! `EventHandler<T>` props accept a closure. Props must be `Clone +
-//! PartialEq`; a component re-renders when its props change or a signal it
-//! read changes.
+//! Function arguments become props.
+//! - `Option<T>`, `child: Widget` and `children` props are optional.
+//!   `#[props(default)]` and `#[props(default = expr)]` make others
+//!   optional.
+//! - `EventHandler<T>` props take a closure.
+//! - A missing required prop is a compile error that names it.
+//! - Props must be `Clone + PartialEq`. A component re-renders when its
+//!   props change or a signal it read changes.
 //!
 //! # Hooks
 //! See [`use_hook`] for the rules: call hooks unconditionally, at the top
 //! of the component, in the same order on every render.
 
 pub use nilk_core::*;
-pub use nilk_macros::{component, rsx};
+pub use nilk_macros::{component, text, ui};
 
 /// Re-exported so apps can log (to Logcat / the unified log) without
 /// another dependency: `nilk::log::info!(...)`.
@@ -47,13 +70,21 @@ pub use log;
 
 pub mod prelude {
     pub use crate::{
-        Element, EventHandler, IntoVNode, Memo, Signal, TapEvent, VNode, component, on_cleanup,
-        rsx, untrack, use_effect, use_hook, use_memo, use_signal,
+        Button, Column, EventHandler, Fragment, Memo, PressEvent, Signal, Text, Widget, component,
+        on_cleanup, text, ui, untrack, use_effect, use_hook, use_memo, use_signal, widgets,
     };
 }
 
 #[doc(hidden)]
 pub mod __private {
+    /// Used by generated code instead of `Widget::from`, which would trip
+    /// `clippy::useless_conversion` in user crates when the value already
+    /// is a `Widget`.
+    #[inline]
+    pub fn widget<W: Into<crate::Widget>>(w: W) -> crate::Widget {
+        w.into()
+    }
+
     /// Typestate: a required prop has been set.
     pub struct Set;
     /// Typestate: a required prop has not been set yet.

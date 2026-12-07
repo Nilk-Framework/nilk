@@ -1,5 +1,0 @@
-error: `Lable` is not a built-in element (View, Text, Button), so it is treated as a component, and components cannot take text children; put text in `Text { "..." }`
- --> tests/ui/component_with_text.rs:5:27
-  |
-5 |     rsx! { View { Lable { "hi" } } }
-  |                           ^^^^

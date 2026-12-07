@@ -1,0 +1,11 @@
+error[E0433]: cannot find type `Txet` in this scope
+ --> tests/ui/unknown_widget.rs:5:29
+  |
+5 |     ui! { Column(children: [Txet("hi")]) }
+  |                             ^^^^ use of undeclared type `Txet`
+  |
+help: a struct with a similar name exists
+  |
+5 -     ui! { Column(children: [Txet("hi")]) }
+5 +     ui! { Column(children: [Text("hi")]) }
+  |
