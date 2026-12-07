@@ -1,0 +1,12 @@
+// Deploys the static export (`pnpm build` → out/) to Cloudflare Workers
+// static assets, served at nilk.dev. Deploy: `pnpm run deploy`.
+{
+  "name": "nilk-site",
+  "compatibility_date": "2026-12-03",
+  "assets": {
+    "directory": "./out",
+    // Unknown paths get out/404.html with a 404 status.
+    "not_found_handling": "404-page"
+  },
+  "routes": [{ "pattern": "nilk.dev", "custom_domain": true }]
+}
