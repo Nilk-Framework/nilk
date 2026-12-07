@@ -6,8 +6,8 @@ real native widgets: UIKit on iOS and Android Views on Android.
 ```
 crates/nilk           facade: `use nilk::prelude::*;`
 crates/nilk-core      reactive system, components/hooks, virtual tree, diff, scheduler, Backend trait
-crates/nilk-macros    ui!, text! and #[component] (code generation)
-crates/nilk-syntax    ui! syntax tree + parser (shared with future hot reload)
+crates/nilk-macros    ui!, rsx!, StyleSheet!, text! and #[component] (code generation)
+crates/nilk-syntax    ui! and rsx! syntax tree + parsers (shared with future hot reload)
 crates/nilk-test      MockBackend that records operations, TestApp harness
 crates/nilk-android   Backend over JNI (jni 0.21)
 crates/nilk-ios       Backend over UIKit (objc2 0.6 / objc2-ui-kit 0.3)
@@ -15,6 +15,7 @@ examples/counter      Phase 2 demo (default app)
 examples/hello        Phase 1 demo, now a Phase 3 gallery (text, decoration, Stack, Wrap)
 examples/login        Phase 3 demo: TextField, GestureDetector, Image.asset
 examples/feed         Phase 3 demo: 1,000-post virtualized ListView, Image.network
+examples/todo         rsx! demo: View, TextInput, FlatList, StyleSheet!
 platforms/android     Gradle project: NilkActivity, NilkView, NilkWidgets (Kotlin)
 platforms/ios         XcodeGen spec: AppDelegate + SceneDelegate (Swift)
 scripts/              build-android.sh, build-ios.sh
@@ -727,3 +728,94 @@ number of native views never grows. `examples/login/tests` drives the form.
   - The software keyboard is not part of the window metrics. Fields near
     the bottom can be covered; put forms in a `SingleChildScrollView`,
     which scrolls a focused field into view.
+
+## rsx! — React Native style
+
+A third way to write the same widgets, for people coming from React Native.
+`rsx!` is JSX-like markup that expands to the same builder calls as `ui!`
+(the parser turns it into the same syntax tree), so the three styles mix
+freely and emit identical native operations.
+`crates/nilk/tests/rsx.rs` checks this.
+
+```rust
+#[component]
+fn Counter() -> Widget {
+    let mut count = use_signal(|| 0);
+    rsx! {
+        <View style={styles.container}>
+            <Text>"Count: {count}"</Text>
+            <Button label="+1" on_press={move |_| count += 1} />
+        </View>
+    }
+}
+
+StyleSheet! {
+    styles {
+        container: { gap: 12, padding: 16 },
+    }
+}
+```
+
+```sh
+APP=todo scripts/build-android.sh      # the rsx! todo app
+```
+
+### Syntax
+
+- `<Name attr={expr} />` is `Name::new().attr(expr)`. Every widget and
+  component works, not only the React Native-named ones. `<Name::ctor(args)>`
+  calls a named constructor: `<Image::network(url) height={40} />`.
+- Attribute values: `"text"` (interpolated like `Text("..")`), `{expr}`,
+  `{<Element />}`, or a closure whose body is an element:
+  `render_item={|item: &Todo, _| <Text>"{item.title}"</Text>}`.
+  A bare attribute means `true`: `<TextInput secure_text_entry />`.
+- Children go to `.child(..)` for single-child widgets (`Container`,
+  `Padding`, `Expanded`, `GestureDetector`, `SafeArea`, ...) and to
+  `.children(..)` otherwise. `if`, `for` and `{expr}` work as children.
+- Text goes inside `<Text>`: `<Text>"Hi {name}"</Text>` or
+  `<Text>{label}</Text>`. Text anywhere else is a compile error, as in React
+  Native.
+- Several root elements make a fragment. `key={..}` works on every element.
+- Errors point at the source: a mismatched closing tag, a misspelled
+  attribute (rustc suggests the right one) and a misspelled style property
+  are reported on the exact token (see `crates/nilk/tests/ui/rsx_*.rs`).
+
+### React Native widgets
+
+| React Native | Nilk | Built from |
+|---|---|---|
+| `View` | `View` + `Style` | `Column` / `Row`, in `Container`, `Opacity`, `Padding`, `Expanded` as the style needs |
+| `Text` | `Text` (`style` takes a `Style` or a `TextStyle`) | `Text` |
+| `TextInput` | `TextInput` (`value`, `on_change_text`, `on_submit_editing`, `placeholder`, `secure_text_entry`, `keyboard_type`, `return_key_type`, `editable`, `number_of_lines`) | `TextField` |
+| `FlatList` | `FlatList` (`data`, `render_item`, `item_separator`, `horizontal`, `on_end_reached`, `on_end_reached_threshold`, `estimated_item_size`) | `ListView::builder` / `ListView::separated` |
+| `Button onPress` | `Button on_press` | `Button` (`on_press` is `on_pressed`) |
+| `StyleSheet.create({..})` | `StyleSheet! { name { entry: { prop: value } } }` | a `static` of `Style`s, built once |
+
+`Style` covers `flex_direction`, `justify_content`, `align_items`, `gap`,
+`padding*` and `margin*` (all sides, `_horizontal`, `_vertical`, and each
+side; the most specific wins), `width`, `height`, `flex`,
+`background_color`, `border_radius`, `border_width`, `border_color`,
+`opacity`, and for text `color`, `font_size`, `font_weight` and
+`text_align`. Property names are snake_case; values are Rust expressions
+(`AlignItems::Center`, `Colors::WHITE`, `FontWeight::BOLD`).
+
+### Differences from React Native
+
+- A `View` lays out like Flutter's `Column`: `align_items` defaults to
+  `Center`, not `Stretch`. Set `align_items: AlignItems::Stretch` for
+  React Native's behaviour.
+- A `FlatList` needs a bounded height: put it in `<Expanded>` or give it a
+  sized parent (React Native's `flex: 1` on the list itself is not
+  supported).
+- `FlatList` re-renders rows from `data`, an `Rc<[T]>` (any `Vec<T>`
+  converts); there is no `keyExtractor`: put `key={..}` on the row.
+- Styles are one `Style` per element, not arrays (`style={[a, b]}`).
+- No percentages, `position: absolute`, `flexWrap`, shadows or
+  `Pressable`; use the Flutter-style widgets (`Stack`, `Wrap`,
+  `BoxDecoration`, `GestureDetector`) for those. They work in `rsx!` too.
+
+### Status
+
+`examples/todo` was run on the Redmi (debug build): adding todos from the
+keyboard's Done key, the `FlatList` with separators, tap to mark done,
+Delete, and Clear done enabling only when something is done.

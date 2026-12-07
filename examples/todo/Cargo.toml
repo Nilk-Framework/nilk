@@ -1,0 +1,28 @@
+[package]
+name = "nilk-todo"
+description = "rsx! demo: a todo list in React Native style (View, TextInput, FlatList, StyleSheet!)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "nilk_todo"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+nilk.workspace = true
+
+[dev-dependencies]
+nilk-test.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+nilk-android.workspace = true
+
+[target.'cfg(target_os = "ios")'.dependencies]
+nilk-ios = { workspace = true, default-features = false }
+
+[features]
+default = ["oslog"]
+oslog = ["nilk-ios/oslog"]

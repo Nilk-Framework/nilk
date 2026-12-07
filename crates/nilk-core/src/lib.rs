@@ -17,6 +17,7 @@ mod interactive;
 mod layout;
 mod layout_widgets;
 mod reactive;
+mod rn;
 mod scroll;
 mod style;
 mod text;
@@ -42,6 +43,10 @@ pub use layout_widgets::{
     Positioned, SafeArea, Set, SizedBox, Spacer, Stack, Unset, Wrap,
 };
 pub use reactive::{Memo, ScopeId, Signal, create_effect, on_cleanup, untrack};
+pub use rn::{
+    AlignItems, FlatList, FlexDirection, JustifyContent, Sides, Style, TextInput, TextStyleSource,
+    View,
+};
 pub use scroll::{ListView, ScrollController, SingleChildScrollView, use_scroll_controller};
 pub use style::{BorderRadius, Color, Colors, StyleProp};
 pub use text::{

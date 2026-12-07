@@ -26,6 +26,8 @@
 //! String literals interpolate like `format!`, plus arbitrary expressions:
 //! `"Count: {count}"`, `"{item.label}"` (see [`split_format`]).
 
+pub mod rsx;
+
 use proc_macro2::Span;
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
@@ -61,6 +63,9 @@ pub struct NamedArg {
 pub enum ArgValue {
     /// `children: [ ... ]`
     Children(Vec<Item>),
+    /// One child made of items (`rsx!` children of a single-child widget):
+    /// passed to `.child(..)` as one widget (a fragment if several).
+    Child(Vec<Item>),
     Value(Value),
 }
 

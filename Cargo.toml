@@ -12,10 +12,11 @@ members = [
     "examples/counter",
     "examples/login",
     "examples/feed",
+    "examples/todo",
 ]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -24,13 +25,13 @@ keywords = ["mobile", "ui", "android", "ios", "native"]
 categories = ["gui"]
 
 [workspace.dependencies]
-nilk-core = { path = "crates/nilk-core", version = "0.0.1" }
-nilk-android = { path = "crates/nilk-android", version = "0.0.1" }
-nilk-ios = { path = "crates/nilk-ios", version = "0.0.1" }
-nilk-syntax = { path = "crates/nilk-syntax", version = "0.0.1" }
-nilk-test = { path = "crates/nilk-test", version = "0.0.1" }
-nilk-macros = { path = "crates/nilk-macros", version = "0.0.1" }
-nilk = { path = "crates/nilk", version = "0.0.1" }
+nilk-core = { path = "crates/nilk-core", version = "0.0.2" }
+nilk-android = { path = "crates/nilk-android", version = "0.0.2" }
+nilk-ios = { path = "crates/nilk-ios", version = "0.0.2" }
+nilk-syntax = { path = "crates/nilk-syntax", version = "0.0.2" }
+nilk-test = { path = "crates/nilk-test", version = "0.0.2" }
+nilk-macros = { path = "crates/nilk-macros", version = "0.0.2" }
+nilk = { path = "crates/nilk", version = "0.0.2" }
 
 log = "0.4.35"
 jni = "0.21.1"

@@ -3,6 +3,7 @@
 use proc_macro::TokenStream;
 
 mod component;
+mod stylesheet;
 mod ui;
 
 /// Flutter-style widget syntax that expands to builder calls.
@@ -13,6 +14,26 @@ pub fn ui(input: TokenStream) -> TokenStream {
         Ok(body) => ui::expand(&body).into(),
         Err(err) => err.to_compile_error().into(),
     }
+}
+
+/// React Native / JSX-style widget syntax: `<View style={..}>..</View>`.
+/// Parsed into the same tree as `ui!`, so it expands to the same builder
+/// calls. See the `nilk` crate docs.
+#[proc_macro]
+pub fn rsx(input: TokenStream) -> TokenStream {
+    match syn::parse::<nilk_syntax::rsx::RsxBody>(input).and_then(|b| b.into_body()) {
+        Ok(body) => ui::expand(&body).into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
+/// React Native's `StyleSheet.create`:
+/// `StyleSheet! { styles { container: { gap: 12 } } }` declares a static
+/// `styles` whose fields are `nilk::Style`s (`styles.container`).
+#[proc_macro]
+#[allow(non_snake_case)]
+pub fn StyleSheet(input: TokenStream) -> TokenStream {
+    stylesheet::expand(input.into()).into()
 }
 
 /// `text!("Count: {count}")` is `Text::new(format!(...))`, with the same

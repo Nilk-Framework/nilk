@@ -9,14 +9,14 @@ export type CodeStyle = {
   id: StyleId;
   label: string;
   lang: Lang;
-  /** Not in the current build yet (rsx! ships later). */
+  /** Marks a style that is not in the current build yet. */
   preview?: boolean;
 };
 
 export const STYLES: CodeStyle[] = [
   { id: "builders", label: "Rust builders", lang: "rust" },
   { id: "flutter", label: "Flutter style", lang: "rust" },
-  { id: "rn", label: "React Native style", lang: "rsx", preview: true },
+  { id: "rn", label: "React Native style", lang: "rsx" },
 ];
 
 export const DEFAULT_STYLE: StyleId = "flutter";
@@ -30,12 +30,11 @@ fn Counter() -> Widget {
     let mut count = use_signal(|| 0);
     Column::new()
         .spacing(12.0)
-        .children([
-            text!("Count: {count}").into(),
+        .children(widgets![
+            text!("Count: {count}"),
             Button::new()
                 .label("+1")
-                .on_pressed(move |_| count += 1)
-                .into(),
+                .on_pressed(move |_| count += 1),
         ])
         .into()
 }`,
