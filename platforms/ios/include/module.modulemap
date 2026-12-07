@@ -1,0 +1,4 @@
+module NilkFFI {
+    header "nilk.h"
+    export *
+}

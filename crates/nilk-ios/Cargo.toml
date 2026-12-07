@@ -1,0 +1,23 @@
+[package]
+name = "nilk-ios"
+description = "iOS backend for Nilk: real UIKit views driven through objc2."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[target.'cfg(target_os = "ios")'.dependencies]
+nilk-core.workspace = true
+log.workspace = true
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-core-foundation.workspace = true
+objc2-ui-kit.workspace = true
+oslog = { workspace = true, optional = true }
+
+[features]
+default = ["oslog"]
+# Unified logging (Xcode console + Console.app). Its build script compiles C
+# against the iOS SDK, so it needs Xcode. Without it, logs go to stderr,
+# which the Xcode console also shows.
+oslog = ["dep:oslog"]

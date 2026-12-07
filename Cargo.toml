@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/nilk-core",
+    "crates/nilk-android",
+    "crates/nilk-ios",
+    "examples/hello",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+nilk-core = { path = "crates/nilk-core" }
+nilk-android = { path = "crates/nilk-android" }
+nilk-ios = { path = "crates/nilk-ios" }
+
+log = "0.4.35"
+jni = "0.21.1"
+android_logger = "0.15.1"
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-ui-kit = "0.3.2"
+oslog = "0.2.0"
+
+# Panics must unwind so `ffi_guard` can catch them at the FFI boundary.
+# Never switch these profiles to `panic = "abort"`.
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

@@ -1,0 +1,19 @@
+/target
+**/*.rs.bk
+
+# Android
+platforms/android/.gradle/
+platforms/android/build/
+platforms/android/app/build/
+platforms/android/local.properties
+platforms/android/app/src/main/jniLibs/
+platforms/android/.idea/
+*.iml
+
+# iOS
+platforms/ios/Frameworks/
+platforms/ios/*.xcodeproj/
+platforms/ios/build/
+xcuserdata/
+DerivedData/
+.DS_Store

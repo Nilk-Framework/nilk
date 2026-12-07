@@ -1,0 +1,10 @@
+[package]
+name = "nilk-core"
+description = "Platform-agnostic core of Nilk: the Backend trait, tap dispatch and FFI panic guard."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+log.workspace = true

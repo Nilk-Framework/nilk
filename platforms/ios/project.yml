@@ -1,0 +1,41 @@
+# XcodeGen spec. Generate the project with:  xcodegen generate
+# (scripts/build-ios.sh does this for you if xcodegen is installed.)
+name: NilkHello
+options:
+  bundleIdPrefix: dev.nilk
+  deploymentTarget:
+    iOS: "15.0"
+settings:
+  base:
+    # Device signing: export NILK_TEAM_ID=<your Apple team id> before
+    # `xcodegen generate`. Not needed for the simulator.
+    DEVELOPMENT_TEAM: ${NILK_TEAM_ID}
+    CODE_SIGN_STYLE: Automatic
+targets:
+  NilkHello:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+    dependencies:
+      # Static library + headers, built by scripts/build-ios.sh.
+      - framework: Frameworks/NilkFFI.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.nilk.hello
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        # Rust only builds aarch64-apple-ios-sim (Apple-silicon simulators).
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+    info:
+      path: Support/Info.plist
+      properties:
+        CFBundleDisplayName: Nilk Hello
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
