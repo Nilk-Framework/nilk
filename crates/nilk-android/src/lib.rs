@@ -1,29 +1,31 @@
 //! Android backend for Nilk.
 //!
 //! # FFI surface
-//! [`export_app!`] generates three JNI entry points in the app's `cdylib`:
+//! [`export_app!`] generates the JNI entry points in the app's `cdylib`:
 //!
-//! | Kotlin                                      | Rust               |
-//! |---------------------------------------------|--------------------|
-//! | `NilkActivity.nativeStart(activity)`        | [`start`]          |
-//! | `NilkActivity.nativeStop()`                 | [`stop`]           |
-//! | `NilkTapListener.nativeOnTap(viewId: Long)` | [`on_tap`]         |
+//! | Kotlin                                       | Rust            |
+//! |----------------------------------------------|-----------------|
+//! | `NilkActivity.nativeStart(activity)`         | [`start`]       |
+//! | `NilkActivity.nativeFlush()`                 | [`flush`]       |
+//! | `NilkActivity.nativeStop()`                  | [`stop`]        |
+//! | `NilkTapListener.nativeOnTap(nodeId: Long)`  | [`on_tap`]      |
+//!
+//! Rust calls back into Kotlin for two things: constructing views, and
+//! `NilkActivity.requestFlush()`, which posts `nativeFlush` to the main
+//! `Handler`. That is how `Backend::request_flush` reaches the main loop.
 //!
 //! # Main thread
-//! - All three entry points are only ever invoked by the Android framework
-//!   on the UI thread (`Activity.onCreate`, `Activity.onDestroy`,
-//!   `View.OnClickListener.onClick`).
-//! - All state lives in a `thread_local!`, so it is only reachable from the
-//!   thread that created it.
-//! - The backend borrows the per-call `JNIEnv`, which is `!Send`, so it
-//!   cannot be moved to another thread.
-//! - Debug builds also assert `Looper.myLooper() == Looper.getMainLooper()`
-//!   at every entry point.
+//! - Every entry point is invoked by the Android framework on the UI thread
+//!   (`onCreate`, `onDestroy`, `onClick`, and the main-`Looper` `Handler`).
+//! - All state (including the `VirtualDom`) lives in a `thread_local!`.
+//! - The backend borrows the per-call `JNIEnv`, which is `!Send`.
+//! - Debug builds assert `Looper.myLooper() == Looper.getMainLooper()`.
 //!
 //! # Handles
-//! Every native view is held in a JNI `GlobalRef` stored in a table keyed by
-//! [`ViewId`]. Dropping the state in [`stop`] deletes every global
-//! reference. Per-call local references are scoped with `with_local_frame`.
+//! Each native view is held in a JNI `GlobalRef` keyed by [`NodeId`];
+//! `destroy_node` drops it. `nativeStop` unmounts the tree, so every
+//! reference is released. Per-call local references are scoped with
+//! `with_local_frame`.
 #![cfg(target_os = "android")]
 
 use std::cell::RefCell;
@@ -32,24 +34,20 @@ use std::collections::HashMap;
 use jni::JNIEnv;
 use jni::objects::{GlobalRef, JObject, JValue};
 use jni::sys::jlong;
-use nilk_core::{AppFn, Backend, Runtime, ViewId};
+use nilk_core::{
+    Backend, Event, EventKind, NodeId, NodeKind, PropValue, TapEvent, VNode, VirtualDom,
+};
 
 #[doc(hidden)]
 pub use jni;
-#[doc(hidden)]
-pub use nilk_core;
 
-/// Generates the JNI entry points for an app. Use it once, in the crate that
-/// builds the `cdylib`:
-///
-/// ```ignore
-/// nilk_android::export_app!(nilk_core::demo::hello);
-/// ```
+/// Generates the JNI entry points for an app whose root component is
+/// `$app` (a `#[component]` without props). Use it once, in the `cdylib`.
 #[macro_export]
 macro_rules! export_app {
     ($app:path) => {
-        // SAFETY: (no_mangle) the symbol name is unique to this JNI method and
-        // its signature matches the Kotlin `external fun` declaration.
+        // SAFETY: (no_mangle) unique JNI symbol; signature matches the
+        // Kotlin `external fun nativeStart(activity: Activity)`.
         #[unsafe(no_mangle)]
         pub extern "system" fn Java_dev_nilk_NilkActivity_nativeStart<'local>(
             env: $crate::jni::JNIEnv<'local>,
@@ -59,8 +57,16 @@ macro_rules! export_app {
             $crate::start(env, activity, $app);
         }
 
-        // SAFETY: (no_mangle) the symbol name is unique to this JNI method and
-        // its signature matches the Kotlin `external fun` declaration.
+        // SAFETY: (no_mangle) unique JNI symbol; matches `nativeFlush()`.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_nilk_NilkActivity_nativeFlush<'local>(
+            env: $crate::jni::JNIEnv<'local>,
+            _this: $crate::jni::objects::JObject<'local>,
+        ) {
+            $crate::flush(env);
+        }
+
+        // SAFETY: (no_mangle) unique JNI symbol; matches `nativeStop()`.
         #[unsafe(no_mangle)]
         pub extern "system" fn Java_dev_nilk_NilkActivity_nativeStop<'local>(
             env: $crate::jni::JNIEnv<'local>,
@@ -69,33 +75,26 @@ macro_rules! export_app {
             $crate::stop(env);
         }
 
-        // SAFETY: (no_mangle) the symbol name is unique to this JNI method and
-        // its signature matches the Kotlin `external fun` declaration.
+        // SAFETY: (no_mangle) unique JNI symbol; matches
+        // `NilkTapListener.nativeOnTap(nodeId: Long)`.
         #[unsafe(no_mangle)]
         pub extern "system" fn Java_dev_nilk_NilkTapListener_nativeOnTap<'local>(
             env: $crate::jni::JNIEnv<'local>,
             _this: $crate::jni::objects::JObject<'local>,
-            view_id: $crate::jni::sys::jlong,
+            node_id: $crate::jni::sys::jlong,
         ) {
-            $crate::on_tap(env, view_id);
+            $crate::on_tap(env, node_id);
         }
     };
 }
 
 const LOG_TAG: &str = "nilk";
 
-/// Persistent per-Activity state. Lives only on the UI thread.
+/// Per-Activity state. Lives only on the UI thread.
 struct State {
-    /// Keeps the Activity (our `Context`) alive while we create views.
     activity: GlobalRef,
-    views: ViewTable,
-    runtime: Runtime,
-}
-
-#[derive(Default)]
-struct ViewTable {
-    refs: HashMap<ViewId, GlobalRef>,
-    next_id: u64,
+    nodes: HashMap<NodeId, GlobalRef>,
+    dom: VirtualDom,
 }
 
 thread_local! {
@@ -117,39 +116,70 @@ fn init_logging() {
     });
 }
 
+/// Runs `f` with the state and a backend for this call's `JNIEnv`.
+fn with_state(
+    env: &mut JNIEnv<'_>,
+    what: &str,
+    f: impl FnOnce(&mut VirtualDom, &mut AndroidBackend<'_, '_>),
+) {
+    STATE.with(|cell| {
+        // Entry points are only called from the UI thread's event loop,
+        // never from inside each other, so this borrow never overlaps
+        // another; try_borrow_mut turns a violation into a logged panic.
+        let mut guard = cell
+            .try_borrow_mut()
+            .expect("re-entrant call into nilk state");
+        let Some(State {
+            activity,
+            nodes,
+            dom,
+        }) = guard.as_mut()
+        else {
+            log::warn!("{what} after nativeStop; ignoring");
+            return;
+        };
+        let mut backend = AndroidBackend {
+            env,
+            activity,
+            nodes,
+        };
+        f(dom, &mut backend);
+    });
+}
+
 /// Implementation of `NilkActivity.nativeStart(activity)`.
 #[doc(hidden)]
-pub fn start(mut env: JNIEnv<'_>, activity: JObject<'_>, app: AppFn) {
+pub fn start<F>(mut env: JNIEnv<'_>, activity: JObject<'_>, app: F)
+where
+    F: Fn(()) -> VNode + 'static,
+{
     init_logging();
     nilk_core::ffi_guard("nativeStart", (), || {
         debug_assert_main_thread(&mut env);
-        log::info!("nativeStart: Rust is taking over the Activity");
-
-        // Recreated Activity (e.g. rotation) without a nativeStop: drop the
-        // stale state first so its GlobalRefs are released.
+        log::info!("nativeStart: mounting app");
+        // A recreated Activity without nativeStop: drop the stale state
+        // (and its VirtualDom) first.
         STATE.with_borrow_mut(|s| *s = None);
 
         let activity = env.new_global_ref(&activity);
         let activity = check(&mut env, activity, "new_global_ref(activity)");
-        let mut views = ViewTable::default();
-        let mut backend = AndroidBackend {
-            env: &mut env,
-            activity: &activity,
-            views: &mut views,
-            root: ViewId(0),
-        };
-        backend.root = backend.create_root();
-
-        let mut runtime = Runtime::new();
-        runtime.start(&mut backend, app);
-
         STATE.with_borrow_mut(|s| {
             *s = Some(State {
                 activity,
-                views,
-                runtime,
+                nodes: HashMap::new(),
+                dom: VirtualDom::new(app),
             })
         });
+        with_state(&mut env, "nativeStart", |dom, b| dom.rebuild(b));
+    });
+}
+
+/// Implementation of `NilkActivity.nativeFlush()`.
+#[doc(hidden)]
+pub fn flush(mut env: JNIEnv<'_>) {
+    nilk_core::ffi_guard("nativeFlush", (), || {
+        debug_assert_main_thread(&mut env);
+        with_state(&mut env, "nativeFlush", |dom, b| dom.flush(b));
     });
 }
 
@@ -158,68 +188,48 @@ pub fn start(mut env: JNIEnv<'_>, activity: JObject<'_>, app: AppFn) {
 pub fn stop(mut env: JNIEnv<'_>) {
     nilk_core::ffi_guard("nativeStop", (), || {
         debug_assert_main_thread(&mut env);
+        with_state(&mut env, "nativeStop", |dom, b| dom.unmount(b));
         let state = STATE.with_borrow_mut(Option::take);
         if let Some(state) = state {
-            log::info!(
-                "nativeStop: releasing {} view references",
-                state.views.refs.len()
-            );
-            // Dropping `State` drops every GlobalRef (DeleteGlobalRef).
-            drop(state);
+            log::info!("nativeStop: {} view references left", state.nodes.len());
         }
     });
 }
 
-/// Implementation of `NilkTapListener.nativeOnTap(viewId)`.
+/// Implementation of `NilkTapListener.nativeOnTap(nodeId)`.
 #[doc(hidden)]
-pub fn on_tap(mut env: JNIEnv<'_>, view_id: jlong) {
+pub fn on_tap(mut env: JNIEnv<'_>, node_id: jlong) {
     nilk_core::ffi_guard("nativeOnTap", (), || {
         debug_assert_main_thread(&mut env);
-        let view = ViewId(view_id as u64);
-        STATE.with(|cell| {
-            // A tap can only arrive between nativeStart and nativeStop, from
-            // the UI thread's event loop, so this borrow never overlaps
-            // another one. try_borrow_mut turns a violation into a panic
-            // that ffi_guard logs instead of UB.
-            let mut guard = cell
-                .try_borrow_mut()
-                .expect("re-entrant call into nilk state");
-            let Some(state) = guard.as_mut() else {
-                log::warn!("tap on {view:?} after nativeStop; ignoring");
-                return;
-            };
-            let mut backend = AndroidBackend {
-                env: &mut env,
-                activity: &state.activity,
-                views: &mut state.views,
-                root: ViewId(0),
-            };
-            state.runtime.dispatch_tap(&mut backend, view);
+        let node = NodeId(node_id as u64);
+        with_state(&mut env, "nativeOnTap", |dom, b| {
+            dom.handle_event(b, node, Event::Tap(TapEvent));
         });
     });
 }
 
-/// [`Backend`] over JNI. Constructed per FFI call around that call's
-/// `JNIEnv`, which makes it `!Send` and short-lived.
+/// [`Backend`] over JNI, constructed per call around that call's `JNIEnv`.
 struct AndroidBackend<'a, 'local> {
     env: &'a mut JNIEnv<'local>,
     activity: &'a GlobalRef,
-    views: &'a mut ViewTable,
-    root: ViewId,
+    nodes: &'a mut HashMap<NodeId, GlobalRef>,
 }
 
+const GRAVITY_CENTER: i32 = 17;
+const GRAVITY_CENTER_HORIZONTAL: i32 = 1;
+const VERTICAL: i32 = 1;
+
 impl AndroidBackend<'_, '_> {
-    fn get(&self, id: ViewId) -> GlobalRef {
-        // GlobalRef is an Arc internally; cloning does not create a new JNI ref.
-        self.views
-            .refs
+    fn view(&self, id: NodeId) -> GlobalRef {
+        // GlobalRef is an Arc internally; cloning creates no JNI reference.
+        self.nodes
             .get(&id)
-            .unwrap_or_else(|| panic!("unknown view {id:?}"))
+            .unwrap_or_else(|| panic!("unknown node {id}"))
             .clone()
     }
 
-    /// Runs `f` inside a JNI local frame so every local reference it creates
-    /// is freed on return, then logs-and-panics on any JNI error.
+    /// Runs `f` in a JNI local frame (freeing its local references) and
+    /// logs-and-panics on any JNI error.
     fn frame<T>(
         &mut self,
         what: &str,
@@ -229,83 +239,9 @@ impl AndroidBackend<'_, '_> {
         check(self.env, result, what)
     }
 
-    /// Root container: a vertical, centred `LinearLayout` set as the
-    /// Activity's content view.
-    fn create_root(&mut self) -> ViewId {
-        let activity = self.activity.clone();
-        let root = self.frame("create root", |env| {
-            let layout = env.new_object(
-                "android/widget/LinearLayout",
-                "(Landroid/content/Context;)V",
-                &[JValue::Object(activity.as_obj())],
-            )?;
-            const VERTICAL: i32 = 1;
-            const GRAVITY_CENTER: i32 = 17;
-            env.call_method(&layout, "setOrientation", "(I)V", &[JValue::Int(VERTICAL)])?;
-            env.call_method(
-                &layout,
-                "setGravity",
-                "(I)V",
-                &[JValue::Int(GRAVITY_CENTER)],
-            )?;
-            env.call_method(
-                activity.as_obj(),
-                "setContentView",
-                "(Landroid/view/View;)V",
-                &[JValue::Object(&layout)],
-            )?;
-            env.new_global_ref(&layout)
-        });
-        self.store(root)
-    }
-
-    fn store(&mut self, global: GlobalRef) -> ViewId {
-        self.views.next_id += 1;
-        let id = ViewId(self.views.next_id);
-        self.views.refs.insert(id, global);
-        id
-    }
-
-    fn create_text_view(&mut self, class: &str, text: &str) -> ViewId {
-        let activity = self.activity.clone();
-        let global = self.frame("create view", |env| {
-            let view = env.new_object(
-                class,
-                "(Landroid/content/Context;)V",
-                &[JValue::Object(activity.as_obj())],
-            )?;
-            let jtext = env.new_string(text)?;
-            env.call_method(
-                &view,
-                "setText",
-                "(Ljava/lang/CharSequence;)V",
-                &[JValue::Object(&jtext)],
-            )?;
-            env.call_method(&view, "setTextSize", "(F)V", &[JValue::Float(24.0)])?;
-            const GRAVITY_CENTER: i32 = 17;
-            env.call_method(&view, "setGravity", "(I)V", &[JValue::Int(GRAVITY_CENTER)])?;
-            env.new_global_ref(&view)
-        });
-        self.store(global)
-    }
-}
-
-impl Backend for AndroidBackend<'_, '_> {
-    fn root(&self) -> ViewId {
-        self.root
-    }
-
-    fn create_label(&mut self, text: &str) -> ViewId {
-        self.create_text_view("android/widget/TextView", text)
-    }
-
-    fn create_button(&mut self, title: &str) -> ViewId {
-        self.create_text_view("android/widget/Button", title)
-    }
-
-    fn set_text(&mut self, view: ViewId, text: &str) {
-        let view = self.get(view);
-        self.frame("set_text", |env| {
+    fn set_char_sequence(&mut self, id: NodeId, text: &str) {
+        let view = self.view(id);
+        self.frame("setText", |env| {
             let jtext = env.new_string(text)?;
             env.call_method(
                 view.as_obj(),
@@ -316,13 +252,112 @@ impl Backend for AndroidBackend<'_, '_> {
             Ok(())
         });
     }
+}
 
-    fn add_child(&mut self, parent: ViewId, child: ViewId) {
-        let (parent, child) = (self.get(parent), self.get(child));
-        self.frame("add_child", |env| {
+fn op(args: std::fmt::Arguments<'_>) {
+    if cfg!(debug_assertions) {
+        log::debug!("op: {args}");
+    }
+}
+
+impl Backend for AndroidBackend<'_, '_> {
+    fn create_node(&mut self, id: NodeId, kind: NodeKind) {
+        op(format_args!("create {id} {kind:?}"));
+        let activity = self.activity.clone();
+        let global = self.frame("create_node", |env| {
+            let ctx = [JValue::Object(activity.as_obj())];
+            let sig = "(Landroid/content/Context;)V";
+            let view = match kind {
+                NodeKind::View => {
+                    let layout = env.new_object("android/widget/LinearLayout", sig, &ctx)?;
+                    env.call_method(&layout, "setOrientation", "(I)V", &[JValue::Int(VERTICAL)])?;
+                    env.call_method(
+                        &layout,
+                        "setGravity",
+                        "(I)V",
+                        &[JValue::Int(GRAVITY_CENTER_HORIZONTAL)],
+                    )?;
+                    layout
+                }
+                NodeKind::Text => {
+                    let text = env.new_object("android/widget/TextView", sig, &ctx)?;
+                    env.call_method(&text, "setTextSize", "(F)V", &[JValue::Float(20.0)])?;
+                    env.call_method(&text, "setGravity", "(I)V", &[JValue::Int(GRAVITY_CENTER)])?;
+                    text
+                }
+                NodeKind::Button => env.new_object("android/widget/Button", sig, &ctx)?,
+            };
+            env.new_global_ref(&view)
+        });
+        self.nodes.insert(id, global);
+    }
+
+    fn set_prop(&mut self, node: NodeId, name: &str, value: &PropValue) {
+        op(format_args!("set_prop {node} {name}={value:?}"));
+        match (name, value) {
+            ("label", PropValue::Str(s)) => self.set_char_sequence(node, s),
+            ("label", PropValue::Unset) => self.set_char_sequence(node, ""),
+            ("enabled", PropValue::Bool(_) | PropValue::Unset) => {
+                let enabled = !matches!(value, PropValue::Bool(false));
+                let view = self.view(node);
+                self.frame("setEnabled", |env| {
+                    env.call_method(
+                        view.as_obj(),
+                        "setEnabled",
+                        "(Z)V",
+                        &[JValue::Bool(enabled.into())],
+                    )?;
+                    Ok(())
+                });
+            }
+            _ => log::warn!("unsupported prop {name}={value:?} on {node}"),
+        }
+    }
+
+    fn set_text(&mut self, node: NodeId, text: &str) {
+        op(format_args!("set_text {node} {text:?}"));
+        self.set_char_sequence(node, text);
+    }
+
+    fn insert_child(&mut self, parent: NodeId, child: NodeId, index: usize) {
+        op(format_args!("insert {parent} <- {child} @{index}"));
+        let (parent, child) = (self.view(parent), self.view(child));
+        self.frame("insert_child", |env| {
+            // Android throws if a view that already has a parent is added:
+            // a move is remove + add.
+            let current = env
+                .call_method(
+                    child.as_obj(),
+                    "getParent",
+                    "()Landroid/view/ViewParent;",
+                    &[],
+                )?
+                .l()?;
+            if env.is_same_object(&current, parent.as_obj())? {
+                env.call_method(
+                    parent.as_obj(),
+                    "removeView",
+                    "(Landroid/view/View;)V",
+                    &[JValue::Object(child.as_obj())],
+                )?;
+            }
             env.call_method(
                 parent.as_obj(),
                 "addView",
+                "(Landroid/view/View;I)V",
+                &[JValue::Object(child.as_obj()), JValue::Int(index as i32)],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn remove_child(&mut self, parent: NodeId, child: NodeId) {
+        op(format_args!("remove {parent} -/- {child}"));
+        let (parent, child) = (self.view(parent), self.view(child));
+        self.frame("remove_child", |env| {
+            env.call_method(
+                parent.as_obj(),
+                "removeView",
                 "(Landroid/view/View;)V",
                 &[JValue::Object(child.as_obj())],
             )?;
@@ -330,22 +365,63 @@ impl Backend for AndroidBackend<'_, '_> {
         });
     }
 
-    fn on_tap(&mut self, view: ViewId) {
-        let target = self.get(view);
-        self.frame("on_tap", |env| {
-            // The listener only carries the ViewId; the view retains it, so
-            // no GlobalRef is needed on our side.
-            let listener = env.new_object(
-                "dev/nilk/NilkTapListener",
-                "(J)V",
-                &[JValue::Long(view.0 as jlong)],
-            )?;
+    fn set_event_handler(&mut self, node: NodeId, event: EventKind, enabled: bool) {
+        op(format_args!("listen {node} {event:?} {enabled}"));
+        let EventKind::Tap = event;
+        let view = self.view(node);
+        self.frame("setOnClickListener", |env| {
+            let listener = if enabled {
+                // Carries only the NodeId; the view retains it.
+                env.new_object(
+                    "dev/nilk/NilkTapListener",
+                    "(J)V",
+                    &[JValue::Long(node.0 as jlong)],
+                )?
+            } else {
+                JObject::null()
+            };
             env.call_method(
-                target.as_obj(),
+                view.as_obj(),
                 "setOnClickListener",
                 "(Landroid/view/View$OnClickListener;)V",
                 &[JValue::Object(&listener)],
             )?;
+            Ok(())
+        });
+    }
+
+    fn destroy_node(&mut self, node: NodeId) {
+        op(format_args!("destroy {node}"));
+        // Dropping the GlobalRef deletes it; the view is garbage-collected
+        // once nothing else references it.
+        self.nodes.remove(&node);
+    }
+
+    fn mount_root(&mut self, node: NodeId) {
+        op(format_args!("mount_root {node}"));
+        let (activity, root) = (self.activity.clone(), self.view(node));
+        self.frame("setContentView", |env| {
+            env.call_method(
+                root.as_obj(),
+                "setGravity",
+                "(I)V",
+                &[JValue::Int(GRAVITY_CENTER)],
+            )?;
+            env.call_method(
+                activity.as_obj(),
+                "setContentView",
+                "(Landroid/view/View;)V",
+                &[JValue::Object(root.as_obj())],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn request_flush(&mut self) {
+        op(format_args!("request_flush"));
+        let activity = self.activity.clone();
+        self.frame("requestFlush", |env| {
+            env.call_method(activity.as_obj(), "requestFlush", "()V", &[])?;
             Ok(())
         });
     }

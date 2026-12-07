@@ -14,6 +14,7 @@ objc2-foundation.workspace = true
 objc2-core-foundation.workspace = true
 objc2-ui-kit.workspace = true
 oslog = { workspace = true, optional = true }
+dispatch2.workspace = true
 
 [features]
 default = ["oslog"]

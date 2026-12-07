@@ -1,0 +1,29 @@
+[package]
+name = "nilk-counter"
+description = "Phase 2 demo: counter with +1/-1/Reset, a conditional message and a keyed list of taps."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "nilk_counter"
+# cdylib -> libnilk_counter.so (Android); staticlib -> libnilk_counter.a (iOS).
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+nilk.workspace = true
+
+[dev-dependencies]
+nilk-test.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+nilk-android.workspace = true
+
+[target.'cfg(target_os = "ios")'.dependencies]
+nilk-ios = { workspace = true, default-features = false }
+
+[features]
+default = ["oslog"]
+oslog = ["nilk-ios/oslog"]

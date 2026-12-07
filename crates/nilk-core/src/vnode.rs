@@ -1,0 +1,400 @@
+//! The virtual tree: what components render.
+
+use std::any::{Any, TypeId};
+use std::cell::{Cell, RefCell};
+use std::fmt;
+use std::rc::Rc;
+
+use crate::backend::{EventKind, NodeId, NodeKind, PropValue};
+use crate::reactive::ScopeId;
+
+/// What a component returns.
+pub type Element = VNode;
+
+/// A tap on a button. Carries no data yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TapEvent;
+
+/// An event reported by the native side.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Tap(TapEvent),
+}
+
+impl Event {
+    pub fn kind(&self) -> EventKind {
+        match self {
+            Event::Tap(_) => EventKind::Tap,
+        }
+    }
+}
+
+pub(crate) type Handler = Rc<RefCell<dyn FnMut(&Event)>>;
+
+/// A node of the virtual tree.
+#[derive(Default)]
+pub enum VNode {
+    /// Renders nothing (e.g. a false `if` without `else`).
+    #[default]
+    Empty,
+    Element(Box<VElement>),
+    Fragment(VFragment),
+    Component(VComponent),
+}
+
+pub struct VElement {
+    pub(crate) kind: NodeKind,
+    pub(crate) key: Option<String>,
+    pub(crate) text: Option<String>,
+    pub(crate) props: Vec<(&'static str, PropValue)>,
+    pub(crate) listeners: Vec<(EventKind, Handler)>,
+    pub(crate) children: Vec<VNode>,
+    pub(crate) native: Cell<Option<NodeId>>,
+}
+
+pub struct VFragment {
+    pub(crate) key: Option<String>,
+    pub(crate) children: Vec<VNode>,
+}
+
+pub struct VComponent {
+    pub(crate) key: Option<String>,
+    pub(crate) component: Rc<dyn AnyComponent>,
+    pub(crate) scope: Cell<Option<ScopeId>>,
+}
+
+impl VNode {
+    pub fn fragment(children: impl IntoIterator<Item = VNode>) -> VNode {
+        VNode::Fragment(VFragment {
+            key: None,
+            children: children.into_iter().collect(),
+        })
+    }
+
+    /// Sets the key used to match this node across renders in a list.
+    pub fn with_key(mut self, key: impl fmt::Display) -> VNode {
+        let key = Some(key.to_string());
+        match &mut self {
+            VNode::Empty => {}
+            VNode::Element(e) => e.key = key,
+            VNode::Fragment(f) => f.key = key,
+            VNode::Component(c) => c.key = key,
+        }
+        self
+    }
+
+    pub(crate) fn key(&self) -> Option<&str> {
+        match self {
+            VNode::Empty => None,
+            VNode::Element(e) => e.key.as_deref(),
+            VNode::Fragment(f) => f.key.as_deref(),
+            VNode::Component(c) => c.key.as_deref(),
+        }
+    }
+}
+
+/// Clones produce an unmounted copy (native ids and scopes are not copied),
+/// so an `Element` can be passed around as a prop.
+impl Clone for VNode {
+    fn clone(&self) -> Self {
+        match self {
+            VNode::Empty => VNode::Empty,
+            VNode::Element(e) => VNode::Element(Box::new(VElement {
+                kind: e.kind,
+                key: e.key.clone(),
+                text: e.text.clone(),
+                props: e.props.clone(),
+                listeners: e.listeners.clone(),
+                children: e.children.clone(),
+                native: Cell::new(None),
+            })),
+            VNode::Fragment(f) => VNode::Fragment(VFragment {
+                key: f.key.clone(),
+                children: f.children.clone(),
+            }),
+            VNode::Component(c) => VNode::Component(VComponent {
+                key: c.key.clone(),
+                component: c.component.clone(),
+                scope: Cell::new(None),
+            }),
+        }
+    }
+}
+
+/// Elements never compare equal, so a component that receives an `Element`
+/// prop re-renders whenever its parent does.
+impl PartialEq for VNode {
+    fn eq(&self, _: &Self) -> bool {
+        false
+    }
+}
+
+impl fmt::Debug for VNode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            VNode::Empty => f.write_str("Empty"),
+            VNode::Element(e) => f
+                .debug_struct("Element")
+                .field("kind", &e.kind)
+                .field("key", &e.key)
+                .field("text", &e.text)
+                .field("props", &e.props)
+                .field("children", &e.children)
+                .finish(),
+            VNode::Fragment(fr) => f
+                .debug_struct("Fragment")
+                .field("key", &fr.key)
+                .field("children", &fr.children)
+                .finish(),
+            VNode::Component(c) => f
+                .debug_struct("Component")
+                .field("name", &c.component.name())
+                .field("key", &c.key)
+                .finish(),
+        }
+    }
+}
+
+/// Anything that can be a child: a node, or an iterator/`Option` of nodes.
+pub trait IntoVNode {
+    fn into_vnode(self) -> VNode;
+}
+
+impl IntoVNode for VNode {
+    fn into_vnode(self) -> VNode {
+        self
+    }
+}
+
+impl<I: IntoIterator<Item = VNode>> IntoVNode for I {
+    fn into_vnode(self) -> VNode {
+        VNode::fragment(self)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Components
+
+/// Props of a component. Generated by `#[component]`.
+pub trait Properties: Clone + 'static {
+    type Builder;
+    fn builder() -> Self::Builder;
+    /// Whether a re-rendering parent can skip re-rendering this component.
+    fn memo_eq(&self, other: &Self) -> bool;
+}
+
+/// Builder for components without props.
+pub struct EmptyBuilder;
+
+impl EmptyBuilder {
+    pub fn build(self) {}
+}
+
+impl Properties for () {
+    type Builder = EmptyBuilder;
+    fn builder() -> EmptyBuilder {
+        EmptyBuilder
+    }
+    fn memo_eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Returns the props builder of component `f` (used by `rsx!`).
+pub fn fc_to_builder<F, P>(_: &F) -> P::Builder
+where
+    F: Fn(P) -> VNode,
+    P: Properties,
+{
+    P::builder()
+}
+
+pub(crate) trait AnyComponent {
+    fn render(&self) -> VNode;
+    /// Identity of the component function.
+    fn fn_id(&self) -> TypeId;
+    fn props_eq(&self, other: &dyn AnyComponent) -> bool;
+    fn as_any(&self) -> &dyn Any;
+    fn name(&self) -> &'static str;
+}
+
+struct ComponentImpl<F, P> {
+    f: F,
+    props: P,
+}
+
+impl<F, P> AnyComponent for ComponentImpl<F, P>
+where
+    F: Fn(P) -> VNode + 'static,
+    P: Properties,
+{
+    fn render(&self) -> VNode {
+        (self.f)(self.props.clone())
+    }
+    fn fn_id(&self) -> TypeId {
+        TypeId::of::<F>()
+    }
+    fn props_eq(&self, other: &dyn AnyComponent) -> bool {
+        other
+            .as_any()
+            .downcast_ref::<Self>()
+            .is_some_and(|o| self.props.memo_eq(&o.props))
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn name(&self) -> &'static str {
+        std::any::type_name::<F>()
+    }
+}
+
+/// A component node: `f` will be called with `props` when it renders.
+pub fn component<F, P>(f: F, props: P) -> VNode
+where
+    F: Fn(P) -> VNode + 'static,
+    P: Properties,
+{
+    VNode::Component(VComponent {
+        key: None,
+        component: Rc::new(ComponentImpl { f, props }),
+        scope: Cell::new(None),
+    })
+}
+
+pub(crate) fn root_component<F>(f: F) -> Rc<dyn AnyComponent>
+where
+    F: Fn(()) -> VNode + 'static,
+{
+    Rc::new(ComponentImpl { f, props: () })
+}
+
+/// A callback prop, e.g. `on_select: EventHandler<usize>`. Never equal to
+/// another handler, so it does not stop a component from re-rendering.
+pub struct EventHandler<T: 'static = ()>(Rc<RefCell<dyn FnMut(T)>>);
+
+impl<T: 'static> EventHandler<T> {
+    pub fn new(f: impl FnMut(T) + 'static) -> Self {
+        EventHandler(Rc::new(RefCell::new(f)))
+    }
+
+    pub fn call(&self, value: T) {
+        (self.0.borrow_mut())(value);
+    }
+}
+
+impl<T: 'static> Clone for EventHandler<T> {
+    fn clone(&self) -> Self {
+        EventHandler(self.0.clone())
+    }
+}
+
+impl<T: 'static> PartialEq for EventHandler<T> {
+    fn eq(&self, _: &Self) -> bool {
+        false
+    }
+}
+
+impl<T: 'static> fmt::Debug for EventHandler<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EventHandler")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Built-in elements
+
+/// Built-in elements, used by `rsx!` and usable directly.
+pub mod elements {
+    use super::*;
+
+    fn element(kind: NodeKind) -> VElement {
+        VElement {
+            kind,
+            key: None,
+            text: None,
+            props: Vec::new(),
+            listeners: Vec::new(),
+            children: Vec::new(),
+            native: Cell::new(None),
+        }
+    }
+
+    macro_rules! common {
+        () => {
+            /// Key for list diffing.
+            pub fn key(mut self, key: impl fmt::Display) -> Self {
+                self.0.key = Some(key.to_string());
+                self
+            }
+
+            pub fn build(self) -> VNode {
+                VNode::Element(Box::new(self.0))
+            }
+        };
+    }
+
+    /// A container stacking its children vertically.
+    pub struct View(VElement);
+
+    impl View {
+        #[allow(clippy::new_without_default)]
+        pub fn new() -> Self {
+            View(element(NodeKind::View))
+        }
+
+        pub fn child(mut self, child: impl IntoVNode) -> Self {
+            self.0.children.push(child.into_vnode());
+            self
+        }
+
+        common!();
+    }
+
+    /// A text label.
+    pub struct Text(VElement);
+
+    impl Text {
+        #[allow(clippy::new_without_default)]
+        pub fn new() -> Self {
+            Text(element(NodeKind::Text))
+        }
+
+        pub fn text(mut self, text: impl Into<String>) -> Self {
+            self.0.text = Some(text.into());
+            self
+        }
+
+        common!();
+    }
+
+    /// A push button.
+    pub struct Button(VElement);
+
+    impl Button {
+        #[allow(clippy::new_without_default)]
+        pub fn new() -> Self {
+            Button(element(NodeKind::Button))
+        }
+
+        pub fn label(mut self, label: impl Into<String>) -> Self {
+            self.0.props.push(("label", PropValue::Str(label.into())));
+            self
+        }
+
+        pub fn enabled(mut self, enabled: bool) -> Self {
+            self.0.props.push(("enabled", PropValue::Bool(enabled)));
+            self
+        }
+
+        pub fn on_tap(mut self, mut handler: impl FnMut(TapEvent) + 'static) -> Self {
+            let handler: Handler = Rc::new(RefCell::new(move |event: &Event| {
+                let Event::Tap(tap) = event;
+                handler(*tap);
+            }));
+            self.0.listeners.push((EventKind::Tap, handler));
+            self
+        }
+
+        common!();
+    }
+}

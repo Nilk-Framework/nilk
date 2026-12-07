@@ -3,6 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Which example to package: -PnilkApp=counter (default) or -PnilkApp=hello.
+// scripts/build-android.sh passes it from APP=...
+val nilkApp = (project.findProperty("nilkApp") as String?) ?: "counter"
+
 android {
     namespace = "dev.nilk"
     compileSdk = 36
@@ -10,7 +14,9 @@ android {
     ndkVersion = "27.1.12297006"
 
     defaultConfig {
-        applicationId = "dev.nilk.hello"
+        applicationId = "dev.nilk.$nilkApp"
+        manifestPlaceholders["nilkLib"] = "nilk_$nilkApp"
+        manifestPlaceholders["nilkLabel"] = "Nilk $nilkApp"
         minSdk = 24
         targetSdk = 36
         versionCode = 1

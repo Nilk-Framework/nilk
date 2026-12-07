@@ -1,0 +1,16 @@
+[package]
+name = "nilk-macros"
+description = "rsx! and #[component] for Nilk."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+nilk-rsx.workspace = true
+syn.workspace = true
+quote.workspace = true
+proc-macro2.workspace = true

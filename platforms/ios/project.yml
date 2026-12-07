@@ -23,7 +23,8 @@ targets:
         embed: false
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.nilk.hello
+        # NILK_APP is exported by scripts/build-ios.sh (counter, hello, ...).
+        PRODUCT_BUNDLE_IDENTIFIER: dev.nilk.${NILK_APP}
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         # Rust only builds aarch64-apple-ios-sim (Apple-silicon simulators).
@@ -31,7 +32,7 @@ targets:
     info:
       path: Support/Info.plist
       properties:
-        CFBundleDisplayName: Nilk Hello
+        CFBundleDisplayName: Nilk ${NILK_APP}
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

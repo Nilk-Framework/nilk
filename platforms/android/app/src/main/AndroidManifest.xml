@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
-        android:label="Nilk Hello"
+        android:label="${nilkLabel}"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <!-- The Rust library NilkActivity loads (libnilk_<app>.so). -->
+        <meta-data android:name="dev.nilk.lib" android:value="${nilkLib}" />
         <activity
             android:name=".NilkActivity"
             android:exported="true">

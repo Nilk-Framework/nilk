@@ -1,0 +1,5 @@
+error[E0425]: cannot find value `Veiw` in this scope
+ --> tests/ui/unknown_element.rs:5:19
+  |
+5 |     rsx! { View { Veiw { } } }
+  |                   ^^^^ not found in this scope

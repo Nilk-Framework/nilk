@@ -1,0 +1,16 @@
+[package]
+name = "nilk"
+description = "Nilk: native mobile UI in Rust. Facade over nilk-core and nilk-macros."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+nilk-core.workspace = true
+nilk-macros.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+nilk-test.workspace = true
+trybuild.workspace = true
