@@ -12,8 +12,10 @@ crates/nilk-test      MockBackend that records operations, TestApp harness
 crates/nilk-android   Backend over JNI (jni 0.21)
 crates/nilk-ios       Backend over UIKit (objc2 0.6 / objc2-ui-kit 0.3)
 examples/counter      Phase 2 demo (default app)
-examples/hello        Phase 1 demo, ported to ui!
-platforms/android     Gradle project: NilkActivity + NilkTapListener (Kotlin)
+examples/hello        Phase 1 demo, now a Phase 3 gallery (text, decoration, Stack, Wrap)
+examples/login        Phase 3 demo: TextField, GestureDetector, Image.asset
+examples/feed         Phase 3 demo: 1,000-post virtualized ListView, Image.network
+platforms/android     Gradle project: NilkActivity, NilkView, NilkWidgets (Kotlin)
 platforms/ios         XcodeGen spec: AppDelegate + SceneDelegate (Swift)
 scripts/              build-android.sh, build-ios.sh
 ```
@@ -515,7 +517,7 @@ xcrun simctl spawn booted log stream --level debug --predicate 'subsystem == "de
 ### Known limitations
 
 - **No layout or styling yet.** `Column` is a plain vertical stack: a
-  `LinearLayout` on Android, a `UIStackView` on iOS.
+  `LinearLayout` on Android, a `UIStackView` on iOS. (Done in Phase 3.)
 - **Widget detection in `ui!`** is syntactic (see above). A function call
   with an `UpperCamelCase` name that isn't a widget needs `{..}` around
   it.
@@ -534,3 +536,194 @@ xcrun simctl spawn booted log stream --level debug --predicate 'subsystem == "de
 - **Components** can't be generic yet. Every prop must be `Clone +
   PartialEq`.
 - **Events.** `on_pressed` is the only event, and only on `Button`.
+  (Phase 3 adds gestures, text input and scrolling.)
+
+## Phase 3 — Layout and widgets
+
+Layout is computed in Rust with [Taffy](https://github.com/DioxusLabs/taffy),
+following Flutter's rules: constraints go down, sizes go up, and parents
+place their children. Native views only receive the frames that result.
+Text and native controls are measured by the platform; the core caches
+those measurements. Layout-only widgets (`Padding`, `Row`, `Center`, ...)
+create no native view.
+
+```sh
+APP=login scripts/build-android.sh     # or APP=feed, APP=hello
+APP=feed  scripts/build-android.sh --release
+APP=login scripts/build-ios.sh
+```
+
+`Image.asset("logo.png")` reads `examples/<app>/assets/logo.png`. Gradle
+packages that folder; `build-ios.sh` copies it into the app bundle.
+
+### Widget reference
+
+Each widget has a builder and a `ui!` form, and the two emit the same
+operations. The tests check this for every widget, in
+`crates/nilk/tests/{layout,layout_widgets,text,decoration,interactive,scroll}.rs`.
+A required argument comes first (positional). Named constructors such as
+`Image::network(url, ...)` work in `ui!` as well. A closure whose body is a
+single widget call is written in `ui!` syntax too:
+`item_builder: |i| Text("item {i}")`.
+
+| Widget | `ui!` | Builder |
+|---|---|---|
+| Container | `Container(padding: EdgeInsets::all(8), color: Colors::WHITE, child: ..)` | `Container::new().padding(EdgeInsets::all(8)).color(Colors::WHITE).child(..)` |
+| Padding | `Padding(padding: EdgeInsets::symmetric(16, 8), child: ..)` | `Padding::new().padding(EdgeInsets::symmetric(16, 8)).child(..)` |
+| Center / Align | `Align(alignment: Alignment::TOP_RIGHT, child: ..)` | `Align::new().alignment(Alignment::TOP_RIGHT).child(..)` |
+| SizedBox | `SizedBox(width: 40, height: 40)` | `SizedBox::new().width(40).height(40)` |
+| Row / Column | `Column(spacing: 8, cross_axis_alignment: CrossAxisAlignment::Stretch, children: [..])` | `Column::new().spacing(8).cross_axis_alignment(CrossAxisAlignment::Stretch).children(widgets![..])` |
+| Expanded / Flexible / Spacer | `Expanded(flex: 2, child: ..)`, `Spacer()` | `Expanded::new().flex(2).child(..)`, `Spacer::new()` |
+| Stack / Positioned | `Stack(children: [.., Positioned(right: 8, top: 8, child: ..)])` | `Stack::new().children(widgets![.., Positioned::new().right(8).top(8).child(..)])` |
+| Wrap | `Wrap(spacing: 8, run_spacing: 8, children: [..])` | `Wrap::new().spacing(8).run_spacing(8).children(..)` |
+| AspectRatio / Opacity / ClipRRect | `ClipRRect(border_radius: BorderRadius::circular(8), child: ..)` | `ClipRRect::new().border_radius(BorderRadius::circular(8)).child(..)` |
+| SafeArea | `SafeArea(child: ..)` | `SafeArea::new().child(..)` |
+| DecoratedBox | `DecoratedBox(decoration: BoxDecoration::new().color(c), child: ..)` | `DecoratedBox::new().decoration(BoxDecoration::new().color(c)).child(..)` |
+| Text | `Text("Hi {name}", style: TextStyle::new().font_size(20), max_lines: 2, overflow: TextOverflow::Ellipsis)` | `text!("Hi {name}").style(TextStyle::new().font_size(20)).max_lines(2).overflow(TextOverflow::Ellipsis)` |
+| Rich text | `Text::rich(TextSpan::new().text("a").children([TextSpan::new().text("b").style(bold)]))` | same |
+| Button | `Button(label: "Save", on_pressed: valid.then(\|\| handler))` | `Button::new().label("Save").on_pressed(valid.then(\|\| handler))` |
+| GestureDetector | `GestureDetector(on_tap: move \|t\| .., on_pan_update: move \|d\| .., child: ..)` | `GestureDetector::new().on_tap(move \|t\| ..).on_pan_update(move \|d\| ..).child(..)` |
+| TextField | `TextField(value: email(), on_changed: move \|s\| email.set(s), keyboard_type: TextInputType::EmailAddress)` | `TextField::new().value(email()).on_changed(move \|s\| email.set(s)).keyboard_type(TextInputType::EmailAddress)` |
+| Image | `Image::network(url, height: 200, fit: BoxFit::Cover, placeholder: .., error_builder: \|e\| Text(e))` | `Image::network(url).height(200).fit(BoxFit::Cover).placeholder(..).error_builder(\|e\| Text::new(e))` |
+| SingleChildScrollView | `SingleChildScrollView(controller: c.clone(), padding: EdgeInsets::all(24), child: ..)` | `SingleChildScrollView::new().controller(c.clone()).padding(EdgeInsets::all(24)).child(..)` |
+| ListView | `ListView::separated(item_count: n, item_builder: \|i\| Row(..), separator_builder: \|_\| SizedBox(height: 1), on_end_reached: \|_\| ..)` | `ListView::separated().item_count(n).item_builder(\|i\| ..).separator_builder(\|_\| ..).on_end_reached(\|_\| ..)` |
+
+Each `on_*` setter takes a closure, an `EventHandler`, or an `Option` of
+one. `None` removes the handler; on `Button` it also disables the button,
+as in Flutter. `use_scroll_controller()` returns a `ScrollController` with
+`offset()`, `max_scroll_extent()` (both reactive), `jump_to` and
+`animate_to`.
+
+### Flutter → Nilk
+
+| Flutter | Nilk |
+|---|---|
+| `Container(padding: EdgeInsets.all(8), child: ...)` | `Container(padding: EdgeInsets::all(8), child: ..)` |
+| `EdgeInsets.symmetric(horizontal: 16, vertical: 8)` | `EdgeInsets::symmetric(16, 8)` (horizontal first) |
+| `EdgeInsets.fromLTRB(l, t, r, b)` | `EdgeInsets::only(l, t, r, b)` |
+| `Colors.blue`, `Color(0xFF2196F3)` | `Colors::BLUE`, `Color::new(0xFF2196F3)` |
+| `const SizedBox(height: 8)` | `SizedBox(height: 8)` |
+| `Column(children: [...])` | `Column(children: [..])`; `if`/`for` work inside `[..]` |
+| `Text('Hi $name')` | `Text("Hi {name}")` |
+| `TextStyle(fontWeight: FontWeight.bold)` | `TextStyle::new().font_weight(FontWeight::BOLD)` |
+| `BoxDecoration(borderRadius: BorderRadius.circular(8))` | `BoxDecoration::new().border_radius(BorderRadius::circular(8))` |
+| `ElevatedButton(onPressed: null, child: Text('Go'))` | `Button(label: "Go", on_pressed: None)` |
+| `GestureDetector(onTap: () {...})` | `GestureDetector(on_tap: move \|_\| {..})` |
+| `TextField(controller: c, onChanged: ...)` | `TextField(value: text(), on_changed: move \|s\| text.set(s))` (controlled by a signal) |
+| `Image.asset('logo.png')`, `Image.network(url)` | `Image::asset("logo.png")`, `Image::network(url)` |
+| `ListView.builder(itemCount: n, itemBuilder: (c, i) => ...)` | `ListView::builder(item_count: n, item_builder: \|i\| ..)` |
+| `ScrollController()` + `dispose()` | `use_scroll_controller()` (lives as long as the component) |
+| `setState(() => count++)` | `count += 1` on a `Signal` |
+| `StatelessWidget` / `StatefulWidget` | `#[component] fn Name(props..) -> Widget` with hooks |
+| `MediaQuery.of(context).size` / `.padding` | `use_window().size` / `use_safe_area()` |
+
+### How the new widgets work
+
+- **Text:** text is measured by the platform text engine (Android
+  `StaticLayout`, UIKit `sizeThatFits:`). Widths follow Flutter's
+  `TextWidthBasis.parent` by default.
+- **Decoration:** a decoration is one style op. Android paints it with a
+  `Drawable` (`NilkDecoration.kt`); iOS uses `CALayer` properties plus a
+  gradient sublayer. A border insets the child, as it does in Flutter.
+- **Events:** every native event goes through one entry point
+  (`NilkEvents.nativeEvent` on Android, `NilkEventTarget` on iOS). An event
+  raised while Rust is running is posted to the main loop, so calls into
+  Rust never nest.
+- **TextField is controlled, with no echo:** the field shows `value`, and
+  what the user types arrives in `on_changed`. The core remembers the text
+  the field last reported and never sends it back, so the cursor and the
+  keyboard's composing state stay put. If the app changes the value (for
+  example to upper-case it), the new value is sent. If the app rejects an
+  edit (nothing re-renders), the field is put back to the app's value
+  after the flush.
+- **Image:** loaded off the UI thread through a memory cache and a disk
+  cache.
+  - Android decodes at most the view's size (or the screen's).
+  - Until it loads, the image has no natural size; once loaded it is one
+    logical pixel per image pixel (as in Flutter), scaled down to fit.
+  - A placeholder or error builder is drawn over the image's box, in a
+    `Stack` that passes its constraints through.
+- **ListView:** it builds only the items within `cache_extent` (250 by
+  default) of the viewport. Rows are reused by key from a free list: an
+  item that scrolls in takes the row of one that scrolled out, and its
+  native views are patched rather than recreated.
+  - Item extents are measured once built. Until then they are estimated at
+    the average measured extent (`estimated_item_extent` before any is
+    measured), or fixed with `item_extent`.
+  - Scrolling re-renders the list only when the viewport comes within half
+    the cache extent of the edge of the built rows.
+  - `on_end_reached` fires once per item count.
+
+### Tests
+
+The host tests (`cargo test --workspace`, more than 100 of them) cover each
+widget's layout and ops, both syntaxes, and:
+
+- TextField no-echo, edits the app changes, and edits it rejects;
+- image placeholder, error, `src` changes and intrinsic sizing;
+- scroll-view content sizes and `ScrollController`;
+- list virtualization, row recycling (no native views created while
+  scrolling), measured extents, `item_extent`, `separated` and
+  `on_end_reached`.
+
+`examples/feed/tests` scrolls through all 1,000 posts and checks that the
+number of native views never grows. `examples/login/tests` drives the form.
+
+### Status
+
+- **Android** (Redmi, Android 14, MIUI, release build), checked on the
+  phone:
+  - **Login:** the asset logo, card and gradient, validation, Show/Hide,
+    and the button enabling once the form is valid. No echo while typing.
+  - **Feed:** flung through all 1,000 posts, loading 250 at a time. Network
+    images, recycled rows, and 73–84 live views throughout. Memory rises
+    while the bitmap cache fills (64 MB PSS at launch, 128–214 MB while
+    flinging), then stops growing: it was lower at post #999 than at post
+    #250. 0.95% janky frames. "Top" animates back to offset 0.
+  - **Rotation:** in landscape (800×360, with the camera cutout inset on
+    the left) both apps relayout to the new width. The feed keeps its
+    scroll position, and the login keeps typed text when rotated back.
+- **iOS:** type-checks for device and simulator (`clippy`). Not run: this
+  machine has no Xcode.
+
+### Known differences from Flutter
+
+- **Text**
+  - Android font sizes are in `sp`, so they follow the system font scale.
+  - Line height (`height`) needs Android API 28.
+  - On iOS, `TextAlign::End` maps to right, and `soft_wrap: false` is
+    untested.
+  - There is no `DefaultTextStyle` and no `TextOverflow::Fade`.
+  - The default text colour is the platform's, not Flutter's black87.
+  - On MIUI, weights draw lighter than in Flutter's bundled font, because
+    the system font is used.
+- **Decoration**
+  - iOS draws only the first `BoxShadow`. Uneven border widths use the
+    widest side.
+  - On iOS, a `BoxShape::Circle` on a non-square box becomes a pill.
+  - On Android before API 28, blurred shadows use a software layer.
+- **Gestures**
+  - A `GestureDetector` takes every touch in its bounds that its children
+    don't (like `HitTestBehavior.opaque`). Once a pan starts it keeps the
+    touch from ancestor scroll views.
+  - There is no gesture arena beyond that: nested detectors don't compete.
+- **TextField**
+  - There is no `TextEditingController`, focus API or `InputDecoration`
+    styling beyond `hint_text`.
+  - `TextInputAction::Next` does not move focus on iOS.
+  - `max_lines` is ignored on iOS (`UITextField` has one line).
+- **Image**
+  - On iOS the decode is not downsampled. The memory cache holds 64 images
+    (Android's holds an eighth of the heap).
+  - Asset images are always at scale 1: there are no `2.0x/` variants.
+- **ListView**
+  - Rows are recycled, so state kept inside an item belongs to its row.
+    Keep it in the app, as the feed does with likes, or key it inside the
+    item.
+  - There is no `reverse` and no sticky headers.
+  - Scroll physics, overscroll and scroll bars are the platform's (no
+    bouncing on Android).
+- **Keyboard**
+  - The software keyboard is not part of the window metrics. Fields near
+    the bottom can be covered; put forms in a `SingleChildScrollView`,
+    which scrolls a focused field into view.

@@ -17,6 +17,11 @@ targets:
     platform: iOS
     sources:
       - Sources
+      # The example's assets (copied by scripts/build-ios.sh), bundled as
+      # an `assets` folder for Image.asset.
+      - path: assets
+        type: folder
+        buildPhase: resources
     dependencies:
       # Static library + headers, built by scripts/build-ios.sh.
       - framework: Frameworks/NilkFFI.xcframework

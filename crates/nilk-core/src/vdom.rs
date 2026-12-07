@@ -2,14 +2,101 @@
 //! [`Backend`] operations.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
+
+use taffy::{AvailableSpace, TaffyTree};
 
 use crate::arena::Arena;
 use crate::backend::{Backend, EventKind, NodeId, NodeKind, PropValue};
 use crate::hooks::{self, HookSlot};
-use crate::reactive::{self, ObserverKey, ScopeId};
-use crate::widget::{AnyComponent, Event, Handler, VComponent, VElement, Widget, component};
+use crate::layout::{EdgeInsets, LayoutKind, LayoutSpec, Mode, Orientation, Rect, Size};
+use crate::reactive::{self, ObserverKey, ScopeId, Signal};
+use crate::text::{TextLayout, TextWidthBasis};
+use crate::widget::{
+    AnyComponent, Event, Handler, Measure, VComponent, VElement, Widget, component,
+};
+
+/// Text measurements kept before the cache is cleared.
+const TEXT_CACHE_LIMIT: usize = 4096;
+
+/// What the platform reports about the window the app is shown in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowMetrics {
+    /// Size of the root view in logical pixels.
+    pub size: Size,
+    /// Physical pixels per logical pixel.
+    pub scale: f32,
+    /// Insets covered by system UI (status bar, notch, home indicator).
+    pub safe_area: EdgeInsets,
+}
+
+impl WindowMetrics {
+    pub fn orientation(&self) -> Orientation {
+        if self.size.width > self.size.height {
+            Orientation::Landscape
+        } else {
+            Orientation::Portrait
+        }
+    }
+}
+
+impl Default for WindowMetrics {
+    fn default() -> Self {
+        WindowMetrics {
+            size: Size::ZERO,
+            scale: 1.0,
+            safe_area: EdgeInsets::ZERO,
+        }
+    }
+}
+
+/// What a measured Taffy leaf measures.
+enum NodeCtx {
+    Text(TextLayout),
+    Native(NodeId),
+    Intrinsic(Size),
+}
+
+/// A request from app code to the backend, run at the next flush.
+pub(crate) enum Command {
+    ScrollTo {
+        node: NodeId,
+        offset: f32,
+        animated: bool,
+    },
+}
+
+thread_local! {
+    // Already `const`; clippy 1.100 still flags it.
+    #[allow(clippy::missing_const_for_thread_local)]
+    static COMMANDS: std::cell::RefCell<Vec<Command>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Queues `command` for the next flush (app code calls this from event
+/// handlers, after which a flush is scheduled).
+pub(crate) fn queue_command(command: Command) {
+    COMMANDS.with_borrow_mut(|c| c.push(command));
+}
+
+/// Core-side state of one element (native or layout-only).
+struct NodeData {
+    parent: Option<NodeId>,
+    /// Element children, in order (fragments and components flattened).
+    children: Vec<NodeId>,
+    /// Whether the backend has a view for it.
+    native: bool,
+    taffy: taffy::NodeId,
+    spec: LayoutSpec,
+    /// Constraint modes received from the parent; `None` until styled.
+    modes: Option<[Mode; 2]>,
+    /// Expands along `[x, y]` when loosely constrained (its own wish, or a
+    /// child's passed through).
+    wants: [bool; 2],
+    style: taffy::Style,
+    /// Last frame sent to the backend.
+    frame: Option<Rect>,
+}
 
 /// Rounds of memo/render/effect processing one flush may take before it
 /// gives up (an effect that keeps writing the signals it reads).
@@ -30,7 +117,7 @@ struct Scope {
     /// The last render. `Empty` while the scope is being diffed.
     rendered: Widget,
     /// Native node the scope's top-level nodes are children of.
-    native_parent: NodeId,
+    parent_node: NodeId,
 }
 
 /// Owns an app's component tree and keeps the native tree in sync with it.
@@ -43,11 +130,39 @@ pub struct VirtualDom {
     root_node: Option<NodeId>,
     next_node: u64,
     handlers: HashMap<(NodeId, EventKind), Handler>,
-    /// Mirror of each native node's children, in order.
-    children: HashMap<NodeId, Vec<NodeId>>,
+    nodes: HashMap<NodeId, NodeData>,
+    /// Mirror of each native view's children in the backend, in order.
+    native_children: HashMap<NodeId, Vec<NodeId>>,
+    taffy: TaffyTree<NodeCtx>,
+    text_cache: HashMap<(TextLayout, Option<u32>), Size>,
+    window: WindowMetrics,
+    /// What `use_window` reads.
+    window_signal: Signal<WindowMetrics>,
+    /// Native views whose children must be reconciled with the backend.
+    dirty_native: BTreeSet<NodeId>,
+    /// Nodes whose children changed.
+    dirty_children: BTreeSet<NodeId>,
+    /// Nodes whose layout spec changed.
+    dirty_spec: BTreeSet<NodeId>,
+    layout_dirty: bool,
     flush_requested: bool,
     /// Scopes already re-rendered in the current flush round.
     rendered_this_round: HashSet<ScopeId>,
+    /// The text native text fields last reported, so the value they already
+    /// show is not sent back to them.
+    native_text: HashMap<NodeId, String>,
+    /// The `value` each controlled text field was last rendered with.
+    field_values: HashMap<NodeId, String>,
+    /// Frames last reported to `Layout` handlers.
+    reported_layout: HashMap<NodeId, Rect>,
+    /// Nodes whose `Layout` handler was (re)set since the last report.
+    fresh_layout: HashSet<NodeId>,
+    /// `Layout` events to dispatch after the current layout pass.
+    pending_layout: Vec<(NodeId, Rect)>,
+    /// Content sizes last sent to scroll views.
+    content_sizes: HashMap<NodeId, Size>,
+    /// Content sizes to send after the frames of the current layout pass.
+    pending_content: Vec<(NodeId, Size)>,
 }
 
 enum Find {
@@ -73,6 +188,8 @@ impl VirtualDom {
                 "only one VirtualDom may exist per thread at a time"
             );
         });
+        let window_signal = Signal::new(WindowMetrics::default());
+        hooks::set_window_signal(Some(window_signal));
         let mut scopes = Arena::default();
         let root_scope = ScopeId(scopes.insert_with(|key| Scope {
             parent: None,
@@ -81,7 +198,7 @@ impl VirtualDom {
             hooks: Vec::new(),
             observer: reactive::create_scope_observer(ScopeId(key)),
             rendered: Widget::Empty,
-            native_parent: NodeId(0),
+            parent_node: NodeId(0),
         }));
         VirtualDom {
             scopes,
@@ -89,9 +206,30 @@ impl VirtualDom {
             root_node: None,
             next_node: 0,
             handlers: HashMap::new(),
-            children: HashMap::new(),
+            nodes: HashMap::new(),
+            native_children: HashMap::new(),
+            taffy: {
+                let mut t = TaffyTree::new();
+                // Frames stay fractional; backends round to physical pixels.
+                t.disable_rounding();
+                t
+            },
+            text_cache: HashMap::new(),
+            window: WindowMetrics::default(),
+            window_signal,
+            dirty_native: BTreeSet::new(),
+            dirty_children: BTreeSet::new(),
+            dirty_spec: BTreeSet::new(),
+            layout_dirty: false,
             flush_requested: false,
             rendered_this_round: HashSet::new(),
+            native_text: HashMap::new(),
+            field_values: HashMap::new(),
+            reported_layout: HashMap::new(),
+            fresh_layout: HashSet::new(),
+            pending_layout: Vec::new(),
+            content_sizes: HashMap::new(),
+            pending_content: Vec::new(),
         }
     }
 
@@ -99,26 +237,96 @@ impl VirtualDom {
     pub fn rebuild(&mut self, b: &mut dyn Backend) {
         assert!(self.root_node.is_none(), "rebuild called twice");
         let root = self.alloc_node();
-        b.create_node(root, NodeKind::Column);
-        self.children.insert(root, Vec::new());
+        b.create_node(root, NodeKind::View);
+        self.native_children.insert(root, Vec::new());
+        let taffy = self.taffy.new_leaf(taffy::Style::default()).expect("taffy");
+        self.nodes.insert(
+            root,
+            NodeData {
+                parent: None,
+                children: Vec::new(),
+                native: true,
+                taffy,
+                spec: self.root_spec(),
+                modes: None,
+                wants: [false; 2],
+                style: taffy::Style::default(),
+                frame: None,
+            },
+        );
+        self.dirty_spec.insert(root);
         self.root_node = Some(root);
 
         let sid = self.root_scope;
-        self.scope_mut(sid).native_parent = root;
+        self.scope_mut(sid).parent_node = root;
         let rendered = self.render_scope(sid);
-        let natives = self.create(b, &rendered, sid, root);
+        let tops = self.create(b, &rendered, sid, root);
         self.scope_mut(sid).rendered = rendered;
-        for n in natives {
-            self.insert(b, root, n, None);
+        for n in tops {
+            self.insert(root, n, None);
         }
+        self.commit(b);
         b.mount_root(root);
         self.flush(b);
+    }
+
+    /// The window the app is shown in, as last reported by the platform.
+    pub fn window(&self) -> WindowMetrics {
+        self.window
+    }
+
+    /// Reports a new window size, scale or safe area (e.g. after a
+    /// rotation). Can be called before [`rebuild`](Self::rebuild); after
+    /// it, re-lays out on the next flush, which this requests.
+    pub fn set_window(&mut self, b: &mut dyn Backend, window: WindowMetrics) {
+        if window == self.window {
+            return;
+        }
+        self.window = window;
+        self.window_signal.set(window);
+        let Some(root) = self.root_node else {
+            return;
+        };
+        let spec = self.root_spec();
+        if let Some(n) = self.nodes.get_mut(&root) {
+            n.spec = spec;
+        }
+        self.dirty_spec.insert(root);
+        self.layout_dirty = true;
+        self.schedule(b);
+    }
+
+    /// Forgets every text and control measurement and re-lays out on the
+    /// next flush (which this requests). Platforms call it when text may
+    /// render differently: views attached to a window for the first time,
+    /// font scale changes, fonts registered.
+    pub fn remeasure(&mut self, b: &mut dyn Backend) {
+        self.text_cache.clear();
+        for data in self.nodes.values() {
+            if self.taffy.get_node_context(data.taffy).is_some() {
+                let _ = self.taffy.mark_dirty(data.taffy);
+            }
+        }
+        self.layout_dirty = true;
+        self.schedule(b);
+    }
+
+    fn root_spec(&self) -> LayoutSpec {
+        LayoutSpec {
+            width: Some(self.window.size.width),
+            height: Some(self.window.size.height),
+            ..LayoutSpec::new(LayoutKind::Box)
+        }
     }
 
     /// Routes a native event to its handler, then asks the platform for a
     /// flush if the handler changed any state. Returns whether a handler
     /// was found.
     pub fn handle_event(&mut self, b: &mut dyn Backend, node: NodeId, event: Event) -> bool {
+        if let Event::TextChanged(text) = &event {
+            // The field already shows this text: don't send it back.
+            self.native_text.insert(node, text.clone());
+        }
         let Some(handler) = self.handlers.get(&(node, event.kind())).cloned() else {
             log::warn!("{:?} on {node} has no handler", event.kind());
             return false;
@@ -134,7 +342,7 @@ impl VirtualDom {
         // Recompute stale memos now: if none of them changed value, there
         // may be nothing to flush at all.
         reactive::process_memos();
-        if !self.flush_requested && reactive::has_pending_work() {
+        if !self.flush_requested && (reactive::has_pending_work() || self.has_pending_layout()) {
             self.flush_requested = true;
             b.request_flush();
         }
@@ -160,8 +368,14 @@ impl VirtualDom {
                     self.rerender(b, sid, after);
                 }
             }
+            self.commit(b);
+            self.run_commands(b);
+            self.dispatch_layout_events();
             reactive::run_effects();
-            if !reactive::has_pending_work() {
+            let pending =
+                !self.pending_layout.is_empty() || COMMANDS.with_borrow(|c| !c.is_empty());
+            if !reactive::has_pending_work() && !pending {
+                self.restore_rejected_text(b);
                 return;
             }
         }
@@ -181,8 +395,10 @@ impl VirtualDom {
         self.destroy_tree(b, &rendered);
         self.unmount_scope(sid);
         b.destroy_node(root);
-        self.children.clear();
+        self.nodes.clear();
+        self.native_children.clear();
         self.handlers.clear();
+        self.taffy.clear();
     }
 
     // -----------------------------------------------------------------------
@@ -200,7 +416,7 @@ impl VirtualDom {
         &mut self,
         parent: ScopeId,
         component: Rc<dyn AnyComponent>,
-        native_parent: NodeId,
+        parent_node: NodeId,
     ) -> ScopeId {
         let depth = self.scope(parent).depth + 1;
         ScopeId(self.scopes.insert_with(|key| Scope {
@@ -210,7 +426,7 @@ impl VirtualDom {
             hooks: Vec::new(),
             observer: reactive::create_scope_observer(ScopeId(key)),
             rendered: Widget::Empty,
-            native_parent,
+            parent_node,
         }))
     }
 
@@ -238,7 +454,7 @@ impl VirtualDom {
     fn rerender(&mut self, b: &mut dyn Backend, sid: ScopeId, after: Option<NodeId>) {
         let new = self.render_scope(sid);
         let old = std::mem::take(&mut self.scope_mut(sid).rendered);
-        let parent = self.scope(sid).native_parent;
+        let parent = self.scope(sid).parent_node;
         self.diff(b, &old, &new, sid, parent, after);
         self.scope_mut(sid).rendered = new;
     }
@@ -257,19 +473,18 @@ impl VirtualDom {
         NodeId(self.next_node)
     }
 
-    /// Inserts (or moves) `child` into `parent` before `before` (`None`:
-    /// append), keeping the mirror in sync. Skips no-op moves.
-    fn insert(
-        &mut self,
-        b: &mut dyn Backend,
-        parent: NodeId,
-        child: NodeId,
-        before: Option<NodeId>,
-    ) {
+    /// Inserts (or moves) element `child` into element `parent` before
+    /// `before` (`None`: append). Only the core tree changes here; native
+    /// views are reconciled in [`commit`](Self::commit).
+    fn insert(&mut self, parent: NodeId, child: NodeId, before: Option<NodeId>) {
         if before == Some(child) {
             return;
         }
-        let list = self.children.get_mut(&parent).expect("unknown parent");
+        let list = &mut self
+            .nodes
+            .get_mut(&parent)
+            .expect("unknown parent")
+            .children;
         if let Some(pos) = list.iter().position(|&c| c == child) {
             let already_there = match before {
                 Some(anchor) => list.get(pos + 1) == Some(&anchor),
@@ -288,42 +503,92 @@ impl VirtualDom {
             None => list.len(),
         };
         list.insert(index, child);
-        b.insert_child(parent, child, index);
-    }
-
-    fn detach(&mut self, b: &mut dyn Backend, parent: NodeId, child: NodeId) {
-        if let Some(list) = self.children.get_mut(&parent) {
-            list.retain(|&c| c != child);
+        self.nodes.get_mut(&child).expect("unknown child").parent = Some(parent);
+        self.dirty_children.insert(parent);
+        if let Some(container) = self.native_container(parent) {
+            self.dirty_native.insert(container);
         }
-        b.remove_child(parent, child);
     }
 
-    fn first_native(&self, node: &Widget) -> Option<NodeId> {
+    /// Takes `child` out of `parent`, removing its native views from the
+    /// backend right away (they are destroyed next).
+    fn detach(&mut self, b: &mut dyn Backend, parent: NodeId, child: NodeId) {
+        if let Some(p) = self.nodes.get_mut(&parent) {
+            p.children.retain(|&c| c != child);
+        }
+        self.dirty_children.insert(parent);
+        if let Some(container) = self.native_container(parent) {
+            let mut views = Vec::new();
+            self.flatten_natives(child, &mut views);
+            let list = self.native_children.get_mut(&container);
+            if let Some(list) = list {
+                for v in views {
+                    if let Some(pos) = list.iter().position(|&c| c == v) {
+                        list.remove(pos);
+                        b.remove_child(container, v);
+                    }
+                }
+            }
+        }
+        if let Some(c) = self.nodes.get_mut(&child) {
+            c.parent = None;
+        }
+    }
+
+    /// The native view that `node`'s native descendants are children of:
+    /// `node` itself if it has a view, else its nearest native ancestor.
+    /// `None` while `node` is not attached to one.
+    fn native_container(&self, mut node: NodeId) -> Option<NodeId> {
+        loop {
+            let data = self.nodes.get(&node)?;
+            if data.native {
+                return Some(node);
+            }
+            node = data.parent?;
+        }
+    }
+
+    /// The native views at the top of `node`'s subtree: `node` if it has
+    /// one, else those of its children, in order.
+    fn flatten_natives(&self, node: NodeId, out: &mut Vec<NodeId>) {
+        let Some(data) = self.nodes.get(&node) else {
+            return;
+        };
+        if data.native {
+            out.push(node);
+        } else {
+            for &c in &data.children {
+                self.flatten_natives(c, out);
+            }
+        }
+    }
+
+    fn first_node(&self, node: &Widget) -> Option<NodeId> {
         match node {
             Widget::Empty => None,
-            Widget::Element(e) => e.native.get(),
-            Widget::Fragment(f) => self.first_native_in(&f.children),
+            Widget::Element(e) => e.id.get(),
+            Widget::Fragment(f) => self.first_node_in(&f.children),
             Widget::Component(c) => c
                 .scope
                 .get()
                 .and_then(|sid| self.scopes.get(sid.0))
-                .and_then(|s| self.first_native(&s.rendered)),
+                .and_then(|s| self.first_node(&s.rendered)),
         }
     }
 
-    fn first_native_in(&self, nodes: &[Widget]) -> Option<NodeId> {
-        nodes.iter().find_map(|n| self.first_native(n))
+    fn first_node_in(&self, nodes: &[Widget]) -> Option<NodeId> {
+        nodes.iter().find_map(|n| self.first_node(n))
     }
 
     /// All top-level native nodes of `node`, in order.
-    fn natives(&self, node: &Widget, out: &mut Vec<NodeId>) {
+    fn top_nodes(&self, node: &Widget, out: &mut Vec<NodeId>) {
         match node {
             Widget::Empty => {}
-            Widget::Element(e) => out.extend(e.native.get()),
-            Widget::Fragment(f) => f.children.iter().for_each(|c| self.natives(c, out)),
+            Widget::Element(e) => out.extend(e.id.get()),
+            Widget::Fragment(f) => f.children.iter().for_each(|c| self.top_nodes(c, out)),
             Widget::Component(c) => {
                 if let Some(scope) = c.scope.get().and_then(|sid| self.scopes.get(sid.0)) {
-                    self.natives(&scope.rendered, out);
+                    self.top_nodes(&scope.rendered, out);
                 }
             }
         }
@@ -361,7 +626,7 @@ impl VirtualDom {
             match self.find_after(node, target) {
                 Find::NotHere => continue,
                 Find::Bubble => {
-                    return match self.first_native_in(&nodes[i + 1..]) {
+                    return match self.first_node_in(&nodes[i + 1..]) {
                         Some(n) => Find::Done(Some(n)),
                         None => Find::Bubble,
                     };
@@ -370,6 +635,290 @@ impl VirtualDom {
             }
         }
         Find::NotHere
+    }
+
+    // -----------------------------------------------------------------------
+    // Commit: native children, styles, layout, frames
+
+    /// Runs the commands app code queued (scrolling), now that the views
+    /// they target exist and are laid out.
+    fn run_commands(&mut self, b: &mut dyn Backend) {
+        for command in COMMANDS.with_borrow_mut(std::mem::take) {
+            match command {
+                Command::ScrollTo {
+                    node,
+                    offset,
+                    animated,
+                } => {
+                    if self.nodes.contains_key(&node) {
+                        b.scroll_to(node, offset, animated);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Text fields whose edit was not followed by a render (the app kept
+    /// its value: it rejected the edit) get their value back.
+    fn restore_rejected_text(&mut self, b: &mut dyn Backend) {
+        for (node, shown) in std::mem::take(&mut self.native_text) {
+            match self.field_values.get(&node) {
+                Some(value) if *value != shown => {
+                    b.set_prop(node, "value", &PropValue::Str(value.clone()));
+                }
+                Some(_) => {}
+                // Uncontrolled: the field keeps its own text.
+                None => {}
+            }
+        }
+    }
+
+    /// Calls `Layout` handlers for the frames the last layout pass changed.
+    fn dispatch_layout_events(&mut self) {
+        for (node, frame) in std::mem::take(&mut self.pending_layout) {
+            if let Some(handler) = self.handlers.get(&(node, EventKind::Layout)).cloned() {
+                reactive::untrack(|| (handler.borrow_mut())(&Event::Layout(frame)));
+            }
+        }
+    }
+
+    fn has_pending_layout(&self) -> bool {
+        !self.pending_layout.is_empty()
+            || COMMANDS.with_borrow(|c| !c.is_empty())
+            || self.layout_dirty
+            || !self.dirty_native.is_empty()
+            || !self.dirty_children.is_empty()
+            || !self.dirty_spec.is_empty()
+    }
+
+    /// Applies the structural changes of the last diff to the backend and
+    /// the layout tree, then lays out and sends changed frames.
+    fn commit(&mut self, b: &mut dyn Backend) {
+        for container in std::mem::take(&mut self.dirty_native) {
+            if self.nodes.contains_key(&container) {
+                self.reconcile_native(b, container);
+            }
+        }
+        let changed = std::mem::take(&mut self.dirty_children);
+        for &node in &changed {
+            if let Some(data) = self.nodes.get(&node) {
+                let kids: Vec<taffy::NodeId> =
+                    data.children.iter().map(|c| self.nodes[c].taffy).collect();
+                self.taffy
+                    .set_children(data.taffy, &kids)
+                    .expect("taffy set_children");
+                self.layout_dirty = true;
+            }
+        }
+        let specs = std::mem::take(&mut self.dirty_spec);
+        let mut restyle: BTreeSet<NodeId> = changed.union(&specs).copied().collect();
+        for &node in changed.union(&specs) {
+            self.update_wants(node, &mut restyle);
+        }
+        // Ascending ids visit parents before the children created after
+        // them; a node whose parent is not styled yet is reached from it.
+        for node in restyle {
+            if self.nodes.contains_key(&node) {
+                self.restyle(node, specs.contains(&node));
+            }
+        }
+        self.layout(b);
+    }
+
+    /// Recomputes whether `node` wants to fill (from its spec and its
+    /// children's wishes), and its ancestors' while it changes. Nodes whose
+    /// wish changed are added to `restyle`.
+    fn update_wants(&mut self, mut node: NodeId, restyle: &mut BTreeSet<NodeId>) {
+        while let Some(data) = self.nodes.get(&node) {
+            let in_stack = matches!(data.spec.kind, LayoutKind::Stack { .. });
+            let wants = [0, 1].map(|a| {
+                data.spec.size(a).is_none()
+                    && (data.spec.wants_fill(a)
+                        || (data.spec.passes_fill(a)
+                            && data.children.iter().any(|c| {
+                                let c = &self.nodes[c];
+                                c.wants[a] && !(in_stack && c.spec.position.is_some())
+                            })))
+            });
+            let parent = data.parent;
+            let data = self.nodes.get_mut(&node).expect("node");
+            if data.wants == wants {
+                return;
+            }
+            data.wants = wants;
+            restyle.insert(node);
+            match parent {
+                Some(p) => node = p,
+                None => return,
+            }
+        }
+    }
+
+    /// Makes the backend's children of native view `container` match the
+    /// core tree (layout-only nodes flattened), moving as few as possible.
+    fn reconcile_native(&mut self, b: &mut dyn Backend, container: NodeId) {
+        let mut desired = Vec::new();
+        for &c in &self.nodes[&container].children {
+            self.flatten_natives(c, &mut desired);
+        }
+        let mut current = self.native_children.remove(&container).unwrap_or_default();
+        let wanted: HashSet<NodeId> = desired.iter().copied().collect();
+        current.retain(|&n| {
+            let keep = wanted.contains(&n);
+            if !keep {
+                b.remove_child(container, n);
+            }
+            keep
+        });
+        if current.is_empty() {
+            for &n in &desired {
+                native_insert(b, &mut current, container, n, None);
+            }
+        } else if current != desired {
+            const NEW: usize = usize::MAX;
+            let pos: HashMap<NodeId, usize> =
+                current.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+            let source: Vec<usize> = desired
+                .iter()
+                .map(|n| pos.get(n).copied().unwrap_or(NEW))
+                .collect();
+            let stay = longest_increasing_subsequence(&source, NEW);
+            let mut anchor = None;
+            for j in (0..desired.len()).rev() {
+                if source[j] == NEW || !stay.contains(&j) {
+                    native_insert(b, &mut current, container, desired[j], anchor);
+                }
+                anchor = Some(desired[j]);
+            }
+        }
+        self.native_children.insert(container, current);
+    }
+
+    /// Recomputes `node`'s Taffy style from its spec and its parent, then
+    /// that of children whose constraints may have changed (all of them if
+    /// `force_children`, e.g. after the node's own spec changed).
+    fn restyle(&mut self, node: NodeId, force_children: bool) {
+        let data = &self.nodes[&node];
+        let (modes, style) = match data.parent {
+            None => {
+                let modes = [Mode::Tight; 2];
+                (modes, data.spec.style(modes, data.wants, None))
+            }
+            Some(p) => {
+                let parent = &self.nodes[&p];
+                let Some(parent_modes) = parent.modes else {
+                    return;
+                };
+                let modes = parent.spec.child_modes(parent_modes, &data.spec);
+                (
+                    modes,
+                    data.spec.style(modes, data.wants, Some(&parent.spec)),
+                )
+            }
+        };
+        let data = self.nodes.get_mut(&node).expect("node");
+        let modes_changed = data.modes != Some(modes);
+        data.modes = Some(modes);
+        if data.style != style {
+            self.taffy
+                .set_style(data.taffy, style.clone())
+                .expect("taffy set_style");
+            data.style = style;
+            self.layout_dirty = true;
+        }
+        let children = data.children.clone();
+        for c in children {
+            if force_children || modes_changed || self.nodes[&c].modes.is_none() {
+                self.restyle(c, false);
+            }
+        }
+    }
+
+    /// Lays out the tree if anything changed and sends the frames that
+    /// differ from the last ones sent.
+    fn layout(&mut self, b: &mut dyn Backend) {
+        if !self.layout_dirty {
+            return;
+        }
+        self.layout_dirty = false;
+        let Some(root) = self.root_node else {
+            return;
+        };
+        let root_taffy = self.nodes[&root].taffy;
+        let available = taffy::Size {
+            width: AvailableSpace::Definite(self.window.size.width),
+            height: AvailableSpace::Definite(self.window.size.height),
+        };
+        let cache = &mut self.text_cache;
+        self.taffy
+            .compute_layout_with_measure(root_taffy, available, |inputs, _, ctx, style| {
+                taffy::compute_leaf_layout(
+                    inputs,
+                    style,
+                    |_, _| 0.0,
+                    |known, available| measure(b, cache, ctx.as_deref(), known, available),
+                )
+            })
+            .expect("taffy layout");
+
+        let mut frames = Vec::new();
+        self.collect_frames(root, (0.0, 0.0), &mut frames);
+        if !frames.is_empty() {
+            b.set_frames(&frames);
+        }
+        for (node, size) in std::mem::take(&mut self.pending_content) {
+            b.set_content_size(node, size);
+        }
+    }
+
+    /// Frames of native views relative to their native parent: offsets of
+    /// layout-only nodes in between are added up.
+    fn collect_frames(&mut self, node: NodeId, origin: (f32, f32), out: &mut Vec<(NodeId, Rect)>) {
+        let is_root = Some(node) == self.root_node;
+        let data = self.nodes.get_mut(&node).expect("node");
+        let layout = self.taffy.layout(data.taffy).expect("taffy layout");
+        let (x, y) = (origin.0 + layout.location.x, origin.1 + layout.location.y);
+        let frame = Rect::new(x, y, layout.size.width, layout.size.height);
+        let child_origin = if data.native { (0.0, 0.0) } else { (x, y) };
+        if data.native && !is_root && data.frame != Some(frame) {
+            data.frame = Some(frame);
+            out.push((node, frame));
+        }
+        if self.handlers.contains_key(&(node, EventKind::Layout)) {
+            let local = Rect::new(
+                layout.location.x,
+                layout.location.y,
+                layout.size.width,
+                layout.size.height,
+            );
+            let fresh = self.fresh_layout.remove(&node);
+            if fresh || self.reported_layout.get(&node) != Some(&local) {
+                self.reported_layout.insert(node, local);
+                self.pending_layout.push((node, local));
+            }
+        }
+        if let LayoutKind::Scroll { .. } = self.nodes[&node].spec.kind {
+            // The content's extent: the children's far edges plus padding.
+            let data = &self.nodes[&node];
+            let pad = data.spec.padding;
+            let mut size = Size::new(pad.left + pad.right, pad.top + pad.bottom);
+            for c in &data.children {
+                let l = self
+                    .taffy
+                    .layout(self.nodes[c].taffy)
+                    .expect("taffy layout");
+                size.width = size.width.max(l.location.x + l.size.width + pad.right);
+                size.height = size.height.max(l.location.y + l.size.height + pad.bottom);
+            }
+            if self.content_sizes.get(&node) != Some(&size) {
+                self.content_sizes.insert(node, size);
+                self.pending_content.push((node, size));
+            }
+        }
+        for i in 0..self.nodes[&node].children.len() {
+            let c = self.nodes[&node].children[i];
+            self.collect_frames(c, child_origin, out);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -398,24 +947,77 @@ impl VirtualDom {
 
     fn create_element(&mut self, b: &mut dyn Backend, e: &VElement, scope: ScopeId) -> NodeId {
         let id = self.alloc_node();
-        e.native.set(Some(id));
-        b.create_node(id, e.kind);
-        self.children.insert(id, Vec::new());
-        for (name, value) in &e.props {
-            b.set_prop(id, name, value);
-        }
-        if let Some(text) = &e.text {
-            b.set_text(id, text);
-        }
-        for (event, handler) in &e.listeners {
-            self.handlers.insert((id, *event), handler.clone());
-            b.set_event_handler(id, *event, true);
-        }
-        for child in &e.children {
-            for n in self.create(b, child, scope, id) {
-                self.insert(b, id, n, None);
+        e.id.set(Some(id));
+        if let Some(kind) = e.kind {
+            b.create_node(id, kind);
+            self.native_children.insert(id, Vec::new());
+            for (name, value) in &e.props {
+                b.set_prop(id, name, value);
+                if let ("value", PropValue::Str(v)) = (*name, value) {
+                    self.field_values.insert(id, v.clone());
+                }
+            }
+            for prop in &e.styles {
+                b.set_style_prop(id, prop);
+            }
+            if let Some(text) = &e.text {
+                if text.is_plain() {
+                    b.set_text(id, &text.text());
+                } else {
+                    b.set_text_layout(id, text);
+                }
+            }
+            for (event, handler) in &e.listeners {
+                self.handlers.insert((id, *event), handler.clone());
+                if *event != EventKind::Layout {
+                    b.set_event_handler(id, *event, true);
+                }
+            }
+        } else {
+            // Layout-only elements: core-side handlers (`Layout`) only.
+            for (event, handler) in &e.listeners {
+                self.handlers.insert((id, *event), handler.clone());
             }
         }
+        if e.listeners.iter().any(|(k, _)| *k == EventKind::Layout) {
+            self.fresh_layout.insert(id);
+        }
+        let style = taffy::Style::default();
+        let taffy = match e.measure {
+            Measure::None => self.taffy.new_leaf(style),
+            Measure::Text => self
+                .taffy
+                .new_leaf_with_context(style, NodeCtx::Text(e.text.clone().unwrap_or_default())),
+            Measure::Native => self.taffy.new_leaf_with_context(style, NodeCtx::Native(id)),
+            Measure::Intrinsic(size) => self
+                .taffy
+                .new_leaf_with_context(style, NodeCtx::Intrinsic(size)),
+        }
+        .expect("taffy");
+        if let Some(attach) = &e.attach {
+            attach(id);
+        }
+        self.nodes.insert(
+            id,
+            NodeData {
+                parent: None,
+                children: Vec::new(),
+                native: e.kind.is_some(),
+                taffy,
+                spec: e.layout.clone(),
+                modes: None,
+                wants: [false; 2],
+                style: taffy::Style::default(),
+                frame: None,
+            },
+        );
+        for child in &e.children {
+            for n in self.create(b, child, scope, id) {
+                self.insert(id, n, None);
+            }
+        }
+        // New: its fill wish is computed (and its children set) at commit.
+        self.dirty_children.insert(id);
         id
     }
 
@@ -441,7 +1043,7 @@ impl VirtualDom {
     /// whole subtree.
     fn remove(&mut self, b: &mut dyn Backend, node: &Widget, parent: NodeId) {
         let mut tops = Vec::new();
-        self.natives(node, &mut tops);
+        self.top_nodes(node, &mut tops);
         for n in tops {
             self.detach(b, parent, n);
         }
@@ -457,12 +1059,22 @@ impl VirtualDom {
                 for child in &e.children {
                     self.destroy_tree(b, child);
                 }
-                if let Some(id) = e.native.get() {
+                if let Some(id) = e.id.get() {
                     for (event, _) in &e.listeners {
                         self.handlers.remove(&(id, *event));
                     }
-                    self.children.remove(&id);
-                    b.destroy_node(id);
+                    if let Some(data) = self.nodes.remove(&id) {
+                        let _ = self.taffy.remove(data.taffy);
+                    }
+                    self.native_text.remove(&id);
+                    self.field_values.remove(&id);
+                    self.reported_layout.remove(&id);
+                    self.fresh_layout.remove(&id);
+                    self.content_sizes.remove(&id);
+                    if e.kind.is_some() {
+                        self.native_children.remove(&id);
+                        b.destroy_node(id);
+                    }
                 }
             }
             Widget::Fragment(f) => {
@@ -498,7 +1110,7 @@ impl VirtualDom {
     ) {
         match (old, new) {
             (Widget::Empty, Widget::Empty) => {}
-            (Widget::Element(o), Widget::Element(n)) if o.kind == n.kind && o.key == n.key => {
+            (Widget::Element(o), Widget::Element(n)) if o.tag == n.tag && o.key == n.key => {
                 self.diff_element(b, o, n, scope);
             }
             (Widget::Fragment(o), Widget::Fragment(n)) if o.key == n.key => {
@@ -522,45 +1134,112 @@ impl VirtualDom {
         parent: NodeId,
         after: Option<NodeId>,
     ) {
-        let before = self.first_native(old).or(after);
+        let before = self.first_node(old).or(after);
         for n in self.create(b, new, scope, parent) {
-            self.insert(b, parent, n, before);
+            self.insert(parent, n, before);
         }
         self.remove(b, old, parent);
     }
 
     fn diff_element(&mut self, b: &mut dyn Backend, o: &VElement, n: &VElement, scope: ScopeId) {
-        let id = o.native.get().expect("old element is not mounted");
-        n.native.set(Some(id));
+        let id = o.id.get().expect("old element is not mounted");
+        n.id.set(Some(id));
 
+        if let Some(attach) = &n.attach {
+            attach(id);
+        }
+        let mut remeasure = false;
+        let native_text = self.native_text.remove(&id);
         for (name, value) in &n.props {
-            let unchanged = o.props.iter().any(|(k, v)| k == name && v == value);
+            let unchanged = match (&native_text, *name, value) {
+                // A text field's value: compare with what it shows (its
+                // last report), so typing is never echoed back, and a value
+                // the app rejected or changed is sent.
+                (Some(shown), "value", PropValue::Str(v)) => shown == v,
+                _ => o.props.iter().any(|(k, v)| k == name && v == value),
+            };
             if !unchanged {
                 b.set_prop(id, name, value);
+                remeasure = true;
             }
+            if let ("value", PropValue::Str(v)) = (*name, value) {
+                self.field_values.insert(id, v.clone());
+            }
+        }
+        if !n.props.iter().any(|(k, _)| *k == "value") {
+            self.field_values.remove(&id);
         }
         for (name, _) in &o.props {
             if !n.props.iter().any(|(k, _)| k == name) {
                 b.set_prop(id, name, &PropValue::Unset);
+                remeasure = true;
+            }
+        }
+        // Resets first: a new prop may replace what a removed one drew
+        // (a decoration replacing a background color).
+        for prop in &o.styles {
+            if !n.styles.iter().any(|p| p.slot() == prop.slot()) {
+                b.set_style_prop(id, &prop.reset());
+            }
+        }
+        for prop in &n.styles {
+            if !o.styles.contains(prop) {
+                b.set_style_prop(id, prop);
             }
         }
 
         if o.text != n.text {
-            b.set_text(id, n.text.as_deref().unwrap_or(""));
+            let was_plain = o.text.as_ref().is_none_or(TextLayout::is_plain);
+            match &n.text {
+                Some(t) if !(was_plain && t.is_plain()) => b.set_text_layout(id, t),
+                t => b.set_text(id, &t.as_ref().map(TextLayout::text).unwrap_or_default()),
+            }
+            remeasure = true;
+        }
+        if let Some(data) = self.nodes.get_mut(&id) {
+            if o.layout != n.layout {
+                data.spec = n.layout.clone();
+                self.dirty_spec.insert(id);
+            }
+            if let Measure::Intrinsic(size) = n.measure {
+                if o.measure != n.measure {
+                    let ctx = NodeCtx::Intrinsic(size);
+                    let _ = self.taffy.set_node_context(data.taffy, Some(ctx));
+                    let _ = self.taffy.mark_dirty(data.taffy);
+                    self.layout_dirty = true;
+                }
+            } else if remeasure && n.measure != Measure::None {
+                if n.measure == Measure::Text {
+                    let ctx = NodeCtx::Text(n.text.clone().unwrap_or_default());
+                    let _ = self.taffy.set_node_context(data.taffy, Some(ctx));
+                }
+                let _ = self.taffy.mark_dirty(data.taffy);
+                self.layout_dirty = true;
+            }
         }
 
         // Handlers are swapped in the routing table; the native side only
         // hears about events being added or removed.
+        let native = n.kind.is_some();
         for (event, handler) in &n.listeners {
             self.handlers.insert((id, *event), handler.clone());
-            if !o.listeners.iter().any(|(e, _)| e == event) {
+            if *event == EventKind::Layout {
+                // A new handler (maybe for another item, in a recycled
+                // list row) hears the current frame too.
+                self.fresh_layout.insert(id);
+                self.layout_dirty = true;
+            }
+            let reported = native && *event != EventKind::Layout;
+            if reported && !o.listeners.iter().any(|(e, _)| e == event) {
                 b.set_event_handler(id, *event, true);
             }
         }
         for (event, _) in &o.listeners {
             if !n.listeners.iter().any(|(e, _)| e == event) {
                 self.handlers.remove(&(id, *event));
-                b.set_event_handler(id, *event, false);
+                if native && *event != EventKind::Layout {
+                    b.set_event_handler(id, *event, false);
+                }
             }
         }
 
@@ -610,7 +1289,7 @@ impl VirtualDom {
     ) {
         let common = old.len().min(new.len());
         for i in 0..common {
-            let anchor = self.first_native_in(&old[i + 1..]).or(after);
+            let anchor = self.first_node_in(&old[i + 1..]).or(after);
             self.diff(b, &old[i], &new[i], scope, parent, anchor);
         }
         for o in &old[common..] {
@@ -618,7 +1297,7 @@ impl VirtualDom {
         }
         for n in &new[common..] {
             for native in self.create(b, n, scope, parent) {
-                self.insert(b, parent, native, after);
+                self.insert(parent, native, after);
             }
         }
     }
@@ -639,13 +1318,13 @@ impl VirtualDom {
         let (mut old_end, mut new_end) = (old.len(), new.len());
 
         while start < old_end && start < new_end && old[start].key() == new[start].key() {
-            let anchor = self.first_native_in(&old[start + 1..]).or(after);
+            let anchor = self.first_node_in(&old[start + 1..]).or(after);
             self.diff(b, &old[start], &new[start], scope, parent, anchor);
             start += 1;
         }
         while old_end > start && new_end > start && old[old_end - 1].key() == new[new_end - 1].key()
         {
-            let anchor = self.first_native_in(&new[new_end..]).or(after);
+            let anchor = self.first_node_in(&new[new_end..]).or(after);
             self.diff(
                 b,
                 &old[old_end - 1],
@@ -659,12 +1338,12 @@ impl VirtualDom {
         }
 
         // Native node after the middle section.
-        let tail_anchor = self.first_native_in(&new[new_end..]).or(after);
+        let tail_anchor = self.first_node_in(&new[new_end..]).or(after);
 
         if start == old_end {
             for n in &new[start..new_end] {
                 for native in self.create(b, n, scope, parent) {
-                    self.insert(b, parent, native, tail_anchor);
+                    self.insert(parent, native, tail_anchor);
                 }
             }
             return;
@@ -685,7 +1364,7 @@ impl VirtualDom {
             match new_index.get(old[i].key().expect("keyed")) {
                 Some(&j) => {
                     source[j - start] = i;
-                    let anchor = self.first_native_in(&old[i + 1..old_end]).or(tail_anchor);
+                    let anchor = self.first_node_in(&old[i + 1..old_end]).or(tail_anchor);
                     self.diff(b, &old[i], &new[j], scope, parent, anchor);
                 }
                 None => self.remove(b, &old[i], parent),
@@ -698,16 +1377,16 @@ impl VirtualDom {
             let rel = j - start;
             if source[rel] == NEW {
                 for native in self.create(b, &new[j], scope, parent) {
-                    self.insert(b, parent, native, anchor);
+                    self.insert(parent, native, anchor);
                 }
             } else if !stay.contains(&rel) {
                 let mut natives = Vec::new();
-                self.natives(&new[j], &mut natives);
+                self.top_nodes(&new[j], &mut natives);
                 for native in natives {
-                    self.insert(b, parent, native, anchor);
+                    self.insert(parent, native, anchor);
                 }
             }
-            anchor = self.first_native(&new[j]).or(anchor);
+            anchor = self.first_node(&new[j]).or(anchor);
         }
     }
 }
@@ -717,9 +1396,129 @@ impl Drop for VirtualDom {
         // Drop the scopes (and the closures they hold) before resetting the
         // runtime, which runs any remaining effect cleanups.
         drop(std::mem::take(&mut self.scopes));
+        hooks::set_window_signal(None);
         reactive::reset();
         let _ = ACTIVE.try_with(|a| a.set(false));
     }
+}
+
+/// Inserts (or moves) native view `child` into `parent` before `before`,
+/// keeping the mirror `list` of `parent`'s children in sync.
+fn native_insert(
+    b: &mut dyn Backend,
+    list: &mut Vec<NodeId>,
+    parent: NodeId,
+    child: NodeId,
+    before: Option<NodeId>,
+) {
+    if let Some(pos) = list.iter().position(|&c| c == child) {
+        list.remove(pos);
+    }
+    let index = match before {
+        Some(anchor) => list
+            .iter()
+            .position(|&c| c == anchor)
+            .expect("anchor is not a child of parent"),
+        None => list.len(),
+    };
+    list.insert(index, child);
+    b.insert_child(parent, child, index);
+}
+
+/// Measures a Taffy leaf: text through the cache, native controls through
+/// the backend.
+fn measure(
+    b: &mut dyn Backend,
+    cache: &mut HashMap<(TextLayout, Option<u32>), Size>,
+    ctx: Option<&NodeCtx>,
+    known: taffy::Size<Option<f32>>,
+    available: taffy::Size<AvailableSpace>,
+) -> taffy::Size<f32> {
+    if let (Some(width), Some(height)) = (known.width, known.height) {
+        return taffy::Size { width, height };
+    }
+    let max_width = known.width.or(match available.width {
+        AvailableSpace::Definite(w) => Some(w),
+        AvailableSpace::MinContent => Some(0.0),
+        AvailableSpace::MaxContent => None,
+    });
+    let size = match ctx {
+        None => Size::ZERO,
+        Some(NodeCtx::Text(text)) => {
+            let natural = measure_text(b, cache, text, None);
+            match max_width {
+                Some(max) if natural.width > max => {
+                    if known.width.is_none() && available.width == AvailableSpace::MinContent {
+                        // Min-content: the widest word.
+                        measure_text(b, cache, text, Some(max))
+                    } else if !text.soft_wrap {
+                        Size::new(max, natural.height)
+                    } else {
+                        let wrapped = measure_text(b, cache, text, Some(max));
+                        match text.width_basis {
+                            TextWidthBasis::Parent => Size::new(max, wrapped.height),
+                            TextWidthBasis::LongestLine => wrapped,
+                        }
+                    }
+                }
+                _ => natural,
+            }
+        }
+        Some(NodeCtx::Native(node)) => b.measure_node(*node, max_width),
+        Some(NodeCtx::Intrinsic(natural)) if natural.width <= 0.0 || natural.height <= 0.0 => {
+            // Not loaded yet: only the sizes it was given.
+            Size::new(known.width.unwrap_or(0.0), known.height.unwrap_or(0.0))
+        }
+        Some(NodeCtx::Intrinsic(natural)) => {
+            // Scaled down (never up) to fit, keeping the aspect ratio; a
+            // known side sets the other.
+            let ratio = if natural.height > 0.0 {
+                natural.width / natural.height
+            } else {
+                1.0
+            };
+            match (known.width, known.height) {
+                (Some(w), None) => Size::new(w, if ratio > 0.0 { w / ratio } else { 0.0 }),
+                (None, Some(h)) => Size::new(h * ratio, h),
+                _ => {
+                    let max_h = match available.height {
+                        AvailableSpace::Definite(h) => h,
+                        _ => f32::INFINITY,
+                    };
+                    let scale = 1f32
+                        .min(max_width.unwrap_or(f32::INFINITY) / natural.width.max(f32::EPSILON))
+                        .min(max_h / natural.height.max(f32::EPSILON));
+                    Size::new(natural.width * scale, natural.height * scale)
+                }
+            }
+        }
+    };
+    taffy::Size {
+        width: known.width.unwrap_or(size.width),
+        height: known.height.unwrap_or(size.height),
+    }
+}
+
+/// `text` measured by the backend at most `max_width` wide, cached.
+fn measure_text(
+    b: &mut dyn Backend,
+    cache: &mut HashMap<(TextLayout, Option<u32>), Size>,
+    text: &TextLayout,
+    max_width: Option<f32>,
+) -> Size {
+    // Half-pixel buckets: re-measuring for a width that differs by less is
+    // pointless.
+    let bucket = max_width.map(|w| (w.max(0.0) * 2.0).round() as u32);
+    let key = (text.clone(), bucket);
+    if let Some(size) = cache.get(&key) {
+        return *size;
+    }
+    let size = b.measure_text(text, max_width);
+    if cache.len() >= TEXT_CACHE_LIMIT {
+        cache.clear();
+    }
+    cache.insert(key, size);
+    size
 }
 
 /// True if every node has a key and the keys are unique. Duplicate keys log

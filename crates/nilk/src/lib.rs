@@ -46,6 +46,10 @@
 //! - String literals interpolate like `format!`, plus expressions:
 //!   `"Count: {count}"`, `"{item.label}"`. In builders, use [`text!`].
 //! - Every widget takes `key: ..` for list diffing.
+//! - `Name::ctor(..)` calls a named constructor: `Text::rich(span)` is
+//!   `Text::rich(span)`, then the named arguments as setters.
+//! - `TextSpan(text: .., style: .., children: [TextSpan(..), ..])` builds
+//!   span trees for `Text::rich`.
 //!
 //! # `#[component]`
 //! Function arguments become props.
@@ -70,8 +74,17 @@ pub use log;
 
 pub mod prelude {
     pub use crate::{
-        Button, Column, EventHandler, Fragment, Memo, PressEvent, Signal, Text, Widget, component,
-        on_cleanup, text, ui, untrack, use_effect, use_hook, use_memo, use_signal, widgets,
+        Align, Alignment, AspectRatio, Axis, Border, BorderRadius, BorderSide, BoxConstraints,
+        BoxDecoration, BoxFit, BoxShadow, BoxShape, Button, Center, ClipRRect, Color, Colors,
+        Column, Container, CrossAxisAlignment, DecoratedBox, DragEvent, EdgeInsets, EventHandler,
+        Expanded, FlexFit, Flexible, FontStyle, FontWeight, Fragment, GestureDetector, Image,
+        InputDecoration, LinearGradient, ListView, MainAxisAlignment, MainAxisSize, Memo, Offset,
+        Opacity, Orientation, Padding, Positioned, PressEvent, Row, SafeArea, ScrollController,
+        ScrollEvent, Signal, SingleChildScrollView, SizedBox, Spacer, Stack, StackFit, TapEvent,
+        Text, TextAlign, TextDecoration, TextField, TextInputAction, TextInputType, TextOverflow,
+        TextSpan, TextStyle, TextWidthBasis, Widget, Wrap, WrapAlignment, WrapCrossAlignment,
+        component, on_cleanup, text, ui, untrack, use_effect, use_hook, use_memo, use_safe_area,
+        use_scroll_controller, use_signal, use_window, widgets,
     };
 }
 
@@ -79,14 +92,12 @@ pub mod prelude {
 pub mod __private {
     /// Used by generated code instead of `Widget::from`, which would trip
     /// `clippy::useless_conversion` in user crates when the value already
-    /// is a `Widget`.
+    /// is a `Widget`. Widgets become `Widget`; `TextSpan`s (children of a
+    /// span) stay spans.
     #[inline]
-    pub fn widget<W: Into<crate::Widget>>(w: W) -> crate::Widget {
-        w.into()
+    pub fn widget<W: nilk_core::UiNode>(w: W) -> W::Node {
+        w.into_node()
     }
 
-    /// Typestate: a required prop has been set.
-    pub struct Set;
-    /// Typestate: a required prop has not been set yet.
-    pub struct Unset;
+    pub use nilk_core::{Set, Unset};
 }

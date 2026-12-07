@@ -4,7 +4,7 @@ error[E0277]: missing required prop `start` for component `Counter`
 9 |     let _w: Widget = Counter::new().into();
   |                                     ^^^^ add `start: ...` (ui!) or `.start(...)` (builder)
   |
-  = help: the trait `__Counter_start_Required` is not implemented for `nilk::__private::Unset`
+  = help: the trait `__Counter_start_Required` is not implemented for `nilk::Unset`
 note: required for `nilk::Widget` to implement `From<Counter>`
  --> tests/ui/missing_prop_builder.rs:3:1
   |

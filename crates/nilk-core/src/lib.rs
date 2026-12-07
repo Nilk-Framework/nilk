@@ -10,18 +10,47 @@
 
 mod arena;
 mod backend;
+mod decoration;
 mod guard;
 mod hooks;
+mod interactive;
+mod layout;
+mod layout_widgets;
 mod reactive;
+mod scroll;
+mod style;
+mod text;
 mod vdom;
 mod widget;
 
 pub use backend::{Backend, EventKind, NodeId, NodeKind, PropValue};
+pub use decoration::{
+    Border, BorderSide, BoxDecoration, BoxShadow, BoxShape, LinearGradient, Offset,
+};
 pub use guard::{ffi_guard, install_panic_hook};
-pub use hooks::{use_effect, use_hook, use_memo, use_signal};
+pub use hooks::{use_effect, use_hook, use_memo, use_safe_area, use_signal, use_window};
+pub use interactive::{
+    BoxFit, GestureDetector, Image, InputDecoration, TextField, TextInputAction, TextInputType,
+};
+pub use layout::{
+    Alignment, Axis, BoxConstraints, CrossAxisAlignment, EdgeInsets, FlexFit, IntoDp,
+    MainAxisAlignment, MainAxisSize, Orientation, Rect, Size, StackFit, WrapAlignment,
+    WrapCrossAlignment,
+};
+pub use layout_widgets::{
+    Align, AspectRatio, Center, ClipRRect, DecoratedBox, Expanded, Flexible, Opacity, Padding,
+    Positioned, SafeArea, Set, SizedBox, Spacer, Stack, Unset, Wrap,
+};
 pub use reactive::{Memo, ScopeId, Signal, create_effect, on_cleanup, untrack};
-pub use vdom::VirtualDom;
+pub use scroll::{ListView, ScrollController, SingleChildScrollView, use_scroll_controller};
+pub use style::{BorderRadius, Color, Colors, StyleProp};
+pub use text::{
+    FontStyle, FontWeight, TextAlign, TextDecoration, TextLayout, TextOverflow, TextRun, TextSpan,
+    TextStyle, TextWidthBasis, UiNode,
+};
+pub use vdom::{VirtualDom, WindowMetrics};
 pub use widget::{
-    Button, Column, Event, EventHandler, Fragment, PressEvent, Properties, Text, Widget, component,
-    component_fn,
+    Button, Column, Container, DragEvent, Event, EventHandler, FnMarker, Fragment, HandlerMarker,
+    IntoEventHandler, OptionMarker, PressEvent, Properties, Row, ScrollEvent, TapEvent, Text,
+    Widget, component, component_fn,
 };

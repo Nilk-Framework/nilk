@@ -4,7 +4,7 @@ error[E0277]: missing required prop `start` for component `Counter`
 10 |     ui! { Column(children: [Counter()]) }
    |                             ^^^^^^^ add `start: ...` (ui!) or `.start(...)` (builder)
    |
-   = help: the trait `__Counter_start_Required` is not implemented for `nilk::__private::Unset`
+   = help: the trait `__Counter_start_Required` is not implemented for `nilk::Unset`
 note: required for `nilk::Widget` to implement `From<Counter>`
   --> tests/ui/missing_prop.rs:3:1
    |
@@ -13,9 +13,10 @@ note: required for `nilk::Widget` to implement `From<Counter>`
  4 | fn Counter(start: i32) -> Widget {
    |    ------- unsatisfied trait bound introduced here
    = note: required for `Counter` to implement `Into<nilk::Widget>`
+   = note: required for `Counter` to implement `nilk::UiNode`
 note: required by a bound in `nilk::__private::widget`
   --> src/lib.rs
    |
-   |     pub fn widget<W: Into<crate::Widget>>(w: W) -> crate::Widget {
-   |                      ^^^^^^^^^^^^^^^^^^^ required by this bound in `widget`
+   |     pub fn widget<W: nilk_core::UiNode>(w: W) -> W::Node {
+   |                      ^^^^^^^^^^^^^^^^^ required by this bound in `widget`
    = note: this error originates in the attribute macro `component` (in Nightly builds, run with -Z macro-backtrace for more info)

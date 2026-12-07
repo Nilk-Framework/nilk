@@ -48,7 +48,8 @@ fn ui_and_builders_are_identical() {
     assert_eq!(ui_tree, builder_tree);
     assert_eq!(
         ui_tree,
-        "Column\n  Column\n    Text \"Count: 7\"\n    Button \"+1\"\n    Text \"That's a lot\"\n"
+        "View\n  Text \"Count: 7\" [148,0 64x20]\n  Button \"+1\" [156,20 48x40]\n  \
+         Text \"That's a lot\" [132,60 96x20]\n"
     );
     // The +1 that crosses 5 adds exactly one node.
     assert!(
@@ -109,10 +110,10 @@ fn PropsApp() -> Widget {
 fn props_defaults_children_and_child() {
     let mut app = TestApp::new(PropsApp::new());
     assert_eq!(
-        app.tree(),
-        "Column\n  Column\n    Column\n      Text \"Total 0 (step 1)\"\n      Button \"change\"\n      \
-         Text \"child\"\n    Column\n      Text \"Other (step 5)\"\n      Text \"hint: five\"\n      \
-         Button \"change\"\n    Column\n      Text \"frame\"\n      Text \"inside\"\n"
+        app.shape(),
+        "View\n  Text \"Total 0 (step 1)\"\n  Button \"change\"\n  Text \"child\"\n  \
+         Text \"Other (step 5)\"\n  Text \"hint: five\"\n  Button \"change\"\n  Text \"frame\"\n  \
+         Text \"inside\"\n"
     );
     let first = app
         .backend
@@ -155,22 +156,23 @@ fn keyed_for_loop() {
     app.press_button("add");
     app.log();
     app.press_button("add");
-    // Prepended: only the new node is created, at the top of the list.
+    // Prepended: only the new node is created, at the top of the list,
+    // and only the rows below it get new frames.
     assert_eq!(
         app.log(),
         [
             "request_flush",
             "create #7 Text",
             "set_text #7 \"item 3\"",
-            "insert #2 <- #7 @2"
+            "insert #1 <- #7 @2",
+            "frame #7 156,80 48x20",
+            "frame #6 156,100 48x20",
+            "frame #5 156,120 48x20",
         ]
     );
     app.press_button("clear");
-    assert_eq!(app.log().len(), 1 + 3 * 2);
-    assert_eq!(
-        app.tree(),
-        "Column\n  Column\n    Button \"add\"\n    Button \"clear\"\n"
-    );
+    assert_eq!(app.diff_log().len(), 1 + 3 * 2);
+    assert_eq!(app.shape(), "View\n  Button \"add\"\n  Button \"clear\"\n");
 }
 
 #[component]

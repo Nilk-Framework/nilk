@@ -1,0 +1,691 @@
+//! Layout widgets with Flutter's names. Most have no native view: they only
+//! position their children (`Opacity`, `ClipRRect` are native views).
+
+use std::fmt;
+use std::marker::PhantomData;
+
+use crate::backend::NodeKind;
+use crate::decoration::BoxDecoration;
+use crate::hooks::use_safe_area;
+use crate::layout::{
+    Alignment, Axis, EdgeInsets, FlexFit, Insets, IntoDp, LayoutKind, StackFit, WrapAlignment,
+    WrapCrossAlignment,
+};
+use crate::style::{BorderRadius, StyleProp};
+use crate::widget::{
+    Properties, VElement, Widget, collect_children, component, element, key_string,
+};
+
+/// Typestate: a required argument has been set.
+#[doc(hidden)]
+pub struct Set;
+/// Typestate: a required argument has not been set yet.
+#[doc(hidden)]
+pub struct Unset;
+
+/// `Into<Widget>` and `.key()` for a builder wrapping a `VElement`.
+macro_rules! element_widget {
+    ($ty:ident) => {
+        impl From<$ty> for Widget {
+            fn from(w: $ty) -> Widget {
+                Widget::Element(Box::new(w.0))
+            }
+        }
+
+        impl $ty {
+            /// Key for list diffing.
+            pub fn key(mut self, key: impl fmt::Display) -> Self {
+                self.0.key = key_string(key);
+                self
+            }
+        }
+    };
+}
+
+/// `.child()` for a single-child builder.
+macro_rules! child_setter {
+    ($ty:ident) => {
+        impl $ty {
+            pub fn child(mut self, child: impl Into<Widget>) -> Self {
+                self.0.children = vec![child.into()];
+                self
+            }
+        }
+    };
+}
+
+/// `.child()`, `.key()` and `Into<Widget>` (once the required argument is
+/// set) for a typestate builder `$ty<P>`. `$marker` turns a missing
+/// argument into a readable error (`on_unimplemented` needs literals).
+macro_rules! typestate_widget {
+    ($ty:ident, $marker:ident, $message:literal, $label:literal) => {
+        #[doc(hidden)]
+        #[diagnostic::on_unimplemented(message = $message, label = $label)]
+        pub trait $marker {}
+        impl $marker for Set {}
+
+        impl<P> $ty<P> {
+            pub fn child(mut self, child: impl Into<Widget>) -> Self {
+                self.0.children = vec![child.into()];
+                self
+            }
+
+            /// Key for list diffing.
+            pub fn key(mut self, key: impl fmt::Display) -> Self {
+                self.0.key = key_string(key);
+                self
+            }
+
+            fn set(self) -> $ty<Set> {
+                $ty(self.0, PhantomData)
+            }
+        }
+
+        impl<P: $marker> From<$ty<P>> for Widget {
+            fn from(w: $ty<P>) -> Widget {
+                Widget::Element(Box::new(w.0))
+            }
+        }
+    };
+}
+
+pub(crate) use {child_setter, element_widget};
+
+/// Insets its child by `padding`.
+///
+/// `Padding::new().padding(EdgeInsets::all(8)).child(..)`
+pub struct Padding<P = Unset>(VElement, PhantomData<P>);
+
+impl Padding<Unset> {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Padding(element("Padding", None, LayoutKind::Box), PhantomData)
+    }
+}
+
+impl<P> Padding<P> {
+    /// Space around the child (required).
+    pub fn padding(mut self, padding: EdgeInsets) -> Padding<Set> {
+        self.0.layout.padding = padding;
+        self.set()
+    }
+}
+
+typestate_widget!(
+    Padding,
+    PaddingRequired,
+    "missing required argument `padding` for `Padding`",
+    "add `padding: ...` (ui!) or `.padding(...)` (builder)"
+);
+
+/// Centres its child, taking all the space its parent allows.
+///
+/// `Center::new().child(..)`
+pub struct Center(VElement);
+
+impl Center {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Center(element(
+            "Center",
+            None,
+            LayoutKind::Aligned(Alignment::CENTER),
+        ))
+    }
+}
+
+child_setter!(Center);
+element_widget!(Center);
+
+/// Places its child at `alignment`, taking all the space its parent
+/// allows.
+///
+/// `Align::new().alignment(Alignment::BOTTOM_RIGHT).child(..)`
+pub struct Align(VElement);
+
+impl Align {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Align(element(
+            "Align",
+            None,
+            LayoutKind::Aligned(Alignment::CENTER),
+        ))
+    }
+
+    /// Where to put the child (default `Alignment::CENTER`).
+    pub fn alignment(mut self, alignment: Alignment) -> Self {
+        self.0.layout.kind = LayoutKind::Aligned(alignment);
+        self
+    }
+}
+
+child_setter!(Align);
+element_widget!(Align);
+
+/// A box of a fixed size; its child is made exactly that size.
+///
+/// `SizedBox::new().width(100).height(40)`, `SizedBox::shrink()`,
+/// `SizedBox::expand()`
+pub struct SizedBox(VElement);
+
+impl SizedBox {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        SizedBox(element("SizedBox", None, LayoutKind::Box))
+    }
+
+    /// 0 x 0.
+    pub fn shrink() -> Self {
+        SizedBox::new().width(0).height(0)
+    }
+
+    /// As big as its parent allows.
+    pub fn expand() -> Self {
+        let mut b = SizedBox::new();
+        b.0.layout.fill = [true, true];
+        b
+    }
+
+    pub fn width(mut self, width: impl IntoDp) -> Self {
+        self.0.layout.width = Some(width.into_dp());
+        self
+    }
+
+    pub fn height(mut self, height: impl IntoDp) -> Self {
+        self.0.layout.height = Some(height.into_dp());
+        self
+    }
+}
+
+child_setter!(SizedBox);
+element_widget!(SizedBox);
+
+fn flexible(tag: &'static str, fit: FlexFit) -> VElement {
+    let mut e = element(tag, None, LayoutKind::Box);
+    e.layout.flex = Some((1.0, fit));
+    e
+}
+
+fn set_flex(e: &mut VElement, flex: f32) {
+    if let Some((f, _)) = &mut e.layout.flex {
+        *f = flex;
+    }
+}
+
+/// Makes its child fill its share of a `Row`/`Column`'s free space.
+///
+/// `Expanded::new().flex(2).child(..)`
+pub struct Expanded(VElement);
+
+impl Expanded {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Expanded(flexible("Expanded", FlexFit::Tight))
+    }
+
+    /// Share of the free space, relative to other flexible children
+    /// (default 1).
+    pub fn flex(mut self, flex: impl IntoDp) -> Self {
+        set_flex(&mut self.0, flex.into_dp());
+        self
+    }
+}
+
+child_setter!(Expanded);
+element_widget!(Expanded);
+
+/// Lets its child take up to its share of a `Row`/`Column`'s free space.
+///
+/// `Flexible::new().child(..)`; `.fit(FlexFit::Tight)` is `Expanded`.
+pub struct Flexible(VElement);
+
+impl Flexible {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Flexible(flexible("Flexible", FlexFit::Loose))
+    }
+
+    /// Share of the free space (default 1).
+    pub fn flex(mut self, flex: impl IntoDp) -> Self {
+        set_flex(&mut self.0, flex.into_dp());
+        self
+    }
+
+    /// `Loose` (default): at most its share. `Tight`: exactly.
+    pub fn fit(mut self, fit: FlexFit) -> Self {
+        if let Some((_, f)) = &mut self.0.layout.flex {
+            *f = fit;
+        }
+        self
+    }
+}
+
+child_setter!(Flexible);
+element_widget!(Flexible);
+
+/// Empty space that takes its share of a `Row`/`Column`'s free space.
+///
+/// `Spacer::new()`, `Spacer::new().flex(2)`
+pub struct Spacer(VElement);
+
+impl Spacer {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Spacer(flexible("Spacer", FlexFit::Tight))
+    }
+
+    /// Share of the free space (default 1).
+    pub fn flex(mut self, flex: impl IntoDp) -> Self {
+        set_flex(&mut self.0, flex.into_dp());
+        self
+    }
+}
+
+element_widget!(Spacer);
+
+/// Overlaps its children, in order (the last on top). Non-positioned
+/// children are placed by `alignment`; wrap a child in [`Positioned`] to
+/// place it by insets. The stack is as big as its largest non-positioned
+/// child.
+///
+/// `Stack::new().children(widgets![background, Positioned::new().top(8).right(8).child(badge)])`
+pub struct Stack(VElement);
+
+impl Stack {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Stack(element(
+            "Stack",
+            None,
+            LayoutKind::Stack {
+                alignment: Alignment::TOP_LEFT,
+                fit: StackFit::Loose,
+            },
+        ))
+    }
+
+    pub fn children<I>(mut self, children: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: Into<Widget>,
+    {
+        self.0.children = collect_children(children);
+        self
+    }
+
+    /// Where non-positioned children go (default `Alignment::TOP_LEFT`).
+    pub fn alignment(mut self, value: Alignment) -> Self {
+        if let LayoutKind::Stack { alignment, .. } = &mut self.0.layout.kind {
+            *alignment = value;
+        }
+        self
+    }
+
+    /// How non-positioned children are sized (default `StackFit::Loose`).
+    pub fn fit(mut self, value: StackFit) -> Self {
+        if let LayoutKind::Stack { fit, .. } = &mut self.0.layout.kind {
+            *fit = value;
+        }
+        self
+    }
+}
+
+element_widget!(Stack);
+
+/// Places its child in a [`Stack`] by distances from the stack's edges.
+/// Giving both `left` and `right` (or `width`) fixes the child's width;
+/// likewise vertically.
+///
+/// `Positioned::new().left(0).right(0).bottom(16).child(..)`
+pub struct Positioned(VElement);
+
+impl Positioned {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        let mut e = element("Positioned", None, LayoutKind::Box);
+        e.layout.position = Some(Insets::default());
+        Positioned(e)
+    }
+
+    /// Covers the whole stack.
+    pub fn fill() -> Self {
+        Positioned::new().left(0).top(0).right(0).bottom(0)
+    }
+
+    fn insets(&mut self) -> &mut Insets {
+        self.0.layout.position.get_or_insert_default()
+    }
+
+    pub fn left(mut self, v: impl IntoDp) -> Self {
+        self.insets().left = Some(v.into_dp());
+        self
+    }
+
+    pub fn top(mut self, v: impl IntoDp) -> Self {
+        self.insets().top = Some(v.into_dp());
+        self
+    }
+
+    pub fn right(mut self, v: impl IntoDp) -> Self {
+        self.insets().right = Some(v.into_dp());
+        self
+    }
+
+    pub fn bottom(mut self, v: impl IntoDp) -> Self {
+        self.insets().bottom = Some(v.into_dp());
+        self
+    }
+
+    pub fn width(mut self, v: impl IntoDp) -> Self {
+        self.0.layout.width = Some(v.into_dp());
+        self
+    }
+
+    pub fn height(mut self, v: impl IntoDp) -> Self {
+        self.0.layout.height = Some(v.into_dp());
+        self
+    }
+}
+
+child_setter!(Positioned);
+element_widget!(Positioned);
+
+/// Lays out its children in runs, starting a new run when one is full.
+///
+/// `Wrap::new().spacing(8).run_spacing(8).children(chips)`
+pub struct Wrap(VElement);
+
+impl Wrap {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Wrap(element(
+            "Wrap",
+            None,
+            LayoutKind::Wrap {
+                direction: Axis::Horizontal,
+                alignment: WrapAlignment::Start,
+                spacing: 0.0,
+                run_alignment: WrapAlignment::Start,
+                run_spacing: 0.0,
+                cross: WrapCrossAlignment::Start,
+            },
+        ))
+    }
+
+    pub fn children<I>(mut self, children: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: Into<Widget>,
+    {
+        self.0.children = collect_children(children);
+        self
+    }
+
+    fn kind(&mut self) -> &mut LayoutKind {
+        &mut self.0.layout.kind
+    }
+
+    /// Direction of the runs (default `Axis::Horizontal`).
+    pub fn direction(mut self, value: Axis) -> Self {
+        if let LayoutKind::Wrap { direction, .. } = self.kind() {
+            *direction = value;
+        }
+        self
+    }
+
+    /// Placement within a run.
+    pub fn alignment(mut self, value: WrapAlignment) -> Self {
+        if let LayoutKind::Wrap { alignment, .. } = self.kind() {
+            *alignment = value;
+        }
+        self
+    }
+
+    /// Space between children in a run.
+    pub fn spacing(mut self, value: impl IntoDp) -> Self {
+        if let LayoutKind::Wrap { spacing, .. } = self.kind() {
+            *spacing = value.into_dp();
+        }
+        self
+    }
+
+    /// Placement of the runs.
+    pub fn run_alignment(mut self, value: WrapAlignment) -> Self {
+        if let LayoutKind::Wrap { run_alignment, .. } = self.kind() {
+            *run_alignment = value;
+        }
+        self
+    }
+
+    /// Space between runs.
+    pub fn run_spacing(mut self, value: impl IntoDp) -> Self {
+        if let LayoutKind::Wrap { run_spacing, .. } = self.kind() {
+            *run_spacing = value.into_dp();
+        }
+        self
+    }
+
+    /// Placement of children across a run.
+    pub fn cross_axis_alignment(mut self, value: WrapCrossAlignment) -> Self {
+        if let LayoutKind::Wrap { cross, .. } = self.kind() {
+            *cross = value;
+        }
+        self
+    }
+}
+
+element_widget!(Wrap);
+
+/// Sizes its child to a width / height ratio, as wide as allowed.
+///
+/// `AspectRatio::new().aspect_ratio(16.0 / 9.0).child(..)`
+pub struct AspectRatio<P = Unset>(VElement, PhantomData<P>);
+
+impl AspectRatio<Unset> {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        let mut e = element("AspectRatio", None, LayoutKind::Box);
+        e.layout.fill = [true, false];
+        AspectRatio(e, PhantomData)
+    }
+}
+
+impl<P> AspectRatio<P> {
+    /// Width divided by height (required).
+    pub fn aspect_ratio(mut self, ratio: impl IntoDp) -> AspectRatio<Set> {
+        self.0.layout.aspect_ratio = Some(ratio.into_dp());
+        self.set()
+    }
+}
+
+typestate_widget!(
+    AspectRatio,
+    AspectRatioRequired,
+    "missing required argument `aspect_ratio` for `AspectRatio`",
+    "add `aspect_ratio: ...` (ui!) or `.aspect_ratio(...)` (builder)"
+);
+
+/// Draws its child partially transparent (a native view with alpha).
+///
+/// `Opacity::new().opacity(0.5).child(..)`
+pub struct Opacity<P = Unset>(VElement, PhantomData<P>);
+
+impl Opacity<Unset> {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Opacity(
+            element("Opacity", Some(NodeKind::View), LayoutKind::Box),
+            PhantomData,
+        )
+    }
+}
+
+impl<P> Opacity<P> {
+    /// 0.0 (invisible) to 1.0 (opaque); required.
+    pub fn opacity(mut self, opacity: f32) -> Opacity<Set> {
+        self.0
+            .set_style(StyleProp::Opacity(opacity.clamp(0.0, 1.0)));
+        self.set()
+    }
+}
+
+typestate_widget!(
+    Opacity,
+    OpacityRequired,
+    "missing required argument `opacity` for `Opacity`",
+    "add `opacity: ...` (ui!) or `.opacity(...)` (builder)"
+);
+
+/// Paints a decoration behind its child; the border insets the child.
+///
+/// `DecoratedBox::new().decoration(BoxDecoration::new().color(..)).child(..)`
+pub struct DecoratedBox<P = Unset>(VElement, PhantomData<P>);
+
+impl DecoratedBox<Unset> {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        DecoratedBox(
+            element("DecoratedBox", Some(NodeKind::View), LayoutKind::Box),
+            PhantomData,
+        )
+    }
+}
+
+impl<P> DecoratedBox<P> {
+    /// What to paint; required.
+    pub fn decoration(mut self, decoration: BoxDecoration) -> DecoratedBox<Set> {
+        self.0.layout.border = decoration.padding();
+        self.0.set_style(StyleProp::Decoration(decoration));
+        self.set()
+    }
+}
+
+typestate_widget!(
+    DecoratedBox,
+    DecoratedBoxRequired,
+    "missing required argument `decoration` for `DecoratedBox`",
+    "add `decoration: ...` (ui!) or `.decoration(...)` (builder)"
+);
+
+/// Clips its child to a rounded rectangle (a native view that clips).
+///
+/// `ClipRRect::new().border_radius(BorderRadius::circular(12)).child(..)`
+pub struct ClipRRect(VElement);
+
+impl ClipRRect {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        let mut e = element("ClipRRect", Some(NodeKind::View), LayoutKind::Box);
+        e.set_style(StyleProp::Clip(Some(BorderRadius::ZERO)));
+        ClipRRect(e)
+    }
+
+    /// Corner radii (default square corners).
+    pub fn border_radius(mut self, radius: BorderRadius) -> Self {
+        self.0.set_style(StyleProp::Clip(Some(radius)));
+        self
+    }
+}
+
+child_setter!(ClipRRect);
+element_widget!(ClipRRect);
+
+/// Insets its child so it is not covered by system UI (status bar, notch,
+/// home indicator, navigation bar). Re-lays out when the insets change,
+/// e.g. on rotation.
+///
+/// `SafeArea::new().child(..)`; `.top(false)` to ignore the top inset.
+pub struct SafeArea {
+    props: SafeAreaProps,
+    key: Option<String>,
+}
+
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct SafeAreaProps {
+    child: Widget,
+    sides: [bool; 4],
+    minimum: EdgeInsets,
+}
+
+impl Properties for SafeAreaProps {
+    fn memo_eq(&self, _: &Self) -> bool {
+        // It holds a `Widget`, which never compares equal.
+        false
+    }
+}
+
+impl SafeArea {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        SafeArea {
+            props: SafeAreaProps {
+                child: Widget::Empty,
+                sides: [true; 4],
+                minimum: EdgeInsets::ZERO,
+            },
+            key: None,
+        }
+    }
+
+    pub fn child(mut self, child: impl Into<Widget>) -> Self {
+        self.props.child = child.into();
+        self
+    }
+
+    /// Whether to avoid the left inset (default `true`).
+    pub fn left(mut self, avoid: bool) -> Self {
+        self.props.sides[0] = avoid;
+        self
+    }
+
+    /// Whether to avoid the top inset (default `true`).
+    pub fn top(mut self, avoid: bool) -> Self {
+        self.props.sides[1] = avoid;
+        self
+    }
+
+    /// Whether to avoid the right inset (default `true`).
+    pub fn right(mut self, avoid: bool) -> Self {
+        self.props.sides[2] = avoid;
+        self
+    }
+
+    /// Whether to avoid the bottom inset (default `true`).
+    pub fn bottom(mut self, avoid: bool) -> Self {
+        self.props.sides[3] = avoid;
+        self
+    }
+
+    /// Padding to apply at least, insets or not.
+    pub fn minimum(mut self, minimum: EdgeInsets) -> Self {
+        self.props.minimum = minimum;
+        self
+    }
+
+    /// Key for list diffing.
+    pub fn key(mut self, key: impl fmt::Display) -> Self {
+        self.key = key_string(key);
+        self
+    }
+}
+
+fn render_safe_area(p: SafeAreaProps) -> Widget {
+    let insets = use_safe_area();
+    let [l, t, r, b] = p.sides;
+    let side = |avoid: bool, inset: f32, min: f32| if avoid { inset.max(min) } else { min };
+    let padding = EdgeInsets {
+        left: side(l, insets.left, p.minimum.left),
+        top: side(t, insets.top, p.minimum.top),
+        right: side(r, insets.right, p.minimum.right),
+        bottom: side(b, insets.bottom, p.minimum.bottom),
+    };
+    Padding::new().padding(padding).child(p.child).into()
+}
+
+impl From<SafeArea> for Widget {
+    fn from(s: SafeArea) -> Widget {
+        component(render_safe_area, s.props).set_key(s.key)
+    }
+}

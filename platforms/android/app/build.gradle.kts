@@ -36,6 +36,9 @@ android {
         }
     }
 
+    // Image.asset("x.png") reads examples/<app>/assets/x.png.
+    sourceSets["main"].assets.srcDirs("../../../examples/$nilkApp/assets")
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

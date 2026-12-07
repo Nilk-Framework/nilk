@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Image.network -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:label="${nilkLabel}"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
@@ -7,6 +9,7 @@
         <meta-data android:name="dev.nilk.lib" android:value="${nilkLib}" />
         <activity
             android:name=".NilkActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|uiMode"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

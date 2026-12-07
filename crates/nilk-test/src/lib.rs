@@ -5,16 +5,89 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use nilk_core::{
-    Backend, Event, EventKind, NodeId, NodeKind, PressEvent, PropValue, VirtualDom, Widget,
+    Backend, DragEvent, Event, EventKind, NodeId, NodeKind, Offset, PressEvent, PropValue, Rect,
+    ScrollEvent, Size, StyleProp, TapEvent, TextLayout, VirtualDom, Widget, WindowMetrics,
     component_fn,
 };
+
+/// Width of one character in the fake text measurer.
+pub const CHAR_WIDTH: f32 = 8.0;
+/// Height of one line in the fake text measurer.
+pub const LINE_HEIGHT: f32 = 20.0;
+/// Height of a text field in the mock (one line).
+pub const FIELD_HEIGHT: f32 = 48.0;
+/// The window `TestApp` lays out into.
+pub const WINDOW: Size = Size {
+    width: 360.0,
+    height: 640.0,
+};
+
+/// Fake text measurement: at the default 16px font every character is
+/// [`CHAR_WIDTH`] wide and lines are [`LINE_HEIGHT`] high; both scale with
+/// the font size. Letter spacing adds to every character, `height` sets the
+/// line height to that multiple of the font size, and the line height is
+/// that of the paragraph's style (runs don't change it). Words wrap greedily
+/// at `max_width` and `max_lines` truncates.
+pub fn measure_layout(layout: &TextLayout, max_width: Option<f32>) -> Size {
+    // Each character with its advance.
+    let chars: Vec<(char, f32)> = layout
+        .runs
+        .iter()
+        .flat_map(|run| {
+            let style = layout.run_style(run);
+            let advance = CHAR_WIDTH * style.font_size.unwrap_or(16.0) / 16.0
+                + style.letter_spacing.unwrap_or(0.0);
+            run.text.chars().map(move |c| (c, advance))
+        })
+        .collect();
+    let size = layout.style.font_size.unwrap_or(16.0);
+    let line_height = match layout.style.height {
+        Some(h) => size * h,
+        None => LINE_HEIGHT * size / 16.0,
+    };
+    let mut lines = Vec::new(); // widths
+    for paragraph in chars.split(|&(c, _)| c == '\n') {
+        let mut line = 0.0f32;
+        let mut first = true;
+        for word in paragraph.split(|&(c, _)| c == ' ') {
+            let space = paragraph
+                .iter()
+                .find(|(c, _)| *c == ' ')
+                .map_or(CHAR_WIDTH, |&(_, a)| a);
+            let len: f32 = word.iter().map(|&(_, a)| a).sum();
+            let needed = if first { len } else { line + space + len };
+            match max_width {
+                Some(max) if !first && needed > max + 0.001 => {
+                    lines.push(line);
+                    line = len;
+                }
+                _ => line = needed,
+            }
+            first = false;
+        }
+        lines.push(line);
+    }
+    if let Some(max) = layout.max_lines {
+        lines.truncate(max.max(1) as usize);
+    }
+    let widest = lines.iter().copied().fold(0.0, f32::max);
+    Size::new(widest, lines.len() as f32 * line_height)
+}
+
+/// [`measure_layout`] for unstyled text.
+pub fn measure_text(text: &str, max_width: Option<f32>) -> Size {
+    measure_layout(&TextLayout::new(text), max_width)
+}
 
 /// One recorded backend call.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
     Create(NodeId, NodeKind),
     SetProp(NodeId, String, PropValue),
+    Style(NodeId, StyleProp),
+    Frame(NodeId, Rect),
     SetText(NodeId, String),
+    SetTextLayout(NodeId, TextLayout),
     Insert {
         parent: NodeId,
         child: NodeId,
@@ -28,6 +101,8 @@ pub enum Op {
     Destroy(NodeId),
     MountRoot(NodeId),
     RequestFlush,
+    ContentSize(NodeId, Size),
+    ScrollTo(NodeId, f32, bool),
 }
 
 /// Compact form used in test assertions, e.g. `insert #2 <- #3 @0`.
@@ -45,7 +120,10 @@ impl fmt::Display for Op {
                     PropValue::Unset => write!(f, "unset"),
                 }
             }
+            Op::Style(id, prop) => write!(f, "style {id} {prop}"),
+            Op::Frame(id, rect) => write!(f, "frame {id} {rect}"),
             Op::SetText(id, text) => write!(f, "set_text {id} {text:?}"),
+            Op::SetTextLayout(id, layout) => write!(f, "set_text_layout {id} {layout}"),
             Op::Insert {
                 parent,
                 child,
@@ -62,6 +140,14 @@ impl fmt::Display for Op {
             Op::Destroy(id) => write!(f, "destroy {id}"),
             Op::MountRoot(id) => write!(f, "mount_root {id}"),
             Op::RequestFlush => write!(f, "request_flush"),
+            Op::ContentSize(id, size) => {
+                write!(f, "content_size {id} {}x{}", size.width, size.height)
+            }
+            Op::ScrollTo(id, offset, animated) => write!(
+                f,
+                "scroll_to {id} {offset}{}",
+                if *animated { " animated" } else { "" }
+            ),
         }
     }
 }
@@ -71,9 +157,14 @@ struct MockNode {
     kind: NodeKind,
     text: String,
     props: BTreeMap<String, PropValue>,
+    styles: Vec<StyleProp>,
+    frame: Option<Rect>,
     children: Vec<NodeId>,
     parent: Option<NodeId>,
     events: BTreeSet<EventKind>,
+    content: Size,
+    /// Scroll position along the scroll axis.
+    offset: f32,
 }
 
 /// Records operations and maintains the native tree they describe.
@@ -81,9 +172,13 @@ struct MockNode {
 /// still has children...) panic immediately.
 #[derive(Default)]
 pub struct MockBackend {
+    /// How many times text was measured (the core caches measurements).
+    pub text_measures: usize,
     ops: Vec<Op>,
     nodes: HashMap<NodeId, MockNode>,
     root: Option<NodeId>,
+    /// Scrolls done by `scroll_to`, to report like a platform would.
+    scrolled: Vec<NodeId>,
 }
 
 impl MockBackend {
@@ -114,6 +209,78 @@ impl MockBackend {
         self.nodes[&id].props.get(name)
     }
 
+    /// The last frame set on `id`.
+    pub fn frame(&self, id: NodeId) -> Rect {
+        self.nodes[&id]
+            .frame
+            .unwrap_or_else(|| panic!("{id} has no frame"))
+    }
+
+    /// The content size last set on scroll view `id`.
+    pub fn content_size(&self, id: NodeId) -> Size {
+        self.nodes[&id].content
+    }
+
+    /// The scroll position of scroll view `id`.
+    pub fn scroll_offset(&self, id: NodeId) -> f32 {
+        self.nodes[&id].offset
+    }
+
+    /// The largest scroll offset of scroll view `id`: content minus frame.
+    pub fn max_scroll(&self, id: NodeId) -> f32 {
+        let n = &self.nodes[&id];
+        let frame = n.frame.unwrap_or_default();
+        let vertical = n.props.get("axis") != Some(&PropValue::Int(0));
+        let (content, view) = if vertical {
+            (n.content.height, frame.height)
+        } else {
+            (n.content.width, frame.width)
+        };
+        (content - view).max(0.0)
+    }
+
+    /// The native parent of `id`.
+    pub fn parent(&self, id: NodeId) -> Option<NodeId> {
+        self.nodes[&id].parent
+    }
+
+    /// Whether `id` listens to `event`.
+    pub fn listens(&self, id: NodeId, event: EventKind) -> bool {
+        self.nodes[&id].events.contains(&event)
+    }
+
+    /// All nodes of `kind`, depth-first from the root.
+    pub fn all(&self, kind: NodeKind) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut stack: Vec<NodeId> = self.root.into_iter().collect();
+        while let Some(id) = stack.pop() {
+            let n = &self.nodes[&id];
+            if n.kind == kind {
+                out.push(id);
+            }
+            stack.extend(n.children.iter().rev());
+        }
+        out
+    }
+
+    pub fn styles(&self, id: NodeId) -> &[StyleProp] {
+        &self.nodes[&id].styles
+    }
+
+    /// The first node (depth-first from the root) whose last value for
+    /// `style`'s variant equals `style`.
+    pub fn find_styled(&self, style: &StyleProp) -> Option<NodeId> {
+        let mut stack: Vec<NodeId> = self.root.into_iter().collect();
+        while let Some(id) = stack.pop() {
+            let n = &self.nodes[&id];
+            if n.styles.contains(style) {
+                return Some(id);
+            }
+            stack.extend(n.children.iter().rev());
+        }
+        None
+    }
+
     /// Depth-first search from the root for a node.
     pub fn find(
         &self,
@@ -130,27 +297,48 @@ impl MockBackend {
         None
     }
 
-    /// The mounted tree as indented text, e.g. `View\n  Text "a"`.
+    /// The mounted tree as indented text with frames, e.g.
+    /// `View\n  Text "a" [0,0 8x20]`.
     pub fn tree(&self) -> String {
-        fn walk(b: &MockBackend, id: NodeId, depth: usize, out: &mut String) {
+        self.render_tree(true)
+    }
+
+    /// Like [`tree`](Self::tree) without frames.
+    pub fn shape(&self) -> String {
+        self.render_tree(false)
+    }
+
+    fn render_tree(&self, frames: bool) -> String {
+        fn walk(b: &MockBackend, id: NodeId, depth: usize, frames: bool, out: &mut String) {
             let n = &b.nodes[&id];
             out.push_str(&"  ".repeat(depth));
             match n.kind {
-                NodeKind::Column => out.push_str("Column"),
                 NodeKind::Text => out.push_str(&format!("Text {:?}", n.text)),
                 NodeKind::Button => match n.props.get("label") {
                     Some(PropValue::Str(l)) => out.push_str(&format!("Button {l:?}")),
                     _ => out.push_str("Button"),
                 },
+                NodeKind::TextField => match n.props.get("value") {
+                    Some(PropValue::Str(v)) => out.push_str(&format!("TextField {v:?}")),
+                    _ => out.push_str("TextField"),
+                },
+                NodeKind::Image => match n.props.get("src") {
+                    Some(PropValue::Str(v)) => out.push_str(&format!("Image {v:?}")),
+                    _ => out.push_str("Image"),
+                },
+                kind => out.push_str(&format!("{kind:?}")),
+            }
+            if let Some(frame) = n.frame.filter(|_| frames) {
+                out.push_str(&format!(" [{frame}]"));
             }
             out.push('\n');
             for &c in &n.children {
-                walk(b, c, depth + 1, out);
+                walk(b, c, depth + 1, frames, out);
             }
         }
         let mut out = String::new();
         if let Some(root) = self.root {
-            walk(self, root, 0, &mut out);
+            walk(self, root, 0, frames, &mut out);
         }
         out
     }
@@ -165,9 +353,13 @@ impl Backend for MockBackend {
                 kind,
                 text: String::new(),
                 props: BTreeMap::new(),
+                styles: Vec::new(),
+                frame: None,
                 children: Vec::new(),
                 parent: None,
                 events: BTreeSet::new(),
+                content: Size::ZERO,
+                offset: 0.0,
             },
         );
         assert!(old.is_none(), "node {id} created twice");
@@ -184,9 +376,51 @@ impl Backend for MockBackend {
         }
     }
 
+    fn set_style_prop(&mut self, node: NodeId, prop: &StyleProp) {
+        self.ops.push(Op::Style(node, prop.clone()));
+        let styles = &mut self.node(node).styles;
+        styles.retain(|p| std::mem::discriminant(p) != std::mem::discriminant(prop));
+        styles.push(prop.clone());
+    }
+
+    fn set_frame(&mut self, node: NodeId, frame: Rect) {
+        self.ops.push(Op::Frame(node, frame));
+        self.node(node).frame = Some(frame);
+    }
+
+    fn measure_text(&mut self, text: &TextLayout, max_width: Option<f32>) -> Size {
+        self.text_measures += 1;
+        measure_layout(text, max_width)
+    }
+
+    /// Buttons: label width plus 16 on each side, 40 high. Text fields:
+    /// 200 wide (at most `max_width`), [`FIELD_HEIGHT`] high per line.
+    fn measure_node(&mut self, node: NodeId, max_width: Option<f32>) -> Size {
+        let n = self.node(node);
+        match (n.kind, n.props.get("label")) {
+            (NodeKind::Button, Some(PropValue::Str(label))) => {
+                Size::new(label.chars().count() as f32 * CHAR_WIDTH + 32.0, 40.0)
+            }
+            (NodeKind::Button, _) => Size::new(32, 40),
+            (NodeKind::TextField, _) => {
+                let lines = match n.props.get("max_lines") {
+                    Some(PropValue::Int(l)) => *l as f32,
+                    _ => 1.0,
+                };
+                Size::new(max_width.unwrap_or(200.0).min(200.0), FIELD_HEIGHT * lines)
+            }
+            (kind, _) => panic!("measure_node on {kind:?} {node}"),
+        }
+    }
+
     fn set_text(&mut self, node: NodeId, text: &str) {
         self.ops.push(Op::SetText(node, text.to_owned()));
         self.node(node).text = text.to_owned();
+    }
+
+    fn set_text_layout(&mut self, node: NodeId, layout: &TextLayout) {
+        self.ops.push(Op::SetTextLayout(node, layout.clone()));
+        self.node(node).text = layout.text();
     }
 
     fn insert_child(&mut self, parent: NodeId, child: NodeId, index: usize) {
@@ -248,6 +482,21 @@ impl Backend for MockBackend {
         }
     }
 
+    fn set_content_size(&mut self, node: NodeId, size: Size) {
+        self.ops.push(Op::ContentSize(node, size));
+        let n = self.node(node);
+        assert_eq!(n.kind, NodeKind::ScrollView, "content size of {node}");
+        n.content = size;
+    }
+
+    /// Jumps (animated or not) and queues the `Scroll` report.
+    fn scroll_to(&mut self, node: NodeId, offset: f32, animated: bool) {
+        self.ops.push(Op::ScrollTo(node, offset, animated));
+        let max = self.max_scroll(node);
+        self.node(node).offset = offset.clamp(0.0, max);
+        self.scrolled.push(node);
+    }
+
     fn mount_root(&mut self, node: NodeId) {
         self.ops.push(Op::MountRoot(node));
         self.root = Some(node);
@@ -265,12 +514,46 @@ pub struct TestApp {
 }
 
 impl TestApp {
-    /// Creates and mounts `root` (typically `App::new()`).
+    /// Creates and mounts `root` (typically `App::new()`) in a
+    /// [`WINDOW`]-sized window.
     pub fn new(root: impl Into<Widget>) -> Self {
+        Self::with_window(root, WINDOW)
+    }
+
+    /// Like [`new`](Self::new), in a window of `size`.
+    pub fn with_window(root: impl Into<Widget>, size: Size) -> Self {
         let mut dom = VirtualDom::new(root);
         let mut backend = MockBackend::new();
+        dom.set_window(
+            &mut backend,
+            WindowMetrics {
+                size,
+                ..WindowMetrics::default()
+            },
+        );
         dom.rebuild(&mut backend);
         TestApp { dom, backend }
+    }
+
+    /// Reports a new window size (e.g. a rotation) and flushes.
+    pub fn resize(&mut self, size: Size) {
+        let window = WindowMetrics {
+            size,
+            ..self.dom.window()
+        };
+        self.dom.set_window(&mut self.backend, window);
+        self.flush();
+    }
+
+    /// Reports new window metrics (size, scale, safe area) and flushes.
+    pub fn set_window(&mut self, window: WindowMetrics) {
+        self.dom.set_window(&mut self.backend, window);
+        self.flush();
+    }
+
+    /// The frame of native view `id`.
+    pub fn frame(&self, id: NodeId) -> Rect {
+        self.backend.frame(id)
     }
 
     /// Mounts a root component given as a closure (it may use hooks).
@@ -281,6 +564,17 @@ impl TestApp {
     /// Operations since the last call, in their compact text form.
     pub fn log(&mut self) -> Vec<String> {
         self.backend.take_ops().iter().map(Op::to_string).collect()
+    }
+
+    /// Like [`log`](Self::log) without `frame` ops: for tests about the
+    /// diff rather than layout.
+    pub fn diff_log(&mut self) -> Vec<String> {
+        self.backend
+            .take_ops()
+            .iter()
+            .filter(|op| !matches!(op, Op::Frame(..)))
+            .map(Op::to_string)
+            .collect()
     }
 
     /// Delivers a press to `node` (like the platform does). Does not flush.
@@ -307,9 +601,124 @@ impl TestApp {
         self.flush();
     }
 
-    /// What the platform does when its main loop runs the requested flush.
+    /// What the platform does when its main loop runs the requested flush,
+    /// then reports scrolls done by `scroll_to` (and flushes again).
     pub fn flush(&mut self) {
         self.dom.flush(&mut self.backend);
+        for _ in 0..100 {
+            let scrolled = std::mem::take(&mut self.backend.scrolled);
+            if scrolled.is_empty() {
+                return;
+            }
+            for node in scrolled {
+                if self.backend.nodes.contains_key(&node) {
+                    self.report_scroll(node);
+                }
+            }
+            self.dom.flush(&mut self.backend);
+        }
+        panic!("scrolling did not settle");
+    }
+
+    /// Delivers an event to `node` and flushes; panics without a handler.
+    pub fn send(&mut self, node: NodeId, event: Event) {
+        let kind = event.kind();
+        assert!(
+            self.dom.handle_event(&mut self.backend, node, event),
+            "no {kind:?} handler on {node}"
+        );
+        self.flush();
+    }
+
+    /// Taps `node` (a `GestureDetector`) at `(x, y)` within it.
+    pub fn tap(&mut self, node: NodeId, x: f32, y: f32) {
+        self.send(
+            node,
+            Event::Tap(TapEvent {
+                local_position: Offset { dx: x, dy: y },
+            }),
+        );
+    }
+
+    /// Drags `node` (a `GestureDetector`) by `deltas`: start, an update per
+    /// delta, end.
+    pub fn drag(&mut self, node: NodeId, deltas: &[(f32, f32)]) {
+        let mut at = Offset::ZERO;
+        let event = |at: Offset, dx: f32, dy: f32| DragEvent {
+            local_position: at,
+            delta: Offset { dx, dy },
+            velocity: Offset::ZERO,
+        };
+        // Phases without a handler are skipped, as on a device.
+        self.deliver(node, Event::PanStart(event(at, 0.0, 0.0)));
+        for &(dx, dy) in deltas {
+            at = Offset {
+                dx: at.dx + dx,
+                dy: at.dy + dy,
+            };
+            self.deliver(node, Event::PanUpdate(event(at, dx, dy)));
+        }
+        self.deliver(node, Event::PanEnd(event(at, 0.0, 0.0)));
+    }
+
+    fn deliver(&mut self, node: NodeId, event: Event) {
+        if self.backend.listens(node, event.kind()) {
+            self.send(node, event);
+        }
+    }
+
+    /// The user edits text field `node` so that it shows `text`.
+    pub fn type_text(&mut self, node: NodeId, text: &str) {
+        // The native field changes before it reports.
+        self.backend
+            .node(node)
+            .props
+            .insert("value".into(), PropValue::Str(text.into()));
+        self.send(node, Event::TextChanged(text.into()));
+    }
+
+    /// The keyboard's action button on text field `node`.
+    pub fn submit(&mut self, node: NodeId) {
+        let text = match self.backend.prop(node, "value") {
+            Some(PropValue::Str(s)) => s.clone(),
+            _ => String::new(),
+        };
+        self.send(node, Event::TextSubmitted(text));
+    }
+
+    /// The user scrolls scroll view `node` to `offset` (clamped).
+    pub fn scroll(&mut self, node: NodeId, offset: f32) {
+        let max = self.backend.max_scroll(node);
+        self.backend.node(node).offset = offset.clamp(0.0, max);
+        self.report_scroll(node);
+        self.flush();
+    }
+
+    fn report_scroll(&mut self, node: NodeId) {
+        let event = Event::Scroll(ScrollEvent {
+            offset: self.backend.scroll_offset(node),
+            max_scroll_extent: self.backend.max_scroll(node),
+        });
+        self.dom.handle_event(&mut self.backend, node, event);
+    }
+
+    /// The text field (`n`th, depth-first).
+    pub fn field(&self, n: usize) -> NodeId {
+        self.nth(NodeKind::TextField, n)
+    }
+
+    /// The scroll view (`n`th, depth-first).
+    pub fn scroll_view(&self, n: usize) -> NodeId {
+        self.nth(NodeKind::ScrollView, n)
+    }
+
+    /// The `n`th node of `kind`, depth-first.
+    pub fn nth(&self, kind: NodeKind, n: usize) -> NodeId {
+        *self
+            .backend
+            .all(kind)
+            .get(n)
+            .unwrap_or_else(|| panic!("no {kind:?} #{n}\n{}", self.backend.tree()))
     }
 
     pub fn button(&self, label: &str) -> NodeId {
@@ -328,5 +737,10 @@ impl TestApp {
 
     pub fn tree(&self) -> String {
         self.backend.tree()
+    }
+
+    /// The native tree without frames.
+    pub fn shape(&self) -> String {
+        self.backend.shape()
     }
 }

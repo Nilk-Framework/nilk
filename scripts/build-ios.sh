@@ -37,6 +37,14 @@ for target in "${TARGETS[@]}"; do
               -headers "$IOS_DIR/include")
 done
 
+# Image.asset("x.png") reads assets/x.png in the app bundle.
+echo "==> Copying examples/$APP/assets"
+rm -rf "$IOS_DIR/assets"
+mkdir -p "$IOS_DIR/assets"
+if [[ -d "$ROOT/examples/$APP/assets" ]]; then
+    cp -R "$ROOT/examples/$APP/assets/." "$IOS_DIR/assets/"
+fi
+
 echo "==> Creating $XCFRAMEWORK"
 rm -rf "$XCFRAMEWORK"
 mkdir -p "$(dirname "$XCFRAMEWORK")"
