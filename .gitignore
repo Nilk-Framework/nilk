@@ -12,6 +12,8 @@ platforms/android/.idea/
 
 # iOS
 platforms/ios/Frameworks/
+# Copied from examples/<app>/assets by scripts/build-ios.sh.
+platforms/ios/assets/
 platforms/ios/*.xcodeproj/
 platforms/ios/build/
 xcuserdata/

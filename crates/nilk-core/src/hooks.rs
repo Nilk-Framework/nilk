@@ -10,10 +10,12 @@
 //! hooks in a different order panics with both locations.
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::panic::Location;
 
+use crate::layout::EdgeInsets;
 use crate::reactive::{Memo, ScopeId, Signal, create_effect};
+use crate::vdom::WindowMetrics;
 
 pub(crate) struct HookSlot {
     value: Box<dyn Any>,
@@ -31,6 +33,27 @@ thread_local! {
     // Already `const`; clippy 1.100 still flags it.
     #[allow(clippy::missing_const_for_thread_local)]
     static FRAMES: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
+    /// The window metrics of the running `VirtualDom`.
+    #[allow(clippy::missing_const_for_thread_local)]
+    static WINDOW: Cell<Option<Signal<WindowMetrics>>> = const { Cell::new(None) };
+}
+
+pub(crate) fn set_window_signal(signal: Option<Signal<WindowMetrics>>) {
+    WINDOW.with(|w| w.set(signal));
+}
+
+/// The window the app is shown in: size, scale (density), safe area and
+/// orientation. Reading it subscribes the component, which then re-renders
+/// when the window changes (e.g. on rotation). Unlike other hooks it may be
+/// called anywhere, including conditionally.
+pub fn use_window() -> WindowMetrics {
+    WINDOW.with(Cell::get).map(|w| w.get()).unwrap_or_default()
+}
+
+/// The insets covered by system UI (status bar, notch, home indicator); see
+/// [`use_window`].
+pub fn use_safe_area() -> EdgeInsets {
+    use_window().safe_area
 }
 
 /// Makes the hooks of `scope` available to the render function `f`, and

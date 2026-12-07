@@ -34,23 +34,28 @@ fn counter_app() {
     let mut app = TestApp::new(ui_syntax::App::new());
     assert_eq!(
         app.tree(),
-        "Column\n  Column\n    Text \"Count: 0\"\n    Button \"+1\"\n    Button \"-1\"\n    \
-         Button \"Reset\"\n    Text \"Presses: 0\"\n    Button \"Clear presses\"\n"
+        "View\n  Text \"Count: 0\" [148,0 64x20]\n  Button \"+1\" [156,20 48x40]\n  \
+         Button \"-1\" [156,60 48x40]\n  Button \"Reset\" [144,100 72x40]\n  \
+         Text \"Presses: 0\" [140,140 80x20]\n  Button \"Clear presses\" [112,160 136x40]\n"
     );
     app.log();
 
+    // Ids are one higher than in Phase 2: SafeArea adds a (layout-only)
+    // Padding element above the Column.
     app.press_button("+1");
     assert_eq!(
         app.log(),
         [
             "request_flush",
-            "set_text #3 \"Count: 1\"",
-            "set_prop #6 enabled=true",
-            "set_text #7 \"Presses: 1\"",
-            "set_prop #8 enabled=true",
-            "create #9 Text",
-            "set_text #9 \"#1: +1\"",
-            "insert #2 <- #9 @6",
+            "set_text #4 \"Count: 1\"",
+            "set_prop #7 enabled=true",
+            "set_text #8 \"Presses: 1\"",
+            "set_prop #9 enabled=true",
+            "create #10 Text",
+            "set_text #10 \"#1: +1\"",
+            "insert #1 <- #10 @6",
+            // Only the new row needs a frame: nothing else moved.
+            "frame #10 156,200 48x20",
         ]
     );
 
@@ -80,15 +85,15 @@ fn counter_app() {
 
     app.press_button("Reset");
     assert_eq!(
-        app.log(),
+        app.diff_log(),
         [
             "request_flush",
-            "set_text #3 \"Count: 0\"",
-            "set_prop #6 enabled=false",
-            "set_text #7 \"Presses: 8\"",
-            "create #17 Text",
-            "set_text #17 \"#8: reset\"",
-            "insert #2 <- #17 @6",
+            "set_text #4 \"Count: 0\"",
+            "set_prop #7 enabled=false",
+            "set_text #8 \"Presses: 8\"",
+            "create #18 Text",
+            "set_text #18 \"#8: reset\"",
+            "insert #1 <- #18 @6",
         ]
     );
 
@@ -100,7 +105,7 @@ fn counter_app() {
         "{log:#?}"
     );
     assert!(
-        app.tree().ends_with("Button \"Clear presses\"\n"),
+        app.shape().ends_with("Button \"Clear presses\"\n"),
         "{}",
         app.tree()
     );

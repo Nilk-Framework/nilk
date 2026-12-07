@@ -19,25 +19,28 @@ fn first_mount() {
             ])
             .into()
     });
+    // The Column (#2) only lays out: it has no native view, so its
+    // children go straight into the root view (#1). Native children are
+    // attached after everything is created, then frames are sent.
     assert_eq!(
         app.log(),
         [
-            "create #1 Column",
-            "create #2 Column",
+            "create #1 View",
             "create #3 Text",
             "set_text #3 \"Hello\"",
-            "insert #2 <- #3 @0",
             "create #4 Button",
             "set_prop #4 label=\"Go\"",
             "listen #4 Press on",
-            "insert #2 <- #4 @1",
-            "insert #1 <- #2 @0",
+            "insert #1 <- #3 @0",
+            "insert #1 <- #4 @1",
+            "frame #3 160,0 40x20",
+            "frame #4 156,20 48x40",
             "mount_root #1",
         ]
     );
     assert_eq!(
         app.tree(),
-        "Column\n  Column\n    Text \"Hello\"\n    Button \"Go\"\n"
+        "View\n  Text \"Hello\" [160,0 40x20]\n  Button \"Go\" [156,20 48x40]\n"
     );
 }
 
@@ -52,13 +55,13 @@ fn text_change_only_touches_the_text() {
             ])
             .into()
     });
-    app.log();
+    app.diff_log();
     let plus = app.button("+1");
     app.press(plus);
-    assert_eq!(app.log(), ["request_flush"]);
+    assert_eq!(app.diff_log(), ["request_flush"]);
     app.flush();
     // The button's handler closure was replaced, but no op was needed.
-    assert_eq!(app.log(), ["set_text #3 \"Count: 1\""]);
+    assert_eq!(app.diff_log(), ["set_text #3 \"Count: 1\""]);
 }
 
 #[test]
@@ -72,16 +75,25 @@ fn prop_change_and_removal() {
         }
         Column::new().children([button]).into()
     });
-    app.log();
+    app.diff_log();
 
     app.update(|| label.set("Saving".into()));
-    assert_eq!(app.log(), ["request_flush", "set_prop #3 label=\"Saving\""]);
+    assert_eq!(
+        app.diff_log(),
+        ["request_flush", "set_prop #3 label=\"Saving\""]
+    );
 
     app.update(|| disabled.set(true));
-    assert_eq!(app.log(), ["request_flush", "set_prop #3 enabled=false"]);
+    assert_eq!(
+        app.diff_log(),
+        ["request_flush", "set_prop #3 enabled=false"]
+    );
 
     app.update(|| disabled.set(false));
-    assert_eq!(app.log(), ["request_flush", "set_prop #3 enabled=unset"]);
+    assert_eq!(
+        app.diff_log(),
+        ["request_flush", "set_prop #3 enabled=unset"]
+    );
 }
 
 #[test]
@@ -96,28 +108,25 @@ fn conditional_insert_and_remove() {
             ])
             .into()
     });
-    app.log();
+    app.diff_log();
 
     app.update(|| show.set(true));
     assert_eq!(
-        app.log(),
+        app.diff_log(),
         [
             "request_flush",
             "create #5 Text",
             "set_text #5 \"b\"",
-            "insert #2 <- #5 @1",
+            "insert #1 <- #5 @1",
         ]
     );
 
     app.update(|| show.set(false));
     assert_eq!(
-        app.log(),
-        ["request_flush", "remove #2 -/- #5", "destroy #5"]
+        app.diff_log(),
+        ["request_flush", "remove #1 -/- #5", "destroy #5"]
     );
-    assert_eq!(
-        app.tree(),
-        "Column\n  Column\n    Text \"a\"\n    Text \"c\"\n"
-    );
+    assert_eq!(app.shape(), "View\n  Text \"a\"\n  Text \"c\"\n");
 }
 
 #[test]
@@ -131,17 +140,19 @@ fn conditional_replace_changes_kind() {
         };
         Column::new().children([body]).into()
     });
-    app.log();
+    app.diff_log();
     app.update(|| editing.set(true));
+    // Old views are removed during the diff; new ones are attached when
+    // the diff is committed.
     assert_eq!(
-        app.log(),
+        app.diff_log(),
         [
             "request_flush",
             "create #4 Button",
             "set_prop #4 label=\"Done\"",
-            "insert #2 <- #4 @0",
-            "remove #2 -/- #3",
+            "remove #1 -/- #3",
             "destroy #3",
+            "insert #1 <- #4 @0",
         ]
     );
 }
@@ -162,63 +173,60 @@ fn list_app(items: Signal<Vec<u32>>) -> TestApp {
 fn keyed_list_insert_remove_reorder() {
     let items = Signal::new(vec![1, 2, 3]);
     let mut app = list_app(items);
-    app.log();
+    app.diff_log();
     // #3 header, #4 "1", #5 "2", #6 "3", #7 footer
 
     app.update(|| items.update(|v| v.push(4)));
     assert_eq!(
-        app.log(),
+        app.diff_log(),
         [
             "request_flush",
             "create #8 Text",
             "set_text #8 \"4\"",
-            "insert #2 <- #8 @4"
+            "insert #1 <- #8 @4"
         ]
     );
 
     app.update(|| items.update(|v| v.insert(0, 0)));
     assert_eq!(
-        app.log(),
+        app.diff_log(),
         [
             "request_flush",
             "create #9 Text",
             "set_text #9 \"0\"",
-            "insert #2 <- #9 @1"
+            "insert #1 <- #9 @1"
         ]
     );
 
     app.update(|| items.set(vec![0, 1, 3, 4]));
     assert_eq!(
-        app.log(),
-        ["request_flush", "remove #2 -/- #5", "destroy #5"]
+        app.diff_log(),
+        ["request_flush", "remove #1 -/- #5", "destroy #5"]
     );
 
     // Move the last item to the front: one move, nothing re-created.
     app.update(|| items.set(vec![4, 0, 1, 3]));
-    assert_eq!(app.log(), ["request_flush", "insert #2 <- #8 @1"]);
+    assert_eq!(app.diff_log(), ["request_flush", "insert #1 <- #8 @1"]);
 
     // Reverse four items: the minimum, three moves.
     app.update(|| items.set(vec![3, 1, 0, 4]));
-    let log = app.log();
+    let log = app.diff_log();
     assert_eq!(log[0], "request_flush");
     assert_eq!(log.len(), 4, "{log:#?}");
     assert!(
-        log[1..].iter().all(|op| op.starts_with("insert #2 <- ")),
+        log[1..].iter().all(|op| op.starts_with("insert #1 <- ")),
         "{log:#?}"
     );
     assert_eq!(
-        app.tree(),
-        "Column\n  Column\n    Text \"header\"\n    Text \"3\"\n    Text \"1\"\n    Text \"0\"\n    Text \"4\"\n    Text \"footer\"\n"
+        app.shape(),
+        "View\n  Text \"header\"\n  Text \"3\"\n  Text \"1\"\n  Text \"0\"\n  Text \"4\"\n  Text \"footer\"\n"
     );
 
     // Clear the list.
     app.update(|| items.set(vec![]));
-    let log = app.log();
+    let log = app.diff_log();
     assert_eq!(log.len(), 1 + 4 * 2, "{log:#?}");
-    assert_eq!(
-        app.tree(),
-        "Column\n  Column\n    Text \"header\"\n    Text \"footer\"\n"
-    );
+    assert_eq!(app.shape(), "View\n  Text \"header\"\n  Text \"footer\"\n");
 }
 
 #[test]
@@ -242,15 +250,16 @@ fn keyed_list_of_components_moves_without_rerendering() {
             .collect();
         Column::new().children(rows).into()
     });
-    app.log();
+    app.diff_log();
     let initial = renders.get();
     assert_eq!(initial, 3);
 
     app.update(|| items.set(vec![3, 1, 2]));
-    // Component 3's two natives move before component 1's.
+    // Component 3's two native views move before component 1's: two
+    // moves (placed right to left), nothing re-created.
     assert_eq!(
-        app.log(),
-        ["request_flush", "insert #2 <- #7 @0", "insert #2 <- #8 @1"]
+        app.diff_log(),
+        ["request_flush", "insert #1 <- #8 @0", "insert #1 <- #7 @0"]
     );
     assert_eq!(
         renders.get(),
@@ -279,23 +288,20 @@ fn unmount_destroys_children_first_and_runs_cleanups() {
         });
         Column::new().children([child]).into()
     });
-    app.log();
+    app.diff_log();
     assert_eq!(*log.borrow(), ["effect"]);
 
     app.update(|| show.set(false));
+    // The inner Column (#3) has no native view: its Text (#4) is what is
+    // detached from the root view.
     assert_eq!(
-        app.log(),
-        [
-            "request_flush",
-            "remove #2 -/- #3",
-            "destroy #4",
-            "destroy #3"
-        ]
+        app.diff_log(),
+        ["request_flush", "remove #1 -/- #4", "destroy #4"]
     );
     assert_eq!(*log.borrow(), ["effect", "cleanup"]);
 
     app.dom.unmount(&mut app.backend);
-    assert_eq!(app.log(), ["destroy #2", "destroy #1"]);
+    assert_eq!(app.diff_log(), ["destroy #1"]);
     assert_eq!(app.backend.node_count(), 0);
 }
 
@@ -319,21 +325,21 @@ fn many_writes_in_one_event_cause_one_flush_and_one_render() {
             ])
             .into()
     });
-    app.log();
+    app.diff_log();
     assert_eq!(renders.get(), 1);
 
     let go = app.button("go");
     app.press(go);
-    assert_eq!(app.log(), ["request_flush"]);
+    assert_eq!(app.diff_log(), ["request_flush"]);
     assert_eq!(renders.get(), 1, "nothing renders before the flush");
     app.flush();
     assert_eq!(renders.get(), 2);
-    assert_eq!(app.log(), ["set_text #3 \"1 2 x\""]);
+    assert_eq!(app.diff_log(), ["set_text #3 \"1 2 x\""]);
 
     // A second event before the flush runs does not request again.
     app.press(go);
     app.press(go);
-    assert_eq!(app.log(), ["request_flush"]);
+    assert_eq!(app.diff_log(), ["request_flush"]);
 }
 
 #[test]
@@ -359,9 +365,9 @@ fn component_that_does_not_read_a_signal_is_not_rerendered() {
             ])
             .into()
     });
-    app.log();
+    app.diff_log();
     app.update(|| count.set(5));
-    assert_eq!(app.log(), ["request_flush", "set_text #3 \"count 5\""]);
+    assert_eq!(app.diff_log(), ["request_flush", "set_text #3 \"count 5\""]);
     assert_eq!((parent.get(), reader.get(), other.get()), (1, 2, 1));
 }
 
@@ -375,16 +381,16 @@ fn memo_stops_propagation_when_value_is_unchanged() {
         let even = use_memo(move || n() % 2 == 0);
         Text::new(if even() { "even" } else { "odd" }).into()
     });
-    app.log();
+    app.diff_log();
     app.update(|| n.set(4));
     assert_eq!(
-        app.log(),
+        app.diff_log(),
         Vec::<String>::new(),
         "memo unchanged: no flush needed"
     );
     assert_eq!(renders.get(), 1);
     app.update(|| n.set(5));
-    assert_eq!(app.log(), ["request_flush", "set_text #2 \"odd\""]);
+    assert_eq!(app.diff_log(), ["request_flush", "set_text #2 \"odd\""]);
     assert_eq!(renders.get(), 2);
 }
 
@@ -402,15 +408,15 @@ fn dirty_child_inserts_at_the_right_place() {
             ])
             .into()
     });
-    app.log();
+    app.diff_log();
     app.update(|| show.set(true));
     assert_eq!(
-        app.log(),
+        app.diff_log(),
         [
             "request_flush",
             "create #5 Text",
             "set_text #5 \"b\"",
-            "insert #2 <- #5 @1"
+            "insert #1 <- #5 @1"
         ]
     );
 }

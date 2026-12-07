@@ -1,0 +1,415 @@
+//! Box decoration with Flutter's names: [`BoxDecoration`], [`Border`],
+//! [`BoxShadow`] and [`LinearGradient`].
+
+use std::fmt;
+
+use crate::layout::{Alignment, EdgeInsets, IntoDp};
+use crate::style::{BorderRadius, Color, Colors};
+
+/// A 2D offset in logical pixels (Flutter's `Offset`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Offset {
+    pub dx: f32,
+    pub dy: f32,
+}
+
+impl Offset {
+    pub const ZERO: Offset = Offset { dx: 0.0, dy: 0.0 };
+
+    pub fn new(dx: impl IntoDp, dy: impl IntoDp) -> Offset {
+        Offset {
+            dx: dx.into_dp(),
+            dy: dy.into_dp(),
+        }
+    }
+}
+
+/// One side of a [`Border`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BorderSide {
+    pub color: Color,
+    /// In logical pixels; 0 draws nothing.
+    pub width: f32,
+}
+
+impl BorderSide {
+    /// No border.
+    pub const NONE: BorderSide = BorderSide {
+        color: Colors::BLACK,
+        width: 0.0,
+    };
+
+    pub fn new(color: Color, width: impl IntoDp) -> BorderSide {
+        BorderSide {
+            color,
+            width: width.into_dp(),
+        }
+    }
+}
+
+impl Default for BorderSide {
+    /// Flutter's default side: black, 1 wide.
+    fn default() -> Self {
+        BorderSide {
+            color: Colors::BLACK,
+            width: 1.0,
+        }
+    }
+}
+
+/// A border of a box: one [`BorderSide`] per edge. Its widths inset the
+/// box's child, like padding.
+///
+/// `Border::all(Colors::GREY, 1)`, `Border::new().bottom(BorderSide::new(c, 2))`
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Border {
+    pub top: BorderSide,
+    pub right: BorderSide,
+    pub bottom: BorderSide,
+    pub left: BorderSide,
+}
+
+impl Default for Border {
+    fn default() -> Self {
+        Border::new()
+    }
+}
+
+impl Border {
+    /// No sides (add them with the setters).
+    pub fn new() -> Border {
+        Border {
+            top: BorderSide::NONE,
+            right: BorderSide::NONE,
+            bottom: BorderSide::NONE,
+            left: BorderSide::NONE,
+        }
+    }
+
+    /// The same side on every edge.
+    pub fn all(color: Color, width: impl IntoDp) -> Border {
+        Border::from_side(BorderSide::new(color, width))
+    }
+
+    pub fn from_side(side: BorderSide) -> Border {
+        Border {
+            top: side,
+            right: side,
+            bottom: side,
+            left: side,
+        }
+    }
+
+    /// `vertical` on the left and right, `horizontal` on the top and bottom
+    /// (Flutter's `Border.symmetric`).
+    pub fn symmetric(vertical: BorderSide, horizontal: BorderSide) -> Border {
+        Border {
+            top: horizontal,
+            right: vertical,
+            bottom: horizontal,
+            left: vertical,
+        }
+    }
+
+    pub fn top(mut self, side: BorderSide) -> Self {
+        self.top = side;
+        self
+    }
+
+    pub fn right(mut self, side: BorderSide) -> Self {
+        self.right = side;
+        self
+    }
+
+    pub fn bottom(mut self, side: BorderSide) -> Self {
+        self.bottom = side;
+        self
+    }
+
+    pub fn left(mut self, side: BorderSide) -> Self {
+        self.left = side;
+        self
+    }
+
+    /// Whether all four sides are the same.
+    pub fn is_uniform(&self) -> bool {
+        self.top == self.right && self.top == self.bottom && self.top == self.left
+    }
+
+    /// The widths, as the insets they give the child.
+    pub fn dimensions(&self) -> EdgeInsets {
+        EdgeInsets::only(
+            self.left.width,
+            self.top.width,
+            self.right.width,
+            self.bottom.width,
+        )
+    }
+}
+
+impl fmt::Display for Border {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let side = |s: &BorderSide| format!("{} {}", s.width, s.color);
+        if self.is_uniform() {
+            write!(f, "{}", side(&self.top))
+        } else {
+            write!(
+                f,
+                "{},{},{},{}",
+                side(&self.top),
+                side(&self.right),
+                side(&self.bottom),
+                side(&self.left)
+            )
+        }
+    }
+}
+
+/// A shadow cast by a box. Shadows don't affect layout.
+///
+/// `BoxShadow::new().color(c).offset(Offset::new(0, 2)).blur_radius(4)`
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxShadow {
+    pub color: Color,
+    pub offset: Offset,
+    /// How blurry the edge is, in logical pixels (0: sharp).
+    pub blur_radius: f32,
+    /// How much the shadow is larger than the box (negative: smaller).
+    pub spread_radius: f32,
+}
+
+impl Default for BoxShadow {
+    fn default() -> Self {
+        BoxShadow {
+            color: Colors::BLACK,
+            offset: Offset::ZERO,
+            blur_radius: 0.0,
+            spread_radius: 0.0,
+        }
+    }
+}
+
+impl BoxShadow {
+    pub fn new() -> BoxShadow {
+        BoxShadow::default()
+    }
+
+    pub fn color(mut self, color: Color) -> Self {
+        self.color = color;
+        self
+    }
+
+    pub fn offset(mut self, offset: Offset) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    pub fn blur_radius(mut self, radius: impl IntoDp) -> Self {
+        self.blur_radius = radius.into_dp();
+        self
+    }
+
+    pub fn spread_radius(mut self, radius: impl IntoDp) -> Self {
+        self.spread_radius = radius.into_dp();
+        self
+    }
+}
+
+impl fmt::Display for BoxShadow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} {},{} blur {} spread {}",
+            self.color, self.offset.dx, self.offset.dy, self.blur_radius, self.spread_radius
+        )
+    }
+}
+
+/// Colors blending along a line from `begin` to `end` (alignments within the
+/// box: `(-1, -1)` is the top left). Beyond the ends the end colors extend.
+///
+/// `LinearGradient::new([Colors::BLUE, Colors::PURPLE])`
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinearGradient {
+    pub begin: Alignment,
+    pub end: Alignment,
+    pub colors: Vec<Color>,
+    /// Where each color is, 0.0-1.0 along the line; `None`: evenly spaced.
+    pub stops: Option<Vec<f32>>,
+}
+
+impl LinearGradient {
+    /// Left to right (Flutter's default) through `colors`.
+    pub fn new(colors: impl IntoIterator<Item = Color>) -> LinearGradient {
+        LinearGradient {
+            begin: Alignment::CENTER_LEFT,
+            end: Alignment::CENTER_RIGHT,
+            colors: colors.into_iter().collect(),
+            stops: None,
+        }
+    }
+
+    pub fn begin(mut self, begin: Alignment) -> Self {
+        self.begin = begin;
+        self
+    }
+
+    pub fn end(mut self, end: Alignment) -> Self {
+        self.end = end;
+        self
+    }
+
+    /// One stop per color, increasing.
+    pub fn stops(mut self, stops: impl IntoIterator<Item = f32>) -> Self {
+        self.stops = Some(stops.into_iter().collect());
+        self
+    }
+
+    /// The stops, evenly spaced if unset, one per color.
+    pub fn resolved_stops(&self) -> Vec<f32> {
+        match &self.stops {
+            Some(s) if s.len() == self.colors.len() => s.clone(),
+            _ => {
+                let n = self.colors.len();
+                (0..n)
+                    .map(|i| {
+                        if n < 2 {
+                            0.0
+                        } else {
+                            i as f32 / (n - 1) as f32
+                        }
+                    })
+                    .collect()
+            }
+        }
+    }
+}
+
+impl fmt::Display for LinearGradient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let colors: Vec<String> = self.colors.iter().map(|c| c.to_string()).collect();
+        write!(
+            f,
+            "{},{} -> {},{} [{}]",
+            self.begin.x,
+            self.begin.y,
+            self.end.x,
+            self.end.y,
+            colors.join(" ")
+        )?;
+        if let Some(stops) = &self.stops {
+            write!(f, " stops {stops:?}")?;
+        }
+        Ok(())
+    }
+}
+
+/// The shape a [`BoxDecoration`] fills.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoxShape {
+    #[default]
+    Rectangle,
+    /// A circle centred in the box, as wide as its shorter side. Ignores
+    /// `border_radius`.
+    Circle,
+}
+
+/// How to paint a box: fill (color or gradient), border, rounded corners
+/// and shadows. Children are not clipped (wrap them in `ClipRRect`).
+///
+/// ```text
+/// BoxDecoration::new()
+///     .color(Colors::WHITE)
+///     .border_radius(BorderRadius::circular(12))
+///     .box_shadow([BoxShadow::new().color(Color::new(0x33000000)).blur_radius(8)])
+/// ```
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BoxDecoration {
+    pub color: Option<Color>,
+    /// Drawn instead of `color` when both are set.
+    pub gradient: Option<LinearGradient>,
+    pub border: Option<Border>,
+    pub border_radius: Option<BorderRadius>,
+    /// Painted in order, under the box.
+    pub box_shadow: Vec<BoxShadow>,
+    pub shape: BoxShape,
+}
+
+impl BoxDecoration {
+    pub fn new() -> BoxDecoration {
+        BoxDecoration::default()
+    }
+
+    pub fn color(mut self, color: Color) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    pub fn gradient(mut self, gradient: LinearGradient) -> Self {
+        self.gradient = Some(gradient);
+        self
+    }
+
+    pub fn border(mut self, border: Border) -> Self {
+        self.border = Some(border);
+        self
+    }
+
+    pub fn border_radius(mut self, radius: BorderRadius) -> Self {
+        self.border_radius = Some(radius);
+        self
+    }
+
+    pub fn box_shadow(mut self, shadows: impl IntoIterator<Item = BoxShadow>) -> Self {
+        self.box_shadow = shadows.into_iter().collect();
+        self
+    }
+
+    pub fn shape(mut self, shape: BoxShape) -> Self {
+        self.shape = shape;
+        self
+    }
+
+    /// Whether it paints nothing.
+    pub fn is_empty(&self) -> bool {
+        self.color.is_none_or(|c| c.alpha() == 0)
+            && self.gradient.is_none()
+            && self
+                .border
+                .is_none_or(|b| b.dimensions() == EdgeInsets::ZERO)
+            && self.box_shadow.is_empty()
+    }
+
+    /// Insets of the child: the border's widths.
+    pub(crate) fn padding(&self) -> EdgeInsets {
+        self.border.map_or(EdgeInsets::ZERO, |b| b.dimensions())
+    }
+}
+
+impl fmt::Display for BoxDecoration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut parts = Vec::new();
+        if let Some(c) = self.color {
+            parts.push(format!("color {c}"));
+        }
+        if let Some(g) = &self.gradient {
+            parts.push(format!("gradient {g}"));
+        }
+        if let Some(b) = &self.border {
+            parts.push(format!("border {b}"));
+        }
+        if let Some(r) = &self.border_radius {
+            parts.push(format!("radius {r}"));
+        }
+        for s in &self.box_shadow {
+            parts.push(format!("shadow {s}"));
+        }
+        if self.shape == BoxShape::Circle {
+            parts.push("circle".into());
+        }
+        if parts.is_empty() {
+            parts.push("none".into());
+        }
+        f.write_str(&parts.join("; "))
+    }
+}

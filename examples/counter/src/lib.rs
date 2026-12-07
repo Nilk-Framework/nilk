@@ -42,7 +42,7 @@ pub mod ui_syntax {
         use_effect(move || nilk::log::info!("count is now {count}"));
 
         ui! {
-            Column(children: [
+            SafeArea(child: Column(children: [
                 Text("Count: {count}"),
                 if count() > 5 { Text("That's a lot of presses!") },
                 Button(label: "+1", on_pressed: move |_| {
@@ -63,7 +63,7 @@ pub mod ui_syntax {
                 for press in presses() {
                     Text("{press.label}", key: press.id)
                 },
-            ])
+            ]))
         }
     }
 }
@@ -85,8 +85,8 @@ pub mod builders {
             .map(|press| Text::new(press.label).key(press.id))
             .collect();
 
-        Column::new()
-            .children(widgets![
+        SafeArea::new()
+            .child(Column::new().children(widgets![
                 text!("Count: {count}"),
                 (count() > 5).then(|| Text::new("That's a lot of presses!")),
                 Button::new().label("+1").on_pressed(move |_| {
@@ -110,7 +110,7 @@ pub mod builders {
                     .enabled(total() > 0)
                     .on_pressed(move |_| presses.set(Vec::new())),
                 rows,
-            ])
+            ]))
             .into()
     }
 }

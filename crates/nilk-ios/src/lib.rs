@@ -14,6 +14,13 @@
 //! `addTarget:action:forControlEvents:`. `Backend::request_flush` posts
 //! [`flush`] to the main dispatch queue with GCD (`dispatch2`).
 //!
+//! # Layout
+//! Containers are plain `UIView`s whose subviews get the frames Rust
+//! computes (`setFrame:`, in points). The window's root view controller is
+//! a Rust-defined `NilkViewController`: its `viewDidLayoutSubviews` reports
+//! the view's size and safe area, and Rust lays out synchronously. Text is
+//! measured with a sizing `UILabel` configured like the real ones.
+//!
 //! # Main thread
 //! - UIKit calls the scene delegate and control actions on the main thread,
 //!   and flushes are posted to the main queue.
@@ -31,21 +38,47 @@
 #![cfg(target_os = "ios")]
 
 use std::cell::RefCell;
+
+mod widgets;
+
 use std::collections::HashMap;
 use std::ffi::c_void;
+use widgets::{EventTarget, ImageNode, bits};
 
 use dispatch2::DispatchQueue;
+use nilk_core::{
+    Alignment, BorderRadius, BoxDecoration, BoxShape, Color, EdgeInsets, FontStyle, FontWeight,
+    Rect, Size, StyleProp, TextAlign, TextDecoration, TextLayout, TextOverflow, TextStyle,
+    WindowMetrics,
+};
 use nilk_core::{
     Backend, Event, EventKind, NodeId, NodeKind, PressEvent, PropValue, VirtualDom, Widget,
 };
 use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_foundation::NSString;
+use objc2::{
+    AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class,
+    msg_send, sel,
+};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{CGColor, CGPath};
+use objc2_foundation::{NSArray, NSMutableAttributedString, NSNumber, NSRange, NSString};
+use objc2_quartz_core::{CACornerMask, CAGradientLayer, CALayer};
 use objc2_ui_kit::{
-    NSTextAlignment, UIButton, UIButtonType, UIColor, UIControlEvents, UIControlState, UIFont,
-    UILabel, UILayoutConstraintAxis, UIStackView, UIStackViewAlignment, UIView, UIViewController,
-    UIWindow, UIWindowScene,
+    NSFontAttributeName, NSForegroundColorAttributeName, NSKernAttributeName, NSLineBreakMode,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSStrikethroughStyleAttributeName,
+    NSTextAlignment, NSUnderlineStyle, NSUnderlineStyleAttributeName, UIButton, UIButtonType,
+    UIColor, UIControlEvents, UIControlState, UIFont, UIFontDescriptorSymbolicTraits,
+    UIFontWeightBlack, UIFontWeightBold, UIFontWeightHeavy, UIFontWeightLight, UIFontWeightMedium,
+    UIFontWeightRegular, UIFontWeightSemibold, UIFontWeightThin, UIFontWeightUltraLight, UILabel,
+    UIView, UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene,
+};
+use objc2_ui_kit::{
+    UIGestureRecognizer, UIImageView, UIKeyboardType, UILongPressGestureRecognizer,
+    UIPanGestureRecognizer, UIReturnKeyType, UIScrollView,
+    UIScrollViewContentInsetAdjustmentBehavior, UITapGestureRecognizer,
+    UITextAutocapitalizationType, UITextBorderStyle, UITextField, UITextInputTraits,
 };
 
 /// Generates the C entry points for an app whose root component is `$app`
@@ -74,10 +107,88 @@ macro_rules! export_app {
 }
 
 const LOG_SUBSYSTEM: &str = "dev.nilk";
-const MARGIN: f64 = 20.0;
-const SPACING: f64 = 12.0;
-const FONT_SIZE: f64 = 20.0;
+/// Default text size, matching Nilk's default `TextStyle`.
+const FONT_SIZE: f64 = 16.0;
+/// Stands in for "no limit" in `sizeThatFits:`.
+const UNBOUNDED: f64 = 1.0e7;
 
+define_class!(
+    /// The window's root view controller. Reports the root view's size and
+    /// safe area to Rust whenever UIKit lays it out (launch, rotation,
+    /// split view).
+    // SAFETY:
+    // - UIViewController can be subclassed; we only override
+    //   `viewDidLayoutSubviews`, calling `super` first.
+    // - `NilkViewController` does not implement `Drop`.
+    // - The class is main-thread-only, like UIViewController.
+    #[unsafe(super(UIViewController))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "NilkViewController"]
+    struct NilkViewController;
+
+    // SAFETY: NSObjectProtocol has no safety requirements.
+    unsafe impl NSObjectProtocol for NilkViewController {}
+
+    impl NilkViewController {
+        // SAFETY: `viewDidLayoutSubviews` takes no arguments and returns
+        // void, matching this signature.
+        #[unsafe(method(viewDidLayoutSubviews))]
+        fn view_did_layout_subviews(&self) {
+            // SAFETY: UIKit requires overrides to call the superclass.
+            let () = unsafe { msg_send![super(self), viewDidLayoutSubviews] };
+            nilk_core::ffi_guard("viewDidLayoutSubviews", (), || {
+                if let Some(view) = self.view() {
+                    relayout(window_metrics(&view));
+                }
+            });
+        }
+    }
+);
+
+impl NilkViewController {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: `init` is a valid initialiser of UIViewController (it
+        // calls `initWithNibName:bundle:` with nil, nil).
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// The size, scale and safe area of `view`.
+fn window_metrics(view: &UIView) -> WindowMetrics {
+    let bounds = view.bounds();
+    let insets = view.safeAreaInsets();
+    let scale = view.window().map_or(2.0, |w| w.screen().scale());
+    WindowMetrics {
+        size: Size {
+            width: bounds.size.width as f32,
+            height: bounds.size.height as f32,
+        },
+        scale: scale as f32,
+        safe_area: EdgeInsets {
+            left: insets.left as f32,
+            top: insets.top as f32,
+            right: insets.right as f32,
+            bottom: insets.bottom as f32,
+        },
+    }
+}
+
+/// Lays out for new window metrics now, or right after the current call
+/// into Rust if one is running.
+fn relayout(metrics: WindowMetrics) {
+    let busy = STATE.with(|cell| cell.try_borrow_mut().is_err());
+    if busy {
+        DispatchQueue::main().exec_async(move || {
+            nilk_core::ffi_guard("relayout", (), || relayout(metrics));
+        });
+        return;
+    }
+    with_state("relayout", |dom, b| {
+        dom.set_window(b, metrics);
+        dom.flush(b);
+    });
+}
 define_class!(
     /// Target of a button's touch-up-inside events; forwards them, with the
     /// button's `NodeId`, to the `VirtualDom`.
@@ -120,21 +231,38 @@ impl PressTarget {
 
 /// A native view Rust owns, typed so each op knows which UIKit API to use.
 enum NativeView {
-    Stack(Retained<UIStackView>),
+    View(Retained<UIView>),
     Label(Retained<UILabel>),
     Button {
         button: Retained<UIButton>,
         /// Kept alive here because UIControl does not retain its targets.
         target: Option<Retained<PressTarget>>,
     },
+    Image(ImageNode),
+    Field(Retained<UITextField>),
+    /// Children go in `content`, which is as large as the content size.
+    Scroll {
+        scroll: Retained<UIScrollView>,
+        content: Retained<UIView>,
+    },
+}
+
+/// A node's [`EventTarget`] (UIKit doesn't retain targets or delegates)
+/// and the gesture recognizers it serves.
+struct Target {
+    target: Retained<EventTarget>,
+    recognizers: Vec<Retained<UIGestureRecognizer>>,
 }
 
 impl NativeView {
     fn as_view(&self) -> &UIView {
         match self {
-            NativeView::Stack(v) => v,
+            NativeView::View(v) => v,
             NativeView::Label(v) => v,
             NativeView::Button { button, .. } => button,
+            NativeView::Image(i) => &i.view,
+            NativeView::Field(f) => f,
+            NativeView::Scroll { scroll, .. } => scroll,
         }
     }
 }
@@ -142,10 +270,21 @@ impl NativeView {
 struct State {
     /// Keeps the window (and the view hierarchy) alive.
     window: Retained<UIWindow>,
-    /// The root view controller's view; the root stack is pinned inside it.
+    /// The root view controller's view; the root view fills it.
     container: Retained<UIView>,
+    /// Measures text the way `Text` labels lay it out.
+    sizing_label: Retained<UILabel>,
     nodes: HashMap<NodeId, NativeView>,
+    decorations: HashMap<NodeId, Decor>,
+    targets: HashMap<NodeId, Target>,
     dom: VirtualDom,
+}
+
+/// A view's decoration, kept to update what depends on its size (circle
+/// radius, gradient layer, shadow path) when its frame changes.
+struct Decor {
+    decoration: BoxDecoration,
+    gradient: Option<Retained<CAGradientLayer>>,
 }
 
 thread_local! {
@@ -201,7 +340,10 @@ fn with_state(what: &str, f: impl FnOnce(&mut VirtualDom, &mut IosBackend<'_>)) 
             .expect("re-entrant call into nilk state");
         let Some(State {
             container,
+            sizing_label,
             nodes,
+            decorations,
+            targets,
             dom,
             ..
         }) = guard.as_mut()
@@ -212,7 +354,10 @@ fn with_state(what: &str, f: impl FnOnce(&mut VirtualDom, &mut IosBackend<'_>)) 
         let mut backend = IosBackend {
             mtm,
             container,
+            sizing_label,
             nodes,
+            decorations,
+            targets,
         };
         f(dom, &mut backend);
     });
@@ -236,20 +381,39 @@ pub fn start(scene: *mut c_void, root: impl Into<Widget>) {
         STATE.with_borrow_mut(|s| *s = None);
 
         let window = UIWindow::initWithWindowScene(UIWindow::alloc(mtm), &scene);
-        let controller = UIViewController::new(mtm);
+        let controller = NilkViewController::new(mtm);
         let container = controller.view().expect("view controller has no view");
         container.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
         window.setRootViewController(Some(&controller));
+
+        // A first guess (the screen); viewDidLayoutSubviews reports the
+        // real size and safe area before anything is drawn.
+        let screen = scene.screen();
+        let bounds = screen.bounds();
+        let first = WindowMetrics {
+            size: Size {
+                width: bounds.size.width as f32,
+                height: bounds.size.height as f32,
+            },
+            scale: screen.scale() as f32,
+            safe_area: EdgeInsets::ZERO,
+        };
 
         STATE.with_borrow_mut(|s| {
             *s = Some(State {
                 window: window.clone(),
                 container,
+                sizing_label: new_label(mtm),
                 nodes: HashMap::new(),
+                decorations: HashMap::new(),
+                targets: HashMap::new(),
                 dom: VirtualDom::new(root),
             })
         });
-        with_state("nilk_start", |dom, b| dom.rebuild(b));
+        with_state("nilk_start", |dom, b| {
+            dom.set_window(b, first);
+            dom.rebuild(b);
+        });
         window.makeKeyAndVisible();
     });
 }
@@ -275,7 +439,10 @@ pub fn stop() {
 struct IosBackend<'a> {
     mtm: MainThreadMarker,
     container: &'a UIView,
+    sizing_label: &'a UILabel,
     nodes: &'a mut HashMap<NodeId, NativeView>,
+    decorations: &'a mut HashMap<NodeId, Decor>,
+    targets: &'a mut HashMap<NodeId, Target>,
 }
 
 impl IosBackend<'_> {
@@ -285,12 +452,440 @@ impl IosBackend<'_> {
             .unwrap_or_else(|| panic!("unknown node {id}"))
     }
 
-    fn stack(&self, id: NodeId) -> Retained<UIStackView> {
+    /// The view `id`'s children go in.
+    fn view(&self, id: NodeId) -> Retained<UIView> {
         match self.node(id) {
-            NativeView::Stack(s) => s.clone(),
-            _ => panic!("{id} is not a View"),
+            NativeView::Scroll { content, .. } => content.clone(),
+            other => {
+                let v: &UIView = other.as_view();
+                v.retain()
+            }
         }
     }
+
+    /// `node`'s event target, made on first use.
+    fn target(&mut self, node: NodeId) -> Retained<EventTarget> {
+        let mtm = self.mtm;
+        self.targets
+            .entry(node)
+            .or_insert_with(|| Target {
+                target: EventTarget::new(mtm, node),
+                recognizers: Vec::new(),
+            })
+            .target
+            .clone()
+    }
+
+    /// Makes `view`'s gesture recognizers match what `node` listens to.
+    fn update_gestures(&mut self, node: NodeId, view: &UIView) {
+        let mtm = self.mtm;
+        let Some(t) = self.targets.get_mut(&node) else {
+            return;
+        };
+        for r in t.recognizers.drain(..) {
+            view.removeGestureRecognizer(&r);
+        }
+        let mask = t.target.mask();
+        let target: &AnyObject = &t.target;
+        // SAFETY (each `initWithTarget_action`): the selectors are actions
+        // `EventTarget` implements, taking the recognizer. Recognizers
+        // don't retain their target; `t` keeps it, and they are removed
+        // before it is released.
+        let double = (mask & bits::DOUBLE_TAP != 0).then(|| {
+            let r = unsafe {
+                UITapGestureRecognizer::initWithTarget_action(
+                    UITapGestureRecognizer::alloc(mtm),
+                    Some(target),
+                    Some(sel!(onDoubleTap:)),
+                )
+            };
+            r.setNumberOfTapsRequired(2);
+            r
+        });
+        if mask & bits::TAP != 0 {
+            let r = unsafe {
+                UITapGestureRecognizer::initWithTarget_action(
+                    UITapGestureRecognizer::alloc(mtm),
+                    Some(target),
+                    Some(sel!(onTap:)),
+                )
+            };
+            if let Some(d) = &double {
+                r.requireGestureRecognizerToFail(d);
+            }
+            t.recognizers.push(Retained::into_super(r));
+        }
+        if let Some(d) = double {
+            t.recognizers.push(Retained::into_super(d));
+        }
+        if mask & bits::LONG_PRESS != 0 {
+            let r = unsafe {
+                UILongPressGestureRecognizer::initWithTarget_action(
+                    UILongPressGestureRecognizer::alloc(mtm),
+                    Some(target),
+                    Some(sel!(onLongPress:)),
+                )
+            };
+            t.recognizers.push(Retained::into_super(r));
+        }
+        if mask & bits::PANS != 0 {
+            let r = unsafe {
+                UIPanGestureRecognizer::initWithTarget_action(
+                    UIPanGestureRecognizer::alloc(mtm),
+                    Some(target),
+                    Some(sel!(onPan:)),
+                )
+            };
+            t.recognizers.push(Retained::into_super(r));
+        }
+        for r in &t.recognizers {
+            view.addGestureRecognizer(r);
+        }
+    }
+}
+
+/// The [`bits`] of an event kind an [`EventTarget`] reports.
+fn event_bit(kind: EventKind) -> Option<u32> {
+    Some(match kind {
+        EventKind::Tap => bits::TAP,
+        EventKind::DoubleTap => bits::DOUBLE_TAP,
+        EventKind::LongPress => bits::LONG_PRESS,
+        EventKind::PanStart => bits::PAN_START,
+        EventKind::PanUpdate => bits::PAN_UPDATE,
+        EventKind::PanEnd => bits::PAN_END,
+        EventKind::TextChanged => bits::TEXT_CHANGED,
+        EventKind::TextSubmitted => bits::TEXT_SUBMITTED,
+        EventKind::Scroll => bits::SCROLL,
+        EventKind::ImageLoad => bits::IMAGE,
+        _ => return None,
+    })
+}
+
+/// A label configured like every `Text` (and the sizing label).
+fn new_label(mtm: MainThreadMarker) -> Retained<UILabel> {
+    let label = UILabel::new(mtm);
+    label.setTextAlignment(NSTextAlignment::Natural);
+    label.setNumberOfLines(0);
+    set_font(&label, FONT_SIZE);
+    label
+}
+
+/// `sizeThatFits:` for at most `max_width` (rounded up to whole points,
+/// as UIKit lays out).
+fn fit(view: &UIView, max_width: Option<f32>) -> Size {
+    let limit = CGSize::new(max_width.map_or(UNBOUNDED, f64::from), UNBOUNDED);
+    let size = view.sizeThatFits(limit);
+    let width = max_width.map_or(size.width, |m| size.width.min(f64::from(m)));
+    Size {
+        width: width.ceil() as f32,
+        height: size.height.ceil() as f32,
+    }
+}
+
+fn cg_rect(r: Rect) -> CGRect {
+    CGRect::new(
+        CGPoint::new(r.x.into(), r.y.into()),
+        CGSize::new(r.width.into(), r.height.into()),
+    )
+}
+
+/// Rounds `layer`'s corners. Core Animation rounds the masked corners with
+/// one radius: corners with a radius get the largest one.
+fn round_corners(layer: &CALayer, r: BorderRadius) {
+    let mut corners = CACornerMask::empty();
+    for (radius, corner) in [
+        (r.top_left, CACornerMask::LayerMinXMinYCorner),
+        (r.top_right, CACornerMask::LayerMaxXMinYCorner),
+        (r.bottom_right, CACornerMask::LayerMaxXMaxYCorner),
+        (r.bottom_left, CACornerMask::LayerMinXMaxYCorner),
+    ] {
+        if radius > 0.0 {
+            corners |= corner;
+        }
+    }
+    if !r.is_uniform() {
+        log::debug!("different corner radii are drawn with the largest");
+    }
+    layer.setCornerRadius(f64::from(r.max()) as _);
+    layer.setMaskedCorners(corners);
+}
+
+fn cg_color(c: Color) -> Retained<CGColor> {
+    // SAFETY: a plain getter of a freshly created UIColor, on the main
+    // thread (we only build decorations there).
+    unsafe { ui_color(c).CGColor() }
+}
+
+/// Paints `d` with `view`'s layer: background color, corner radius, a
+/// uniform border, the first shadow, and a gradient sublayer. Returns what
+/// must follow the view's size (`None`: nothing is painted).
+fn apply_decoration(view: &UIView, d: &BoxDecoration) -> Option<Decor> {
+    let layer = view.layer();
+    let empty = d.is_empty();
+    let fill = if d.gradient.is_none() { d.color } else { None };
+    view.setBackgroundColor(fill.map(ui_color).as_deref());
+    round_corners(&layer, d.border_radius.unwrap_or_default());
+
+    let border = d.border.unwrap_or_default();
+    let sides = [border.top, border.right, border.bottom, border.left];
+    let widest = sides.iter().map(|s| s.width).fold(0.0, f32::max);
+    if !border.is_uniform() {
+        log::debug!("uneven borders are drawn with the widest side's width and color");
+    }
+    let side = sides
+        .iter()
+        .find(|s| s.width == widest)
+        .copied()
+        .unwrap_or(border.top);
+    layer.setBorderWidth(f64::from(widest) as _);
+    layer.setBorderColor(Some(&cg_color(side.color)));
+
+    match d.box_shadow.first() {
+        Some(s) => {
+            if d.box_shadow.len() > 1 {
+                log::debug!("only the first BoxShadow is drawn on iOS");
+            }
+            layer.setMasksToBounds(false);
+            layer.setShadowColor(Some(&cg_color(s.color.with_opacity(1.0))));
+            layer.setShadowOpacity(f32::from(s.color.alpha()) / 255.0);
+            layer.setShadowOffset(CGSize::new(s.offset.dx.into(), s.offset.dy.into()));
+            // Flutter's blur radius is about twice Core Animation's.
+            layer.setShadowRadius(f64::from(s.blur_radius / 2.0) as _);
+        }
+        None => layer.setShadowOpacity(0.0),
+    }
+
+    let gradient = d
+        .gradient
+        .as_ref()
+        .filter(|g| !g.colors.is_empty())
+        .map(|g| {
+            let gl = CAGradientLayer::new();
+            let colors: Vec<Retained<CGColor>> = g.colors.iter().map(|&c| cg_color(c)).collect();
+            let objects: Vec<&AnyObject> = colors
+                .iter()
+                .map(|c| AsRef::<AnyObject>::as_ref(&**c))
+                .collect();
+            let array = NSArray::from_slice(&objects);
+            // SAFETY: `colors` takes an array of CGColors.
+            unsafe { gl.setColors(Some(&array)) };
+            let stops: Vec<Retained<NSNumber>> = g
+                .resolved_stops()
+                .iter()
+                .map(|&s| NSNumber::numberWithDouble(s.into()))
+                .collect();
+            gl.setLocations(Some(&NSArray::from_retained_slice(&stops)));
+            let point =
+                |a: Alignment| CGPoint::new(f64::from(a.x + 1.0) / 2.0, f64::from(a.y + 1.0) / 2.0);
+            gl.setStartPoint(point(g.begin));
+            gl.setEndPoint(point(g.end));
+            layer.insertSublayer_atIndex(&gl, 0);
+            gl
+        });
+
+    (!empty).then(|| Decor {
+        decoration: d.clone(),
+        gradient,
+    })
+}
+
+/// Updates the size-dependent parts of a decoration for `view`'s bounds.
+fn layout_decoration(view: &UIView, decor: &Decor) {
+    let layer = view.layer();
+    let bounds = view.bounds();
+    let d = &decor.decoration;
+    if d.shape == BoxShape::Circle {
+        layer.setCornerRadius(bounds.size.width.min(bounds.size.height) / 2.0);
+        layer.setMaskedCorners(CACornerMask::all());
+    }
+    if let Some(g) = &decor.gradient {
+        g.setFrame(bounds);
+        g.setCornerRadius(layer.cornerRadius());
+        g.setMaskedCorners(layer.maskedCorners());
+    }
+    if let Some(s) = d.box_shadow.first() {
+        // The shadow's shape, grown by the spread.
+        let spread = f64::from(s.spread_radius);
+        let rect = CGRect::new(
+            CGPoint::new(-spread, -spread),
+            CGSize::new(
+                bounds.size.width + 2.0 * spread,
+                bounds.size.height + 2.0 * spread,
+            ),
+        );
+        let radius = (layer.cornerRadius() + spread).max(0.0);
+        // SAFETY: a valid rect and radii no larger than half its sides
+        // (clamped), no transform.
+        let path = unsafe {
+            let r = radius
+                .min(rect.size.width / 2.0)
+                .min(rect.size.height / 2.0)
+                .max(0.0);
+            CGPath::with_rounded_rect(rect, r, r, std::ptr::null())
+        };
+        layer.setShadowPath(Some(&path));
+    }
+}
+
+fn ui_color(c: Color) -> Retained<UIColor> {
+    UIColor::colorWithRed_green_blue_alpha(
+        f64::from(c.red()) / 255.0,
+        f64::from(c.green()) / 255.0,
+        f64::from(c.blue()) / 255.0,
+        f64::from(c.alpha()) / 255.0,
+    )
+}
+
+/// The font for `style`: the system font (or `font_family`) at its size,
+/// weight and slant.
+fn ui_font(style: &TextStyle) -> Retained<UIFont> {
+    let size = style.font_size.map_or(FONT_SIZE, f64::from);
+    let weight = style.font_weight.unwrap_or(FontWeight::NORMAL).0;
+    let bold = weight >= 600;
+    let mut traits = UIFontDescriptorSymbolicTraits::empty();
+    if style.font_style == Some(FontStyle::Italic) {
+        traits |= UIFontDescriptorSymbolicTraits::TraitItalic;
+    }
+    let font = match &style.font_family {
+        Some(family) => {
+            if bold {
+                traits |= UIFontDescriptorSymbolicTraits::TraitBold;
+            }
+            UIFont::fontWithName_size(&NSString::from_str(family), size)
+                .unwrap_or_else(|| UIFont::systemFontOfSize(size))
+        }
+        None => {
+            // SAFETY: reading UIKit's constant weight values (immutable
+            // extern statics).
+            let w = unsafe {
+                match weight {
+                    0..=149 => UIFontWeightUltraLight,
+                    150..=249 => UIFontWeightThin,
+                    250..=349 => UIFontWeightLight,
+                    350..=449 => UIFontWeightRegular,
+                    450..=549 => UIFontWeightMedium,
+                    550..=649 => UIFontWeightSemibold,
+                    650..=749 => UIFontWeightBold,
+                    750..=849 => UIFontWeightHeavy,
+                    _ => UIFontWeightBlack,
+                }
+            };
+            UIFont::systemFontOfSize_weight(size, w)
+        }
+    };
+    if traits.is_empty() {
+        return font;
+    }
+    // SAFETY: plain getters of the font's (non-null) descriptor and its
+    // traits; the bindings mark them unsafe only for their nullability.
+    let (descriptor, current) = unsafe {
+        let d = font.fontDescriptor();
+        let t = d.symbolicTraits();
+        (d, t)
+    };
+    match descriptor.fontDescriptorWithSymbolicTraits(current | traits) {
+        Some(d) => UIFont::fontWithDescriptor_size(&d, size),
+        None => font,
+    }
+}
+
+/// `layout` as an attributed string: each run with its effective font,
+/// color, letter spacing and decoration; the paragraph's line height.
+fn attributed(layout: &TextLayout) -> Retained<NSMutableAttributedString> {
+    let out = NSMutableAttributedString::new();
+    for run in &layout.runs {
+        let style = layout.run_style(run);
+        let piece = NSMutableAttributedString::initWithString(
+            NSMutableAttributedString::alloc(),
+            &NSString::from_str(&run.text),
+        );
+        let range = NSRange::new(0, piece.length());
+        let add = |name: &NSString, value: &AnyObject| {
+            // SAFETY: each value has the type its attribute expects (UIFont,
+            // UIColor, NSNumber).
+            unsafe { piece.addAttribute_value_range(name, value, range) };
+        };
+        // SAFETY (each block below): reading UIKit's constant attribute
+        // names (immutable extern statics).
+        add(unsafe { NSFontAttributeName }, ui_font(&style).as_ref());
+        if let Some(c) = style.color {
+            add(
+                unsafe { NSForegroundColorAttributeName },
+                ui_color(c).as_ref(),
+            );
+        }
+        if let Some(k) = style.letter_spacing {
+            let kern = NSNumber::numberWithDouble(f64::from(k));
+            add(unsafe { NSKernAttributeName }, kern.as_ref());
+        }
+        let single = NSNumber::numberWithInteger(NSUnderlineStyle::Single.0);
+        match style.decoration {
+            Some(TextDecoration::Underline) => {
+                add(unsafe { NSUnderlineStyleAttributeName }, single.as_ref())
+            }
+            Some(TextDecoration::LineThrough) => add(
+                unsafe { NSStrikethroughStyleAttributeName },
+                single.as_ref(),
+            ),
+            _ => {}
+        }
+        out.appendAttributedString(&piece);
+    }
+    if let Some(height) = layout.style.height {
+        let line = f64::from(height) * layout.style.font_size.map_or(FONT_SIZE, f64::from);
+        let paragraph = NSMutableParagraphStyle::new();
+        paragraph.setMinimumLineHeight(line);
+        paragraph.setMaximumLineHeight(line);
+        paragraph.setAlignment(text_alignment(layout.align));
+        paragraph.setLineBreakMode(line_break_mode(layout));
+        let range = NSRange::new(0, out.length());
+        // SAFETY: the paragraph style attribute takes an NSParagraphStyle;
+        // the name is a constant.
+        unsafe {
+            out.addAttribute_value_range(NSParagraphStyleAttributeName, paragraph.as_ref(), range)
+        };
+    }
+    out
+}
+
+fn text_alignment(align: TextAlign) -> NSTextAlignment {
+    match align {
+        TextAlign::Left => NSTextAlignment::Left,
+        TextAlign::Right => NSTextAlignment::Right,
+        TextAlign::Center => NSTextAlignment::Center,
+        TextAlign::Justify => NSTextAlignment::Justified,
+        TextAlign::Start => NSTextAlignment::Natural,
+        // UIKit has no "end": right, as in left-to-right text.
+        TextAlign::End => NSTextAlignment::Right,
+    }
+}
+
+fn line_break_mode(layout: &TextLayout) -> NSLineBreakMode {
+    match (layout.overflow, layout.soft_wrap) {
+        (TextOverflow::Ellipsis, _) => NSLineBreakMode::ByTruncatingTail,
+        (_, false) => NSLineBreakMode::ByClipping,
+        _ => NSLineBreakMode::ByWordWrapping,
+    }
+}
+
+/// Configures `label` (a `Text` or the sizing label) for `layout`.
+fn apply_text(label: &UILabel, layout: &TextLayout) {
+    label.setAttributedText(Some(&attributed(layout)));
+    label.setTextAlignment(text_alignment(layout.align));
+    label.setLineBreakMode(line_break_mode(layout));
+    let max = layout.max_lines.map_or(0, |n| n as isize);
+    let lines = if layout.soft_wrap {
+        max
+    } else {
+        // No wrapping: one line per paragraph.
+        let paragraphs = layout.text().split('\n').count() as isize;
+        if max == 0 {
+            paragraphs
+        } else {
+            max.min(paragraphs)
+        }
+    };
+    label.setNumberOfLines(lines);
 }
 
 fn set_font(label: &UILabel, size: f64) {
@@ -312,20 +907,7 @@ impl Backend for IosBackend<'_> {
     fn create_node(&mut self, id: NodeId, kind: NodeKind) {
         op(format_args!("create {id} {kind:?}"));
         let view = match kind {
-            NodeKind::Column => {
-                let stack = UIStackView::new(self.mtm);
-                stack.setAxis(UILayoutConstraintAxis::Vertical);
-                stack.setSpacing(SPACING);
-                stack.setAlignment(UIStackViewAlignment::Fill);
-                NativeView::Stack(stack)
-            }
-            NodeKind::Text => {
-                let label = UILabel::new(self.mtm);
-                label.setTextAlignment(NSTextAlignment::Center);
-                label.setNumberOfLines(0);
-                set_font(&label, FONT_SIZE);
-                NativeView::Label(label)
-            }
+            NodeKind::Text => NativeView::Label(new_label(self.mtm)),
             NodeKind::Button => {
                 let button = UIButton::buttonWithType(UIButtonType::System, self.mtm);
                 if let Some(title) = button.titleLabel() {
@@ -336,12 +918,140 @@ impl Backend for IosBackend<'_> {
                     target: None,
                 }
             }
+            NodeKind::Image => {
+                let view = UIImageView::new(self.mtm);
+                view.setClipsToBounds(true);
+                NativeView::Image(ImageNode {
+                    view,
+                    src: None,
+                    fit: 6,
+                    natural: None,
+                })
+            }
+            NodeKind::TextField => {
+                let field = UITextField::new(self.mtm);
+                field.setBorderStyle(UITextBorderStyle::RoundedRect);
+                field.setFont(Some(&UIFont::systemFontOfSize(FONT_SIZE as _)));
+                let target = self.target(id);
+                // SAFETY: `onEditingChanged:` is an action of `EventTarget`
+                // taking the field; the control doesn't retain the target,
+                // which `targets` keeps until the node is destroyed.
+                unsafe {
+                    field.addTarget_action_forControlEvents(
+                        Some(&target),
+                        sel!(onEditingChanged:),
+                        UIControlEvents::EditingChanged,
+                    )
+                };
+                field.setDelegate(Some(ProtocolObject::from_ref(&*target)));
+                NativeView::Field(field)
+            }
+            NodeKind::ScrollView => {
+                let scroll = UIScrollView::new(self.mtm);
+                // SafeArea widgets handle insets, as on Android.
+                scroll.setContentInsetAdjustmentBehavior(
+                    UIScrollViewContentInsetAdjustmentBehavior::Never,
+                );
+                let content = UIView::new(self.mtm);
+                scroll.addSubview(&content);
+                let target = self.target(id);
+                // SAFETY: the delegate is weak; `targets` keeps it alive
+                // and it is cleared before the target is released.
+                unsafe { scroll.setDelegate(Some(ProtocolObject::from_ref(&*target))) };
+                NativeView::Scroll { scroll, content }
+            }
+            // View, and kinds this backend does not know yet.
+            _ => NativeView::View(UIView::new(self.mtm)),
         };
         self.nodes.insert(id, view);
     }
 
     fn set_prop(&mut self, node: NodeId, name: &str, value: &PropValue) {
         op(format_args!("set_prop {node} {name}={value:?}"));
+        let str_of = |v: &PropValue| match v {
+            PropValue::Str(s) => Some(s.clone()),
+            _ => None,
+        };
+        let int_of = |v: &PropValue, default: i64| match v {
+            PropValue::Int(i) => *i,
+            _ => default,
+        };
+        let on = !matches!(value, PropValue::Bool(false));
+        match self.nodes.get_mut(&node) {
+            Some(NativeView::Image(img)) => {
+                match name {
+                    "src" => {
+                        let src = str_of(value);
+                        if src != img.src {
+                            img.view.setImage(None);
+                            img.natural = None;
+                            img.src = src.clone();
+                            if let Some(src) = src {
+                                widgets::load_image(node, src);
+                            }
+                        }
+                    }
+                    "fit" => {
+                        img.fit = int_of(value, 6);
+                        widgets::apply_fit(&img.view, img.fit, img.natural);
+                    }
+                    _ => log::warn!("unsupported prop {name} on image {node}"),
+                }
+                return;
+            }
+            Some(NativeView::Field(field)) => {
+                match name {
+                    "value" => {
+                        let v = str_of(value).unwrap_or_default();
+                        let shown = field.text().map(|t| t.to_string()).unwrap_or_default();
+                        // Setting the text reports no edit (no echo).
+                        if shown != v {
+                            field.setText(Some(&NSString::from_str(&v)));
+                        }
+                    }
+                    "hint" => field
+                        .setPlaceholder(str_of(value).map(|h| NSString::from_str(&h)).as_deref()),
+                    "obscure" => field.setSecureTextEntry(matches!(value, PropValue::Bool(true))),
+                    "keyboard" => {
+                        let kind = int_of(value, 0);
+                        field.setKeyboardType(match kind {
+                            2 => UIKeyboardType::DecimalPad,
+                            3 => UIKeyboardType::PhonePad,
+                            4 => UIKeyboardType::EmailAddress,
+                            5 => UIKeyboardType::URL,
+                            6 => UIKeyboardType::ASCIICapable,
+                            _ => UIKeyboardType::Default,
+                        });
+                        field.setAutocapitalizationType(if matches!(kind, 4..=6) {
+                            UITextAutocapitalizationType::None
+                        } else {
+                            UITextAutocapitalizationType::Sentences
+                        });
+                    }
+                    "action" => field.setReturnKeyType(match int_of(value, 0) {
+                        1 => UIReturnKeyType::Go,
+                        2 => UIReturnKeyType::Next,
+                        3 => UIReturnKeyType::Search,
+                        4 => UIReturnKeyType::Send,
+                        5 => UIReturnKeyType::Default,
+                        _ => UIReturnKeyType::Done,
+                    }),
+                    "enabled" => field.setEnabled(on),
+                    // A UITextField has one line.
+                    "max_lines" => {}
+                    _ => log::warn!("unsupported prop {name} on field {node}"),
+                }
+                return;
+            }
+            Some(NativeView::Scroll { .. }) => {
+                if name == "axis" {
+                    let vertical = int_of(value, 1) != 0;
+                    self.target(node).set_vertical(vertical);
+                }
+                return;
+            }
+            _ => {}
+        }
         let NativeView::Button { button, .. } = self.node(node) else {
             log::warn!("unsupported prop {name} on {node}");
             return;
@@ -366,38 +1076,101 @@ impl Backend for IosBackend<'_> {
             NativeView::Button { button, .. } => {
                 button.setTitle_forState(Some(&text), UIControlState::Normal)
             }
-            NativeView::Stack(_) => log::warn!("set_text on View {node}"),
+            _ => log::warn!("set_text on a non-Text node {node}"),
         }
+    }
+
+    fn set_style_prop(&mut self, node: NodeId, prop: &StyleProp) {
+        op(format_args!("style {node} {prop}"));
+        let view = self.node(node).as_view();
+        match prop {
+            StyleProp::Background(c) => view.setBackgroundColor(Some(&ui_color(*c))),
+            StyleProp::Opacity(o) => view.setAlpha(f64::from(*o) as _),
+            StyleProp::Clip(radius) => {
+                view.setClipsToBounds(radius.is_some());
+                round_corners(&view.layer(), radius.unwrap_or_default());
+            }
+            StyleProp::Decoration(d) => {
+                if let Some(Decor {
+                    gradient: Some(g), ..
+                }) = self.decorations.remove(&node)
+                {
+                    g.removeFromSuperlayer();
+                }
+                let view = self.node(node).as_view();
+                if let Some(decor) = apply_decoration(view, d) {
+                    layout_decoration(view, &decor);
+                    self.decorations.insert(node, decor);
+                }
+            }
+            _ => log::warn!("unsupported style {prop} on {node}"),
+        }
+    }
+
+    fn set_frame(&mut self, node: NodeId, frame: Rect) {
+        op(format_args!("frame {node} {frame}"));
+        let view = self.node(node).as_view();
+        view.setFrame(cg_rect(frame));
+        if let Some(decor) = self.decorations.get(&node) {
+            layout_decoration(view, decor);
+        }
+        if let NativeView::Image(img) = self.node(node) {
+            widgets::apply_fit(&img.view, img.fit, img.natural);
+        }
+    }
+
+    fn measure_text(&mut self, text: &TextLayout, max_width: Option<f32>) -> Size {
+        apply_text(self.sizing_label, text);
+        fit(self.sizing_label, max_width)
+    }
+
+    fn set_text_layout(&mut self, node: NodeId, layout: &TextLayout) {
+        op(format_args!("set_text_layout {node} {layout}"));
+        match self.node(node) {
+            NativeView::Label(label) => apply_text(label, layout),
+            _ => log::warn!("set_text_layout on a non-Text node {node}"),
+        }
+    }
+
+    fn measure_node(&mut self, node: NodeId, max_width: Option<f32>) -> Size {
+        fit(self.node(node).as_view(), max_width)
     }
 
     fn insert_child(&mut self, parent: NodeId, child: NodeId, index: usize) {
         op(format_args!("insert {parent} <- {child} @{index}"));
-        let stack = self.stack(parent);
+        // A scroll view's children go in its content view.
+        let parent = self.view(parent);
         let child = self.node(child).as_view();
         // A move: take the view out first so `index` means its final
         // position, as the Backend contract says.
         if child
             .superview()
-            .is_some_and(|s| std::ptr::eq(&*s, &**stack as &UIView))
+            .is_some_and(|s| std::ptr::eq(&*s, &*parent))
         {
-            stack.removeArrangedSubview(child);
             child.removeFromSuperview();
         }
-        stack.insertArrangedSubview_atIndex(child, index);
+        parent.insertSubview_atIndex(child, index as isize);
     }
 
     fn remove_child(&mut self, parent: NodeId, child: NodeId) {
         op(format_args!("remove {parent} -/- {child}"));
-        let stack = self.stack(parent);
-        let child = self.node(child).as_view();
-        // removeArrangedSubview keeps it as a subview; also detach it.
-        stack.removeArrangedSubview(child);
-        child.removeFromSuperview();
+        self.node(child).as_view().removeFromSuperview();
     }
 
     fn set_event_handler(&mut self, node: NodeId, event: EventKind, enabled: bool) {
         op(format_args!("listen {node} {event:?} {enabled}"));
-        let EventKind::Press = event;
+        if event != EventKind::Press {
+            let Some(bit) = event_bit(event) else {
+                log::warn!("unsupported event {event:?} on {node}");
+                return;
+            };
+            self.target(node).set(bit, enabled);
+            if let NativeView::View(view) = self.node(node) {
+                let view = view.clone();
+                self.update_gestures(node, &view);
+            }
+            return;
+        }
         let mtm = self.mtm;
         let Some(NativeView::Button { button, target }) = self.nodes.get_mut(&node) else {
             log::warn!("press handlers are only supported on buttons ({node})");
@@ -432,6 +1205,31 @@ impl Backend for IosBackend<'_> {
 
     fn destroy_node(&mut self, node: NodeId) {
         op(format_args!("destroy {node}"));
+        self.decorations.remove(&node);
+        if let Some(t) = self.targets.remove(&node) {
+            // Detach everything that refers to the target before releasing
+            // it (none of them retain it).
+            let view = self.node(node).as_view();
+            for r in &t.recognizers {
+                view.removeGestureRecognizer(r);
+            }
+            match self.node(node) {
+                NativeView::Field(field) => {
+                    field.setDelegate(None);
+                    // SAFETY: `None` removes all of the target's actions.
+                    unsafe {
+                        field.removeTarget_action_forControlEvents(
+                            Some(&t.target),
+                            None,
+                            UIControlEvents::AllEvents,
+                        )
+                    };
+                }
+                // SAFETY: clearing the delegate has no preconditions.
+                NativeView::Scroll { scroll, .. } => unsafe { scroll.setDelegate(None) },
+                _ => {}
+            }
+        }
         if let Some(NativeView::Button {
             button,
             target: Some(target),
@@ -448,23 +1246,53 @@ impl Backend for IosBackend<'_> {
         }
     }
 
+    fn set_content_size(&mut self, node: NodeId, size: Size) {
+        op(format_args!(
+            "content_size {node} {}x{}",
+            size.width, size.height
+        ));
+        let NativeView::Scroll { scroll, content } = self.node(node) else {
+            log::warn!("content size on a non-scroll node {node}");
+            return;
+        };
+        let cg = CGSize::new(size.width.into(), size.height.into());
+        content.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), cg));
+        scroll.setContentSize(cg);
+        // The largest offset changed: report it.
+        if let Some(t) = self.targets.get(&node) {
+            t.target.report_scroll(scroll);
+        }
+    }
+
+    fn scroll_to(&mut self, node: NodeId, offset: f32, animated: bool) {
+        op(format_args!(
+            "scroll_to {node} {offset} animated={animated}"
+        ));
+        let NativeView::Scroll { scroll, .. } = self.node(node) else {
+            return;
+        };
+        let vertical = self.targets.get(&node).is_none_or(|t| t.target.vertical());
+        let (content, bounds) = (scroll.contentSize(), scroll.bounds().size);
+        let o = f64::from(offset);
+        let point = if vertical {
+            CGPoint::new(0.0, o.clamp(0.0, (content.height - bounds.height).max(0.0)))
+        } else {
+            CGPoint::new(o.clamp(0.0, (content.width - bounds.width).max(0.0)), 0.0)
+        };
+        // Reports through scrollViewDidScroll:.
+        scroll.setContentOffset_animated(point, animated);
+    }
+
     fn mount_root(&mut self, node: NodeId) {
         op(format_args!("mount_root {node}"));
-        let root = self.stack(node);
-        root.setTranslatesAutoresizingMaskIntoConstraints(false);
+        // The root fills the controller's view; SafeArea widgets inset
+        // their content (the safe area is reported with the window size).
+        let root = self.view(node);
+        root.setFrame(self.container.bounds());
+        root.setAutoresizingMask(
+            UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
+        );
         self.container.addSubview(&root);
-        let guide = self.container.safeAreaLayoutGuide();
-        for constraint in [
-            root.topAnchor()
-                .constraintEqualToAnchor_constant(&guide.topAnchor(), MARGIN),
-            root.leadingAnchor()
-                .constraintEqualToAnchor_constant(&guide.leadingAnchor(), MARGIN),
-            guide
-                .trailingAnchor()
-                .constraintEqualToAnchor_constant(&root.trailingAnchor(), MARGIN),
-        ] {
-            constraint.setActive(true);
-        }
     }
 
     fn request_flush(&mut self) {

@@ -1,0 +1,826 @@
+//! Layout: Flutter's layout vocabulary, computed with Taffy (flexbox/grid).
+//!
+//! Every element widget has a Taffy node. Widgets that only arrange their
+//! children (`Row`, `Column`, `Padding`, ...) have no native view; their
+//! offsets are added into the frames of the native views below them.
+//!
+//! # Flutter constraints on top of flexbox
+//! Flutter passes constraints down: *tight* (exactly this size), *loose*
+//! (at most this size) or *unbounded*. Nilk tracks the same three modes per
+//! axis for every node ([`Mode`]) and turns them into flexbox properties:
+//! a node *fills* an axis when its parent gives it a tight constraint, or a
+//! loose one and the node wants to expand (an `Align`, or a `Column`'s main
+//! axis with `MainAxisSize::Max`). Filling is `flex_grow: 1` along a
+//! single-child box's (vertical) main axis and `align_self: stretch` across
+//! it. What this does not emulate is documented in the README ("Known
+//! differences from Flutter").
+
+use std::fmt;
+
+/// A value in logical pixels (dp on Android, points on iOS). Implemented for
+/// the number types, so both `16` and `16.0` work.
+pub trait IntoDp {
+    fn into_dp(self) -> f32;
+}
+
+macro_rules! into_dp {
+    ($($t:ty),*) => {$(
+        impl IntoDp for $t {
+            fn into_dp(self) -> f32 {
+                self as f32
+            }
+        }
+    )*};
+}
+into_dp!(i32, i64, u32, u64, usize, f32, f64);
+
+/// A width and a height in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Size {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Size {
+    pub const ZERO: Size = Size {
+        width: 0.0,
+        height: 0.0,
+    };
+
+    pub fn new(width: impl IntoDp, height: impl IntoDp) -> Size {
+        Size {
+            width: width.into_dp(),
+            height: height.into_dp(),
+        }
+    }
+}
+
+/// A frame: position relative to the parent native view, and size.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Rect {
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+}
+
+impl fmt::Display for Rect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{},{} {}x{}", self.x, self.y, self.width, self.height)
+    }
+}
+
+/// Space around a box, as in Flutter.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EdgeInsets {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl EdgeInsets {
+    pub const ZERO: EdgeInsets = EdgeInsets {
+        left: 0.0,
+        top: 0.0,
+        right: 0.0,
+        bottom: 0.0,
+    };
+
+    /// The same inset on all four sides.
+    pub fn all(v: impl IntoDp) -> EdgeInsets {
+        let v = v.into_dp();
+        EdgeInsets::only(v, v, v, v)
+    }
+
+    /// `horizontal` on the left and right, `vertical` on the top and bottom.
+    pub fn symmetric(horizontal: impl IntoDp, vertical: impl IntoDp) -> EdgeInsets {
+        let (h, v) = (horizontal.into_dp(), vertical.into_dp());
+        EdgeInsets::only(h, v, h, v)
+    }
+
+    /// Each side given explicitly (Flutter's `fromLTRB`).
+    pub fn only(
+        left: impl IntoDp,
+        top: impl IntoDp,
+        right: impl IntoDp,
+        bottom: impl IntoDp,
+    ) -> EdgeInsets {
+        EdgeInsets {
+            left: left.into_dp(),
+            top: top.into_dp(),
+            right: right.into_dp(),
+            bottom: bottom.into_dp(),
+        }
+    }
+
+    pub fn horizontal(&self) -> f32 {
+        self.left + self.right
+    }
+
+    pub fn vertical(&self) -> f32 {
+        self.top + self.bottom
+    }
+}
+
+/// A point within a box: `(-1, -1)` is the top left, `(0, 0)` the centre and
+/// `(1, 1)` the bottom right. Values other than -1, 0 and 1 are rounded to
+/// the nearest of the three (flexbox has no fractional alignment).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Alignment {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Alignment {
+    pub const TOP_LEFT: Alignment = Alignment::new(-1.0, -1.0);
+    pub const TOP_CENTER: Alignment = Alignment::new(0.0, -1.0);
+    pub const TOP_RIGHT: Alignment = Alignment::new(1.0, -1.0);
+    pub const CENTER_LEFT: Alignment = Alignment::new(-1.0, 0.0);
+    pub const CENTER: Alignment = Alignment::new(0.0, 0.0);
+    pub const CENTER_RIGHT: Alignment = Alignment::new(1.0, 0.0);
+    pub const BOTTOM_LEFT: Alignment = Alignment::new(-1.0, 1.0);
+    pub const BOTTOM_CENTER: Alignment = Alignment::new(0.0, 1.0);
+    pub const BOTTOM_RIGHT: Alignment = Alignment::new(1.0, 1.0);
+
+    pub const fn new(x: f32, y: f32) -> Alignment {
+        Alignment { x, y }
+    }
+}
+
+impl Default for Alignment {
+    fn default() -> Self {
+        Alignment::CENTER
+    }
+}
+
+/// How a `Row`/`Column` places its children along its main axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MainAxisAlignment {
+    #[default]
+    Start,
+    End,
+    Center,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+/// How a `Row`/`Column` places its children across its main axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CrossAxisAlignment {
+    Start,
+    End,
+    #[default]
+    Center,
+    /// Children fill the cross axis.
+    Stretch,
+    Baseline,
+}
+
+/// Whether a `Row`/`Column` takes all the space along its main axis
+/// (`Max`, the default, when its parent allows it) or only what its
+/// children need (`Min`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MainAxisSize {
+    Min,
+    #[default]
+    Max,
+}
+
+/// Horizontal or vertical.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+/// Minimum and maximum size of a box. `f32::INFINITY` means no maximum.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxConstraints {
+    pub min_width: f32,
+    pub max_width: f32,
+    pub min_height: f32,
+    pub max_height: f32,
+}
+
+impl Default for BoxConstraints {
+    fn default() -> Self {
+        BoxConstraints::new(0.0, f32::INFINITY, 0.0, f32::INFINITY)
+    }
+}
+
+impl BoxConstraints {
+    pub fn new(
+        min_width: impl IntoDp,
+        max_width: impl IntoDp,
+        min_height: impl IntoDp,
+        max_height: impl IntoDp,
+    ) -> BoxConstraints {
+        BoxConstraints {
+            min_width: min_width.into_dp(),
+            max_width: max_width.into_dp(),
+            min_height: min_height.into_dp(),
+            max_height: max_height.into_dp(),
+        }
+    }
+
+    /// Exactly `size`.
+    pub fn tight(size: Size) -> BoxConstraints {
+        BoxConstraints::new(size.width, size.width, size.height, size.height)
+    }
+
+    /// At most `size`.
+    pub fn loose(size: Size) -> BoxConstraints {
+        BoxConstraints::new(0.0, size.width, 0.0, size.height)
+    }
+
+    /// Only a minimum.
+    pub fn min(width: impl IntoDp, height: impl IntoDp) -> BoxConstraints {
+        BoxConstraints::new(width, f32::INFINITY, height, f32::INFINITY)
+    }
+
+    /// Only a maximum.
+    pub fn max(width: impl IntoDp, height: impl IntoDp) -> BoxConstraints {
+        BoxConstraints::new(0.0, width, 0.0, height)
+    }
+}
+
+/// How the child of a `Flexible` fills the space it is given.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FlexFit {
+    /// Exactly its share (`Expanded`).
+    Tight,
+    /// At most its share.
+    #[default]
+    Loose,
+}
+
+/// How a `Stack` sizes its non-positioned children.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StackFit {
+    /// They may be any size up to the stack's (default).
+    #[default]
+    Loose,
+    /// They are exactly the stack's size.
+    Expand,
+    /// They get the stack's own constraints.
+    Passthrough,
+}
+
+/// How a `Wrap` places children within a run, and runs within the wrap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WrapAlignment {
+    #[default]
+    Start,
+    End,
+    Center,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+/// How a `Wrap` places children across a run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WrapCrossAlignment {
+    #[default]
+    Start,
+    End,
+    Center,
+}
+
+/// Whether the window is taller than it is wide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Orientation {
+    Portrait,
+    Landscape,
+}
+
+// ---------------------------------------------------------------------------
+// Internal layout description of an element
+
+/// The constraint a node receives along one axis, as in Flutter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Tight,
+    Loose,
+    Unbounded,
+}
+
+impl Mode {
+    fn loosen(self) -> Mode {
+        match self {
+            Mode::Tight | Mode::Loose => Mode::Loose,
+            Mode::Unbounded => Mode::Unbounded,
+        }
+    }
+}
+
+/// How an element arranges its children.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum LayoutKind {
+    /// At most one child (`Container`, `Padding`, `SizedBox`, ...). With an
+    /// alignment the child is loosely constrained and placed by it;
+    /// otherwise constraints pass through and the child sits at the top
+    /// left.
+    #[default]
+    Box,
+    Aligned(Alignment),
+    Flex {
+        axis: Axis,
+        main: MainAxisAlignment,
+        cross: CrossAxisAlignment,
+        size: MainAxisSize,
+        spacing: f32,
+    },
+    /// Children overlap; positioned ones are placed by their insets.
+    Stack {
+        alignment: Alignment,
+        fit: StackFit,
+    },
+    Wrap {
+        direction: Axis,
+        alignment: WrapAlignment,
+        spacing: f32,
+        run_alignment: WrapAlignment,
+        run_spacing: f32,
+        cross: WrapCrossAlignment,
+    },
+    /// Sized by measuring its content (text, native controls).
+    Leaf,
+    /// A scroll view: expands along `axis`, where its children are
+    /// unconstrained (and scroll); passes constraints through across it.
+    Scroll {
+        axis: Axis,
+    },
+}
+
+/// Insets of a `Positioned` child of a `Stack`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Insets {
+    pub left: Option<f32>,
+    pub top: Option<f32>,
+    pub right: Option<f32>,
+    pub bottom: Option<f32>,
+}
+
+/// Everything about an element that affects layout.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct LayoutSpec {
+    pub kind: LayoutKind,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub constraints: BoxConstraints,
+    pub padding: EdgeInsets,
+    /// Border widths of a decoration: inset the children like padding.
+    pub border: EdgeInsets,
+    pub margin: EdgeInsets,
+    /// Expands along `[x, y]` when its constraint is bounded.
+    pub fill: [bool; 2],
+    /// Set on `Expanded`/`Flexible`: how it flexes inside a `Row`/`Column`.
+    pub flex: Option<(f32, FlexFit)>,
+    pub aspect_ratio: Option<f32>,
+    /// Set on `Positioned`.
+    pub position: Option<Insets>,
+}
+
+impl LayoutSpec {
+    pub(crate) fn new(kind: LayoutKind) -> LayoutSpec {
+        LayoutSpec {
+            kind,
+            ..LayoutSpec::default()
+        }
+    }
+
+    /// Whether children that expand along `axis` make this node expand too
+    /// (Flutter passes their constraints through).
+    pub(crate) fn passes_fill(&self, axis: usize) -> bool {
+        match &self.kind {
+            LayoutKind::Box => self.size(axis).is_none() && self.aspect_ratio.is_none(),
+            LayoutKind::Flex { axis: a, .. } => cross_index(*a) == axis,
+            LayoutKind::Stack { .. } => self.size(axis).is_none(),
+            LayoutKind::Scroll { axis: a } => cross_index(*a) == axis,
+            LayoutKind::Aligned(_) | LayoutKind::Wrap { .. } | LayoutKind::Leaf => false,
+        }
+    }
+
+    /// Whether this node itself expands along `axis` when its constraint
+    /// there is loose (bounded).
+    pub(crate) fn wants_fill(&self, axis: usize) -> bool {
+        self.fill[axis]
+            || match &self.kind {
+                LayoutKind::Aligned(_) => true,
+                LayoutKind::Scroll { axis: a } => main_index(*a) == axis,
+                LayoutKind::Flex {
+                    axis: a,
+                    size: MainAxisSize::Max,
+                    ..
+                } => main_index(*a) == axis,
+                _ => false,
+            }
+    }
+
+    pub(crate) fn size(&self, axis: usize) -> Option<f32> {
+        [self.width, self.height][axis]
+    }
+
+    /// The constraint modes this node gives to its children.
+    pub(crate) fn child_modes(&self, own: [Mode; 2], child: &LayoutSpec) -> [Mode; 2] {
+        // A size of its own makes the constraint on that axis tight.
+        let own = [0, 1].map(|a| {
+            if self.size(a).is_some() {
+                Mode::Tight
+            } else {
+                own[a]
+            }
+        });
+        match &self.kind {
+            LayoutKind::Box | LayoutKind::Leaf => {
+                if self.aspect_ratio.is_some() {
+                    return [Mode::Tight; 2];
+                }
+                // A box that expands (SizedBox.expand) makes its child fill
+                // it; otherwise constraints pass through.
+                [0, 1].map(|a| {
+                    if self.fill[a] && own[a] != Mode::Unbounded {
+                        Mode::Tight
+                    } else {
+                        own[a]
+                    }
+                })
+            }
+            LayoutKind::Aligned(_) => own.map(Mode::loosen),
+            LayoutKind::Flex { axis, cross, .. } => {
+                let main = match child.flex {
+                    Some((_, FlexFit::Tight)) => Mode::Tight,
+                    Some((_, FlexFit::Loose)) => Mode::Loose,
+                    None => Mode::Unbounded,
+                };
+                let ci = cross_index(*axis);
+                let cross = match (cross, own[ci]) {
+                    (_, Mode::Unbounded) => Mode::Unbounded,
+                    (CrossAxisAlignment::Stretch, _) => Mode::Tight,
+                    _ => Mode::Loose,
+                };
+                let mut m = [Mode::Unbounded; 2];
+                m[main_index(*axis)] = main;
+                m[ci] = cross;
+                m
+            }
+            LayoutKind::Stack { fit, .. } => match child.position {
+                Some(p) => {
+                    let w = child.width.is_some() || (p.left.is_some() && p.right.is_some());
+                    let h = child.height.is_some() || (p.top.is_some() && p.bottom.is_some());
+                    [w, h].map(|tight| if tight { Mode::Tight } else { Mode::Unbounded })
+                }
+                None => match fit {
+                    StackFit::Loose => own.map(Mode::loosen),
+                    StackFit::Expand => own.map(|m| match m {
+                        Mode::Unbounded => Mode::Unbounded,
+                        _ => Mode::Tight,
+                    }),
+                    StackFit::Passthrough => own,
+                },
+            },
+            LayoutKind::Wrap { direction, .. } => {
+                let mut m = [Mode::Unbounded; 2];
+                m[main_index(*direction)] = own[main_index(*direction)].loosen();
+                m
+            }
+            LayoutKind::Scroll { axis } => {
+                let mut m = own;
+                m[main_index(*axis)] = Mode::Unbounded;
+                m
+            }
+        }
+    }
+
+    /// The Taffy style for this node, given the modes it receives and its
+    /// parent's layout (`None` for the root).
+    ///
+    /// `wants` is whether the node expands along each axis when loosely
+    /// constrained: [`wants_fill`](Self::wants_fill), or a child's wish
+    /// passed through.
+    pub(crate) fn style(
+        &self,
+        modes: [Mode; 2],
+        wants: [bool; 2],
+        parent: Option<&LayoutSpec>,
+    ) -> taffy::Style {
+        use taffy::prelude::*;
+
+        let mut s = Style {
+            flex_shrink: 0.0,
+            ..Style::default()
+        };
+        match &self.kind {
+            LayoutKind::Box | LayoutKind::Leaf => {
+                s.display = Display::Flex;
+                s.flex_direction = FlexDirection::Column;
+                s.align_items = AlignItems::START;
+                s.justify_content = JustifyContent::START;
+            }
+            LayoutKind::Aligned(a) => {
+                s.display = Display::Flex;
+                s.flex_direction = FlexDirection::Column;
+                s.align_items = align_items(a.x);
+                s.justify_content = justify(a.y);
+            }
+            LayoutKind::Flex {
+                axis,
+                main,
+                cross,
+                spacing,
+                ..
+            } => {
+                s.display = Display::Flex;
+                s.flex_direction = match axis {
+                    Axis::Horizontal => FlexDirection::Row,
+                    Axis::Vertical => FlexDirection::Column,
+                };
+                s.justify_content = match main {
+                    MainAxisAlignment::Start => JustifyContent::START,
+                    MainAxisAlignment::End => JustifyContent::END,
+                    MainAxisAlignment::Center => JustifyContent::CENTER,
+                    MainAxisAlignment::SpaceBetween => JustifyContent::SPACE_BETWEEN,
+                    MainAxisAlignment::SpaceAround => JustifyContent::SPACE_AROUND,
+                    MainAxisAlignment::SpaceEvenly => JustifyContent::SPACE_EVENLY,
+                };
+                s.align_items = match cross {
+                    CrossAxisAlignment::Start => AlignItems::START,
+                    CrossAxisAlignment::End => AlignItems::END,
+                    CrossAxisAlignment::Center => AlignItems::CENTER,
+                    CrossAxisAlignment::Stretch => AlignItems::STRETCH,
+                    CrossAxisAlignment::Baseline => AlignItems::BASELINE,
+                };
+                s.gap = gap(*axis, *spacing, 0.0);
+            }
+            LayoutKind::Stack { alignment, .. } => {
+                // One grid cell holds every child; an auto track stretches
+                // to the stack's size, or fits its largest child.
+                s.display = Display::Grid;
+                // The containing block of its `Positioned` children (Taffy,
+                // like CSS, otherwise resolves them against the root).
+                s.position = Position::Relative;
+                s.justify_items = align_items(alignment.x);
+                s.align_items = align_items(alignment.y);
+            }
+            LayoutKind::Scroll { axis } => {
+                s.display = Display::Flex;
+                s.flex_direction = match axis {
+                    Axis::Horizontal => FlexDirection::Row,
+                    Axis::Vertical => FlexDirection::Column,
+                };
+                s.align_items = AlignItems::START;
+                s.justify_content = JustifyContent::START;
+                // Content may exceed the box, which may shrink below it.
+                let scroll = |a| {
+                    if main_index(*axis) == a {
+                        taffy::Overflow::Scroll
+                    } else {
+                        taffy::Overflow::Visible
+                    }
+                };
+                s.overflow = taffy::Point {
+                    x: scroll(0),
+                    y: scroll(1),
+                };
+                s.scrollbar_width = 0.0;
+            }
+            LayoutKind::Wrap {
+                direction,
+                alignment,
+                spacing,
+                run_alignment,
+                run_spacing,
+                cross,
+            } => {
+                s.display = Display::Flex;
+                s.flex_wrap = FlexWrap::Wrap;
+                s.flex_direction = match direction {
+                    Axis::Horizontal => FlexDirection::Row,
+                    Axis::Vertical => FlexDirection::Column,
+                };
+                s.justify_content = wrap_alignment(*alignment);
+                s.align_content = wrap_alignment(*run_alignment);
+                s.align_items = match cross {
+                    WrapCrossAlignment::Start => AlignItems::START,
+                    WrapCrossAlignment::End => AlignItems::END,
+                    WrapCrossAlignment::Center => AlignItems::CENTER,
+                };
+                s.gap = gap(*direction, *spacing, *run_spacing);
+            }
+        }
+
+        s.size = Size {
+            width: self.width.map_or(Dimension::auto(), length),
+            height: self.height.map_or(Dimension::auto(), length),
+        };
+        let c = &self.constraints;
+        s.min_size = Size {
+            width: length(c.min_width),
+            height: length(c.min_height),
+        };
+        s.max_size = Size {
+            width: max_length(c.max_width),
+            height: max_length(c.max_height),
+        };
+        s.padding = Rect {
+            left: length(self.padding.left),
+            right: length(self.padding.right),
+            top: length(self.padding.top),
+            bottom: length(self.padding.bottom),
+        };
+        s.border = Rect {
+            left: length(self.border.left),
+            right: length(self.border.right),
+            top: length(self.border.top),
+            bottom: length(self.border.bottom),
+        };
+        s.margin = Rect {
+            left: length(self.margin.left),
+            right: length(self.margin.right),
+            top: length(self.margin.top),
+            bottom: length(self.margin.bottom),
+        };
+        s.aspect_ratio = self.aspect_ratio;
+
+        let fills = [0, 1].map(|a| {
+            self.size(a).is_none()
+                && match modes[a] {
+                    Mode::Tight => true,
+                    Mode::Loose => wants[a],
+                    Mode::Unbounded => false,
+                }
+        });
+
+        match parent.map(|p| &p.kind) {
+            Some(LayoutKind::Flex { axis, .. }) => {
+                let main = main_index(*axis);
+                if let Some((flex, fit)) = self.flex {
+                    // Tight (Expanded), or loose with content that expands:
+                    // take a `flex` share of the free space. Loose content
+                    // that doesn't expand keeps its natural size, shrinking
+                    // (and wrapping) only when there isn't room. Flexbox
+                    // shrinks such children in proportion to their natural
+                    // sizes, where Flutter caps each at its flex share.
+                    if fit == FlexFit::Tight || wants[main] {
+                        s.flex_grow = flex;
+                        s.flex_shrink = 1.0;
+                        s.flex_basis = length(0.0);
+                    } else {
+                        s.flex_shrink = flex;
+                        s.flex_basis = Dimension::auto();
+                    }
+                    set_min(&mut s, main, 0.0);
+                }
+                if fills[1 - main] {
+                    s.align_self = Some(AlignSelf::STRETCH);
+                }
+            }
+            Some(LayoutKind::Wrap { direction, .. }) => {
+                if fills[1 - main_index(*direction)] {
+                    s.align_self = Some(AlignSelf::STRETCH);
+                }
+            }
+            Some(LayoutKind::Scroll { axis }) => {
+                if fills[cross_index(*axis)] {
+                    s.align_self = Some(AlignSelf::STRETCH);
+                }
+            }
+            Some(LayoutKind::Stack { .. }) => match self.position {
+                Some(p) => {
+                    s.position = Position::Absolute;
+                    let inset = |v: Option<f32>| v.map_or(LengthPercentageAuto::auto(), length);
+                    s.inset = Rect {
+                        left: inset(p.left),
+                        right: inset(p.right),
+                        top: inset(p.top),
+                        bottom: inset(p.bottom),
+                    };
+                }
+                None => {
+                    s.grid_row = Line {
+                        start: line(1),
+                        end: GridPlacement::Auto,
+                    };
+                    s.grid_column = Line {
+                        start: line(1),
+                        end: GridPlacement::Auto,
+                    };
+                    if fills[0] {
+                        s.justify_self = Some(AlignSelf::STRETCH);
+                    }
+                    if fills[1] {
+                        s.align_self = Some(AlignSelf::STRETCH);
+                    }
+                }
+            },
+            // Single-child boxes (and the root) are vertical flex
+            // containers: fill vertically by growing, horizontally by
+            // stretching.
+            _ => {
+                if fills[1] {
+                    s.flex_grow = 1.0;
+                    s.flex_shrink = 1.0;
+                    s.flex_basis = length(0.0);
+                }
+                if fills[0] {
+                    s.align_self = Some(AlignSelf::STRETCH);
+                }
+            }
+        }
+        s
+    }
+}
+
+fn gap(axis: Axis, main: f32, cross: f32) -> taffy::Size<taffy::LengthPercentage> {
+    use taffy::prelude::*;
+    match axis {
+        Axis::Horizontal => Size {
+            width: length(main),
+            height: length(cross),
+        },
+        Axis::Vertical => Size {
+            width: length(cross),
+            height: length(main),
+        },
+    }
+}
+
+fn wrap_alignment(a: WrapAlignment) -> taffy::AlignContent {
+    use taffy::AlignContent as C;
+    match a {
+        WrapAlignment::Start => C::START,
+        WrapAlignment::End => C::END,
+        WrapAlignment::Center => C::CENTER,
+        WrapAlignment::SpaceBetween => C::SPACE_BETWEEN,
+        WrapAlignment::SpaceAround => C::SPACE_AROUND,
+        WrapAlignment::SpaceEvenly => C::SPACE_EVENLY,
+    }
+}
+
+fn main_index(axis: Axis) -> usize {
+    match axis {
+        Axis::Horizontal => 0,
+        Axis::Vertical => 1,
+    }
+}
+
+fn cross_index(axis: Axis) -> usize {
+    1 - main_index(axis)
+}
+
+fn set_min(s: &mut taffy::Style, axis: usize, v: f32) {
+    use taffy::prelude::*;
+    if axis == 0 {
+        s.min_size.width = length(v);
+    } else {
+        s.min_size.height = length(v);
+    }
+}
+
+fn max_length(v: f32) -> taffy::LengthPercentageAuto {
+    if v.is_finite() {
+        taffy::LengthPercentageAuto::length(v)
+    } else {
+        taffy::LengthPercentageAuto::auto()
+    }
+}
+
+fn snap(v: f32) -> i8 {
+    if v < -1.0 / 3.0 {
+        -1
+    } else if v > 1.0 / 3.0 {
+        1
+    } else {
+        0
+    }
+}
+
+fn align_items(x: f32) -> taffy::AlignItems {
+    match snap(x) {
+        -1 => taffy::AlignItems::START,
+        0 => taffy::AlignItems::CENTER,
+        _ => taffy::AlignItems::END,
+    }
+}
+
+fn justify(y: f32) -> taffy::JustifyContent {
+    match snap(y) {
+        -1 => taffy::JustifyContent::START,
+        0 => taffy::JustifyContent::CENTER,
+        _ => taffy::JustifyContent::END,
+    }
+}

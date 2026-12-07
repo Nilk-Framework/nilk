@@ -5,14 +5,30 @@
 //!
 //! | Kotlin                                       | Rust            |
 //! |----------------------------------------------|-----------------|
-//! | `NilkActivity.nativeStart(activity)`         | [`start`]       |
+//! | `NilkActivity.nativeStart(activity, w, h, d)`| [`start`]       |
+//! | `NilkActivity.nativeResize(w, h, d, l,t,r,b)`| [`resize`]      |
+//! | `NilkActivity.nativeRemeasure()`             | [`remeasure`]   |
 //! | `NilkActivity.nativeFlush()`                 | [`flush`]       |
 //! | `NilkActivity.nativeStop()`                  | [`stop`]        |
-//! | `NilkTapListener.nativeOnTap(nodeId: Long)`  | [`on_tap`]      |
+//! | `NilkEvents.nativeEvent(node, kind, a..d, s)`| [`on_event`]    |
 //!
-//! Rust calls back into Kotlin for two things: constructing views, and
-//! `NilkActivity.requestFlush()`, which posts `nativeFlush` to the main
-//! `Handler`. That is how `Backend::request_flush` reaches the main loop.
+//! Every native event (presses, gestures, text edits, scrolls, image
+//! loads) arrives through `nativeEvent`; [`on_event`] documents the kinds.
+//! Kotlin never calls into Rust while Rust is running: an event raised
+//! meanwhile is posted to the main looper (`NilkEvents.inRust`).
+//!
+//! Rust calls back into Kotlin to construct and update views
+//! (`NilkWidgets.create` / `setProp` / `listen` / `insert` ...), to measure
+//! text and controls (`NilkView.measureText` / `measure`), to set frames
+//! (`NilkView.setFrames`, one call per layout pass), and to request a flush
+//! (`NilkActivity.requestFlush()`, which posts `nativeFlush` to the main
+//! `Handler`).
+//!
+//! # Layout
+//! Containers are `NilkView`s, which place children at the frames Rust
+//! sends (in dp; converted to pixels in Kotlin). The root `NilkView` calls
+//! `nativeResize` from its `onMeasure`; Rust lays out synchronously, so the
+//! first frame drawn is laid out.
 //!
 //! # Main thread
 //! - Every entry point is invoked by the Android framework on the UI thread
@@ -32,10 +48,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use jni::JNIEnv;
-use jni::objects::{GlobalRef, JObject, JValue};
-use jni::sys::jlong;
+use jni::objects::{GlobalRef, JObject, JString, JValue};
+use jni::sys::{jfloat, jint, jlong};
 use nilk_core::{
-    Backend, Event, EventKind, NodeId, NodeKind, PressEvent, PropValue, VirtualDom, Widget,
+    Backend, BoxDecoration, BoxShape, DragEvent, EdgeInsets, Event, EventKind, FontStyle, NodeId,
+    NodeKind, Offset, PressEvent, PropValue, Rect, ScrollEvent, Size, StyleProp, TapEvent,
+    TextAlign, TextDecoration, TextLayout, TextOverflow, TextStyle, VirtualDom, Widget,
+    WindowMetrics,
 };
 
 #[doc(hidden)]
@@ -48,14 +67,45 @@ pub use jni;
 macro_rules! export_app {
     ($app:ty) => {
         // SAFETY: (no_mangle) unique JNI symbol; signature matches the
-        // Kotlin `external fun nativeStart(activity: Activity)`.
+        // Kotlin `external fun nativeStart(activity: Activity, widthDp:
+        // Float, heightDp: Float, density: Float)`.
         #[unsafe(no_mangle)]
         pub extern "system" fn Java_dev_nilk_NilkActivity_nativeStart<'local>(
             env: $crate::jni::JNIEnv<'local>,
             _this: $crate::jni::objects::JObject<'local>,
             activity: $crate::jni::objects::JObject<'local>,
+            width: $crate::jni::sys::jfloat,
+            height: $crate::jni::sys::jfloat,
+            density: $crate::jni::sys::jfloat,
         ) {
-            $crate::start(env, activity, <$app>::new());
+            $crate::start(env, activity, width, height, density, <$app>::new());
+        }
+
+        // SAFETY: (no_mangle) unique JNI symbol; matches `nativeResize(
+        // widthDp: Float, heightDp: Float, density: Float, left: Float,
+        // top: Float, right: Float, bottom: Float)`.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_nilk_NilkActivity_nativeResize<'local>(
+            env: $crate::jni::JNIEnv<'local>,
+            _this: $crate::jni::objects::JObject<'local>,
+            width: $crate::jni::sys::jfloat,
+            height: $crate::jni::sys::jfloat,
+            density: $crate::jni::sys::jfloat,
+            left: $crate::jni::sys::jfloat,
+            top: $crate::jni::sys::jfloat,
+            right: $crate::jni::sys::jfloat,
+            bottom: $crate::jni::sys::jfloat,
+        ) {
+            $crate::resize(env, width, height, density, [left, top, right, bottom]);
+        }
+
+        // SAFETY: (no_mangle) unique JNI symbol; matches `nativeRemeasure()`.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_nilk_NilkActivity_nativeRemeasure<'local>(
+            env: $crate::jni::JNIEnv<'local>,
+            _this: $crate::jni::objects::JObject<'local>,
+        ) {
+            $crate::remeasure(env);
         }
 
         // SAFETY: (no_mangle) unique JNI symbol; matches `nativeFlush()`.
@@ -76,15 +126,22 @@ macro_rules! export_app {
             $crate::stop(env);
         }
 
-        // SAFETY: (no_mangle) unique JNI symbol; matches
-        // `NilkTapListener.nativeOnTap(nodeId: Long)`.
+        // SAFETY: (no_mangle) unique JNI symbol; matches the static
+        // `NilkEvents.nativeEvent(node: Long, kind: Int, a: Float, b: Float,
+        // c: Float, d: Float, text: String?)`.
         #[unsafe(no_mangle)]
-        pub extern "system" fn Java_dev_nilk_NilkTapListener_nativeOnTap<'local>(
+        pub extern "system" fn Java_dev_nilk_NilkEvents_nativeEvent<'local>(
             env: $crate::jni::JNIEnv<'local>,
-            _this: $crate::jni::objects::JObject<'local>,
-            node_id: $crate::jni::sys::jlong,
+            _class: $crate::jni::objects::JClass<'local>,
+            node: $crate::jni::sys::jlong,
+            kind: $crate::jni::sys::jint,
+            a: $crate::jni::sys::jfloat,
+            b: $crate::jni::sys::jfloat,
+            c: $crate::jni::sys::jfloat,
+            d: $crate::jni::sys::jfloat,
+            text: $crate::jni::objects::JString<'local>,
         ) {
-            $crate::on_tap(env, node_id);
+            $crate::on_event(env, node, kind, [a, b, c, d], text);
         }
     };
 }
@@ -148,9 +205,27 @@ fn with_state(
     });
 }
 
-/// Implementation of `NilkActivity.nativeStart(activity)`.
+/// `insets`: the system bars and display cutout, left, top, right, bottom
+/// in dp.
+fn metrics(width: jfloat, height: jfloat, density: jfloat, insets: [jfloat; 4]) -> WindowMetrics {
+    let [left, top, right, bottom] = insets;
+    WindowMetrics {
+        size: Size { width, height },
+        scale: density,
+        safe_area: EdgeInsets::only(left, top, right, bottom),
+    }
+}
+
+/// Implementation of `NilkActivity.nativeStart(activity, w, h, density)`.
 #[doc(hidden)]
-pub fn start(mut env: JNIEnv<'_>, activity: JObject<'_>, root: impl Into<Widget>) {
+pub fn start(
+    mut env: JNIEnv<'_>,
+    activity: JObject<'_>,
+    width: jfloat,
+    height: jfloat,
+    density: jfloat,
+    root: impl Into<Widget>,
+) {
     init_logging();
     nilk_core::ffi_guard("nativeStart", (), || {
         debug_assert_main_thread(&mut env);
@@ -168,7 +243,41 @@ pub fn start(mut env: JNIEnv<'_>, activity: JObject<'_>, root: impl Into<Widget>
                 dom: VirtualDom::new(root),
             })
         });
-        with_state(&mut env, "nativeStart", |dom, b| dom.rebuild(b));
+        with_state(&mut env, "nativeStart", |dom, b| {
+            dom.set_window(b, metrics(width, height, density, [0.0; 4]));
+            dom.rebuild(b);
+        });
+    });
+}
+
+/// Implementation of `NilkActivity.nativeResize(w, h, density, insets..)`,
+/// called by the root view's `onMeasure` (or when the window insets
+/// change): lays out synchronously for the new size.
+#[doc(hidden)]
+pub fn resize(
+    mut env: JNIEnv<'_>,
+    width: jfloat,
+    height: jfloat,
+    density: jfloat,
+    insets: [jfloat; 4],
+) {
+    nilk_core::ffi_guard("nativeResize", (), || {
+        debug_assert_main_thread(&mut env);
+        with_state(&mut env, "nativeResize", |dom, b| {
+            log::debug!("nativeResize: {width}x{height} @{density} insets {insets:?}");
+            dom.set_window(b, metrics(width, height, density, insets));
+            dom.flush(b);
+        });
+    });
+}
+
+/// Implementation of `NilkActivity.nativeRemeasure()`: text may render
+/// differently now (views attached to the window, font scale changed).
+#[doc(hidden)]
+pub fn remeasure(mut env: JNIEnv<'_>) {
+    nilk_core::ffi_guard("nativeRemeasure", (), || {
+        debug_assert_main_thread(&mut env);
+        with_state(&mut env, "nativeRemeasure", |dom, b| dom.remeasure(b));
     });
 }
 
@@ -194,14 +303,99 @@ pub fn stop(mut env: JNIEnv<'_>) {
     });
 }
 
-/// Implementation of `NilkTapListener.nativeOnTap(nodeId)`.
+// Event kinds, as `NilkEvents` sends them.
+const EVENT_PRESS: jint = 0;
+const EVENT_TAP: jint = 1;
+const EVENT_DOUBLE_TAP: jint = 2;
+const EVENT_LONG_PRESS: jint = 3;
+const EVENT_PAN_START: jint = 4;
+const EVENT_PAN_UPDATE: jint = 5;
+const EVENT_PAN_END: jint = 6;
+const EVENT_TEXT_CHANGED: jint = 7;
+const EVENT_TEXT_SUBMITTED: jint = 8;
+const EVENT_SCROLL: jint = 9;
+const EVENT_IMAGE_LOADED: jint = 10;
+const EVENT_IMAGE_FAILED: jint = 11;
+
+/// The code `NilkWidgets.listen` and `NilkEvents` use for `kind`.
+fn event_code(kind: EventKind) -> Option<jint> {
+    Some(match kind {
+        EventKind::Press => EVENT_PRESS,
+        EventKind::Tap => EVENT_TAP,
+        EventKind::DoubleTap => EVENT_DOUBLE_TAP,
+        EventKind::LongPress => EVENT_LONG_PRESS,
+        EventKind::PanStart => EVENT_PAN_START,
+        EventKind::PanUpdate => EVENT_PAN_UPDATE,
+        EventKind::PanEnd => EVENT_PAN_END,
+        EventKind::TextChanged => EVENT_TEXT_CHANGED,
+        EventKind::TextSubmitted => EVENT_TEXT_SUBMITTED,
+        EventKind::Scroll => EVENT_SCROLL,
+        EventKind::ImageLoad => EVENT_IMAGE_LOADED,
+        _ => return None,
+    })
+}
+
+/// Decodes a `nativeEvent`. Lengths are in dp.
+///
+/// | kind | event | a, b | c, d | text |
+/// |------|-------|------|------|------|
+/// | 0 | press | | | |
+/// | 1-3 | tap, double tap, long press | position | | |
+/// | 4 | pan start | position | | |
+/// | 5 | pan update | position | delta | |
+/// | 6 | pan end | position | velocity (dp/s) | |
+/// | 7, 8 | text changed, submitted | | | the text |
+/// | 9 | scroll | offset, largest offset | | |
+/// | 10 | image loaded | size (image pixels) | | |
+/// | 11 | image failed | | | the error |
+fn decode_event(kind: jint, [a, b, c, d]: [f32; 4], text: Option<String>) -> Option<Event> {
+    let at = Offset { dx: a, dy: b };
+    let cd = Offset { dx: c, dy: d };
+    let tap = TapEvent { local_position: at };
+    let drag = |delta, velocity| DragEvent {
+        local_position: at,
+        delta,
+        velocity,
+    };
+    Some(match kind {
+        EVENT_PRESS => Event::Press(PressEvent),
+        EVENT_TAP => Event::Tap(tap),
+        EVENT_DOUBLE_TAP => Event::DoubleTap(tap),
+        EVENT_LONG_PRESS => Event::LongPress(tap),
+        EVENT_PAN_START => Event::PanStart(drag(Offset::ZERO, Offset::ZERO)),
+        EVENT_PAN_UPDATE => Event::PanUpdate(drag(cd, Offset::ZERO)),
+        EVENT_PAN_END => Event::PanEnd(drag(Offset::ZERO, cd)),
+        EVENT_TEXT_CHANGED => Event::TextChanged(text.unwrap_or_default()),
+        EVENT_TEXT_SUBMITTED => Event::TextSubmitted(text.unwrap_or_default()),
+        EVENT_SCROLL => Event::Scroll(ScrollEvent {
+            offset: a,
+            max_scroll_extent: b,
+        }),
+        EVENT_IMAGE_LOADED => Event::ImageLoaded(Size::new(a, b)),
+        EVENT_IMAGE_FAILED => Event::ImageFailed(text.unwrap_or_default()),
+        _ => return None,
+    })
+}
+
+/// Implementation of `NilkEvents.nativeEvent(node, kind, a, b, c, d,
+/// text)`: see [`decode_event`] for the kinds.
 #[doc(hidden)]
-pub fn on_tap(mut env: JNIEnv<'_>, node_id: jlong) {
-    nilk_core::ffi_guard("nativeOnTap", (), || {
+pub fn on_event(mut env: JNIEnv<'_>, node: jlong, kind: jint, abcd: [f32; 4], text: JString<'_>) {
+    nilk_core::ffi_guard("nativeEvent", (), || {
         debug_assert_main_thread(&mut env);
-        let node = NodeId(node_id as u64);
-        with_state(&mut env, "nativeOnTap", |dom, b| {
-            dom.handle_event(b, node, Event::Press(PressEvent));
+        let text = if text.is_null() {
+            None
+        } else {
+            let s = env.get_string(&text);
+            Some(String::from(check(&mut env, s, "get_string(event text)")))
+        };
+        let Some(event) = decode_event(kind, abcd, text) else {
+            log::warn!("unknown native event kind {kind}");
+            return;
+        };
+        let node = NodeId(node as u64);
+        with_state(&mut env, "nativeEvent", |dom, b| {
+            dom.handle_event(b, node, event);
         });
     });
 }
@@ -213,9 +407,165 @@ struct AndroidBackend<'a, 'local> {
     nodes: &'a mut HashMap<NodeId, GlobalRef>,
 }
 
-const GRAVITY_CENTER: i32 = 17;
-const GRAVITY_CENTER_HORIZONTAL: i32 = 1;
-const VERTICAL: i32 = 1;
+const NILK_VIEW: &str = "dev/nilk/NilkView";
+const NILK_WIDGETS: &str = "dev/nilk/NilkWidgets";
+
+/// Unpacks two `f32`s packed into a `long` by `NilkView` (width high).
+/// `d` as `NilkView.setDecoration` takes it (empty arrays: paint nothing).
+///
+/// Ints: flags (1 color, 2 gradient, 4 border, 8 radius, 16 circle), color,
+/// gradient color count, shadow count, the border colors (top, right,
+/// bottom, left), the gradient colors, the shadow colors.
+///
+/// Floats: the radii (top left, top right, bottom right, bottom left), the
+/// border widths (top, right, bottom, left), the gradient's begin x, y and
+/// end x, y, its stops, then dx, dy, blur, spread per shadow.
+fn encode_decoration(d: &BoxDecoration) -> (Vec<i32>, Vec<f32>) {
+    if d.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut flags = 0;
+    for (bit, on) in [
+        (1, d.color.is_some()),
+        (2, d.gradient.is_some()),
+        (4, d.border.is_some()),
+        (8, d.border_radius.is_some()),
+        (16, d.shape == BoxShape::Circle),
+    ] {
+        if on {
+            flags |= bit;
+        }
+    }
+    let border = d.border.unwrap_or_default();
+    let sides = [border.top, border.right, border.bottom, border.left];
+    let colors: &[nilk_core::Color] = d.gradient.as_ref().map_or(&[], |g| &g.colors);
+
+    let mut ints = vec![
+        flags,
+        d.color.map_or(0, |c| c.0 as i32),
+        colors.len() as i32,
+        d.box_shadow.len() as i32,
+    ];
+    ints.extend(sides.iter().map(|s| s.color.0 as i32));
+    ints.extend(colors.iter().map(|c| c.0 as i32));
+    ints.extend(d.box_shadow.iter().map(|s| s.color.0 as i32));
+
+    let r = d.border_radius.unwrap_or_default();
+    let mut floats = vec![r.top_left, r.top_right, r.bottom_right, r.bottom_left];
+    floats.extend(sides.iter().map(|s| s.width));
+    match &d.gradient {
+        Some(g) => {
+            floats.extend([g.begin.x, g.begin.y, g.end.x, g.end.y]);
+            floats.extend(g.resolved_stops());
+        }
+        None => floats.extend([0.0; 4]),
+    }
+    for s in &d.box_shadow {
+        floats.extend([s.offset.dx, s.offset.dy, s.blur_radius, s.spread_radius]);
+    }
+    (ints, floats)
+}
+
+/// Ints per style in [`text_args`].
+const STYLE_INTS: usize = 8;
+
+/// `layout` as the arguments `NilkView.applyText`/`measureText` take:
+/// - the runs' texts;
+/// - the font family of each style (paragraph first, then each run's
+///   effective style), `null` when unset;
+/// - those styles, [`STYLE_INTS`] ints each (see [`encode_style`]);
+/// - the paragraph options: align, max lines (0: none), overflow, soft wrap.
+fn text_args<'l>(
+    env: &mut JNIEnv<'l>,
+    layout: &TextLayout,
+) -> jni::errors::Result<[JObject<'l>; 4]> {
+    let n = layout.runs.len() as i32;
+    let runs = env.new_object_array(n, "java/lang/String", JObject::null())?;
+    for (i, run) in layout.runs.iter().enumerate() {
+        let s = env.new_string(&run.text)?;
+        env.set_object_array_element(&runs, i as i32, &s)?;
+        env.delete_local_ref(s)?;
+    }
+    let families = env.new_object_array(n + 1, "java/lang/String", JObject::null())?;
+    let mut styles = Vec::with_capacity((layout.runs.len() + 1) * STYLE_INTS);
+    let all = std::iter::once(layout.style.clone())
+        .chain(layout.runs.iter().map(|r| layout.run_style(r)));
+    for (i, style) in all.enumerate() {
+        styles.extend(encode_style(&style));
+        if let Some(family) = &style.font_family {
+            let s = env.new_string(family)?;
+            env.set_object_array_element(&families, i as i32, &s)?;
+            env.delete_local_ref(s)?;
+        }
+    }
+    let jstyles = env.new_int_array(styles.len() as i32)?;
+    env.set_int_array_region(&jstyles, 0, &styles)?;
+    let align = match layout.align {
+        TextAlign::Left => 0,
+        TextAlign::Right => 1,
+        TextAlign::Center => 2,
+        TextAlign::Justify => 3,
+        TextAlign::Start => 4,
+        TextAlign::End => 5,
+    };
+    let overflow = match layout.overflow {
+        TextOverflow::Clip => 0,
+        TextOverflow::Ellipsis => 1,
+        TextOverflow::Visible => 2,
+    };
+    let params = [
+        align,
+        layout
+            .max_lines
+            .map_or(0, |n| n.min(i32::MAX as u32) as i32),
+        overflow,
+        layout.soft_wrap as i32,
+    ];
+    let jparams = env.new_int_array(params.len() as i32)?;
+    env.set_int_array_region(&jparams, 0, &params)?;
+    Ok([runs.into(), families.into(), jstyles.into(), jparams.into()])
+}
+
+/// A style as `[mask, color, size, weight, italic, letter spacing, height,
+/// decoration]`: mask bit `1 << k` says field `k + 1` is set; floats are
+/// their bits; decoration is 0 none, 1 underline, 2 line-through.
+fn encode_style(s: &TextStyle) -> [i32; STYLE_INTS] {
+    let mut out = [0; STYLE_INTS];
+    let mut set = |k: usize, v: Option<i32>| {
+        if let Some(v) = v {
+            out[0] |= 1 << k;
+            out[k + 1] = v;
+        }
+    };
+    let bits = |v: Option<f32>| v.map(|f| f.to_bits() as i32);
+    set(0, s.color.map(|c| c.0 as i32));
+    set(1, bits(s.font_size));
+    set(2, s.font_weight.map(|w| i32::from(w.0)));
+    set(3, s.font_style.map(|f| (f == FontStyle::Italic) as i32));
+    set(4, bits(s.letter_spacing));
+    set(5, bits(s.height));
+    set(
+        6,
+        s.decoration.map(|d| match d {
+            TextDecoration::None => 0,
+            TextDecoration::Underline => 1,
+            TextDecoration::LineThrough => 2,
+        }),
+    );
+    out
+}
+
+fn unpack_size(v: jlong) -> Size {
+    Size {
+        width: f32::from_bits((v as u64 >> 32) as u32),
+        height: f32::from_bits(v as u64 as u32),
+    }
+}
+
+/// `NilkView` takes a negative width for "no limit".
+fn max_width_arg(max_width: Option<f32>) -> JValue<'static, 'static> {
+    JValue::Float(max_width.unwrap_or(-1.0))
+}
 
 impl AndroidBackend<'_, '_> {
     fn view(&self, id: NodeId) -> GlobalRef {
@@ -261,30 +611,25 @@ fn op(args: std::fmt::Arguments<'_>) {
 impl Backend for AndroidBackend<'_, '_> {
     fn create_node(&mut self, id: NodeId, kind: NodeKind) {
         op(format_args!("create {id} {kind:?}"));
+        let code = match kind {
+            NodeKind::Text => 1,
+            NodeKind::Button => 2,
+            NodeKind::Image => 3,
+            NodeKind::TextField => 4,
+            NodeKind::ScrollView => 5,
+            // View, and kinds this backend does not know yet.
+            _ => 0,
+        };
         let activity = self.activity.clone();
         let global = self.frame("create_node", |env| {
-            let ctx = [JValue::Object(activity.as_obj())];
-            let sig = "(Landroid/content/Context;)V";
-            let view = match kind {
-                NodeKind::Column => {
-                    let layout = env.new_object("android/widget/LinearLayout", sig, &ctx)?;
-                    env.call_method(&layout, "setOrientation", "(I)V", &[JValue::Int(VERTICAL)])?;
-                    env.call_method(
-                        &layout,
-                        "setGravity",
-                        "(I)V",
-                        &[JValue::Int(GRAVITY_CENTER_HORIZONTAL)],
-                    )?;
-                    layout
-                }
-                NodeKind::Text => {
-                    let text = env.new_object("android/widget/TextView", sig, &ctx)?;
-                    env.call_method(&text, "setTextSize", "(F)V", &[JValue::Float(20.0)])?;
-                    env.call_method(&text, "setGravity", "(I)V", &[JValue::Int(GRAVITY_CENTER)])?;
-                    text
-                }
-                NodeKind::Button => env.new_object("android/widget/Button", sig, &ctx)?,
-            };
+            let view = env
+                .call_static_method(
+                    NILK_WIDGETS,
+                    "create",
+                    "(Landroid/content/Context;I)Landroid/view/View;",
+                    &[JValue::Object(activity.as_obj()), JValue::Int(code)],
+                )?
+                .l()?;
             env.new_global_ref(&view)
         });
         self.nodes.insert(id, global);
@@ -292,24 +637,182 @@ impl Backend for AndroidBackend<'_, '_> {
 
     fn set_prop(&mut self, node: NodeId, name: &str, value: &PropValue) {
         op(format_args!("set_prop {node} {name}={value:?}"));
-        match (name, value) {
-            ("label", PropValue::Str(s)) => self.set_char_sequence(node, s),
-            ("label", PropValue::Unset) => self.set_char_sequence(node, ""),
-            ("enabled", PropValue::Bool(_) | PropValue::Unset) => {
-                let enabled = !matches!(value, PropValue::Bool(false));
-                let view = self.view(node);
-                self.frame("setEnabled", |env| {
-                    env.call_method(
-                        view.as_obj(),
-                        "setEnabled",
-                        "(Z)V",
-                        &[JValue::Bool(enabled.into())],
-                    )?;
-                    Ok(())
-                });
-            }
-            _ => log::warn!("unsupported prop {name}={value:?} on {node}"),
+        let view = self.view(node);
+        self.frame("setProp", |env| {
+            let jname = env.new_string(name)?;
+            let (kind, s, i, b) = match value {
+                PropValue::Unset => (0, None, 0, false),
+                PropValue::Str(s) => (1, Some(env.new_string(s)?), 0, false),
+                PropValue::Int(i) => (2, None, *i, false),
+                PropValue::Float(f) => (3, None, *f as i64, false),
+                PropValue::Bool(b) => (4, None, 0, *b),
+            };
+            let null = JObject::null();
+            env.call_static_method(
+                NILK_WIDGETS,
+                "setProp",
+                "(Landroid/view/View;Ljava/lang/String;ILjava/lang/String;JZ)V",
+                &[
+                    JValue::Object(view.as_obj()),
+                    JValue::Object(&jname),
+                    JValue::Int(kind),
+                    JValue::Object(s.as_deref().unwrap_or(&null)),
+                    JValue::Long(i),
+                    JValue::Bool(b.into()),
+                ],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn set_style_prop(&mut self, node: NodeId, prop: &StyleProp) {
+        op(format_args!("style {node} {prop}"));
+        let view = self.view(node);
+        match prop {
+            StyleProp::Background(color) => self.frame("setBackgroundColor", |env| {
+                env.call_method(
+                    view.as_obj(),
+                    "setBackgroundColor",
+                    "(I)V",
+                    &[JValue::Int(color.0 as i32)],
+                )?;
+                Ok(())
+            }),
+            StyleProp::Opacity(opacity) => self.frame("setAlpha", |env| {
+                env.call_method(
+                    view.as_obj(),
+                    "setAlpha",
+                    "(F)V",
+                    &[JValue::Float(*opacity)],
+                )?;
+                Ok(())
+            }),
+            StyleProp::Clip(radius) => self.frame("setClip", |env| {
+                let r = radius.unwrap_or_default();
+                env.call_static_method(
+                    NILK_VIEW,
+                    "setClip",
+                    "(Landroid/view/View;ZFFFF)V",
+                    &[
+                        JValue::Object(view.as_obj()),
+                        JValue::Bool(radius.is_some().into()),
+                        JValue::Float(r.top_left),
+                        JValue::Float(r.top_right),
+                        JValue::Float(r.bottom_right),
+                        JValue::Float(r.bottom_left),
+                    ],
+                )?;
+                Ok(())
+            }),
+            StyleProp::Decoration(d) => self.frame("setDecoration", |env| {
+                let (ints, floats) = encode_decoration(d);
+                let jints = env.new_int_array(ints.len() as i32)?;
+                env.set_int_array_region(&jints, 0, &ints)?;
+                let jfloats = env.new_float_array(floats.len() as i32)?;
+                env.set_float_array_region(&jfloats, 0, &floats)?;
+                env.call_static_method(
+                    NILK_VIEW,
+                    "setDecoration",
+                    "(Landroid/view/View;[I[F)V",
+                    &[
+                        JValue::Object(view.as_obj()),
+                        JValue::Object(&jints),
+                        JValue::Object(&jfloats),
+                    ],
+                )?;
+                Ok(())
+            }),
+            _ => log::warn!("unsupported style {prop} on {node}"),
         }
+    }
+
+    fn set_frame(&mut self, node: NodeId, frame: Rect) {
+        self.set_frames(&[(node, frame)]);
+    }
+
+    /// One JNI call for the whole layout pass.
+    fn set_frames(&mut self, frames: &[(NodeId, Rect)]) {
+        for (node, frame) in frames {
+            op(format_args!("frame {node} {frame}"));
+        }
+        let views: Vec<GlobalRef> = frames.iter().map(|(n, _)| self.view(*n)).collect();
+        let data: Vec<f32> = frames
+            .iter()
+            .flat_map(|(_, f)| [f.x, f.y, f.width, f.height])
+            .collect();
+        self.frame("setFrames", |env| {
+            let array =
+                env.new_object_array(views.len() as i32, "android/view/View", JObject::null())?;
+            for (i, v) in views.iter().enumerate() {
+                env.set_object_array_element(&array, i as i32, v.as_obj())?;
+            }
+            let floats = env.new_float_array(data.len() as i32)?;
+            env.set_float_array_region(&floats, 0, &data)?;
+            env.call_static_method(
+                NILK_VIEW,
+                "setFrames",
+                "([Landroid/view/View;[F)V",
+                &[JValue::Object(&array), JValue::Object(&floats)],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn measure_text(&mut self, text: &TextLayout, max_width: Option<f32>) -> Size {
+        let activity = self.activity.clone();
+        let packed = self.frame("measureText", |env| {
+            let [runs, families, styles, params] = text_args(env, text)?;
+            env.call_static_method(
+                NILK_VIEW,
+                "measureText",
+                "(Landroid/content/Context;[Ljava/lang/String;[Ljava/lang/String;[I[IF)J",
+                &[
+                    JValue::Object(activity.as_obj()),
+                    JValue::Object(&runs),
+                    JValue::Object(&families),
+                    JValue::Object(&styles),
+                    JValue::Object(&params),
+                    max_width_arg(max_width),
+                ],
+            )?
+            .j()
+        });
+        unpack_size(packed)
+    }
+
+    fn set_text_layout(&mut self, node: NodeId, layout: &TextLayout) {
+        op(format_args!("set_text_layout {node} {layout}"));
+        let view = self.view(node);
+        self.frame("applyText", |env| {
+            let [runs, families, styles, params] = text_args(env, layout)?;
+            env.call_static_method(
+                NILK_VIEW,
+                "applyText",
+                "(Landroid/widget/TextView;[Ljava/lang/String;[Ljava/lang/String;[I[I)V",
+                &[
+                    JValue::Object(view.as_obj()),
+                    JValue::Object(&runs),
+                    JValue::Object(&families),
+                    JValue::Object(&styles),
+                    JValue::Object(&params),
+                ],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn measure_node(&mut self, node: NodeId, max_width: Option<f32>) -> Size {
+        let view = self.view(node);
+        let packed = self.frame("measure", |env| {
+            env.call_static_method(
+                NILK_VIEW,
+                "measure",
+                "(Landroid/view/View;F)J",
+                &[JValue::Object(view.as_obj()), max_width_arg(max_width)],
+            )?
+            .j()
+        });
+        unpack_size(packed)
     }
 
     fn set_text(&mut self, node: NodeId, text: &str) {
@@ -321,29 +824,16 @@ impl Backend for AndroidBackend<'_, '_> {
         op(format_args!("insert {parent} <- {child} @{index}"));
         let (parent, child) = (self.view(parent), self.view(child));
         self.frame("insert_child", |env| {
-            // Android throws if a view that already has a parent is added:
-            // a move is remove + add.
-            let current = env
-                .call_method(
-                    child.as_obj(),
-                    "getParent",
-                    "()Landroid/view/ViewParent;",
-                    &[],
-                )?
-                .l()?;
-            if env.is_same_object(&current, parent.as_obj())? {
-                env.call_method(
-                    parent.as_obj(),
-                    "removeView",
-                    "(Landroid/view/View;)V",
-                    &[JValue::Object(child.as_obj())],
-                )?;
-            }
-            env.call_method(
-                parent.as_obj(),
-                "addView",
-                "(Landroid/view/View;I)V",
-                &[JValue::Object(child.as_obj()), JValue::Int(index as i32)],
+            // A scroll view's children go in its content view.
+            env.call_static_method(
+                NILK_WIDGETS,
+                "insert",
+                "(Landroid/view/View;Landroid/view/View;I)V",
+                &[
+                    JValue::Object(parent.as_obj()),
+                    JValue::Object(child.as_obj()),
+                    JValue::Int(index as i32),
+                ],
             )?;
             Ok(())
         });
@@ -353,11 +843,14 @@ impl Backend for AndroidBackend<'_, '_> {
         op(format_args!("remove {parent} -/- {child}"));
         let (parent, child) = (self.view(parent), self.view(child));
         self.frame("remove_child", |env| {
-            env.call_method(
-                parent.as_obj(),
-                "removeView",
-                "(Landroid/view/View;)V",
-                &[JValue::Object(child.as_obj())],
+            env.call_static_method(
+                NILK_WIDGETS,
+                "remove",
+                "(Landroid/view/View;Landroid/view/View;)V",
+                &[
+                    JValue::Object(parent.as_obj()),
+                    JValue::Object(child.as_obj()),
+                ],
             )?;
             Ok(())
         });
@@ -365,24 +858,63 @@ impl Backend for AndroidBackend<'_, '_> {
 
     fn set_event_handler(&mut self, node: NodeId, event: EventKind, enabled: bool) {
         op(format_args!("listen {node} {event:?} {enabled}"));
-        let EventKind::Press = event;
+        let Some(code) = event_code(event) else {
+            log::warn!("unsupported event {event:?} on {node}");
+            return;
+        };
         let view = self.view(node);
-        self.frame("setOnClickListener", |env| {
-            let listener = if enabled {
-                // Carries only the NodeId; the view retains it.
-                env.new_object(
-                    "dev/nilk/NilkTapListener",
-                    "(J)V",
-                    &[JValue::Long(node.0 as jlong)],
-                )?
-            } else {
-                JObject::null()
-            };
-            env.call_method(
-                view.as_obj(),
-                "setOnClickListener",
-                "(Landroid/view/View$OnClickListener;)V",
-                &[JValue::Object(&listener)],
+        self.frame("listen", |env| {
+            env.call_static_method(
+                NILK_WIDGETS,
+                "listen",
+                "(Landroid/view/View;JIZ)V",
+                &[
+                    JValue::Object(view.as_obj()),
+                    JValue::Long(node.0 as jlong),
+                    JValue::Int(code),
+                    JValue::Bool(enabled.into()),
+                ],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn set_content_size(&mut self, node: NodeId, size: Size) {
+        op(format_args!(
+            "content_size {node} {}x{}",
+            size.width, size.height
+        ));
+        let view = self.view(node);
+        self.frame("setContentSize", |env| {
+            env.call_static_method(
+                NILK_WIDGETS,
+                "setContentSize",
+                "(Landroid/view/View;FF)V",
+                &[
+                    JValue::Object(view.as_obj()),
+                    JValue::Float(size.width),
+                    JValue::Float(size.height),
+                ],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn scroll_to(&mut self, node: NodeId, offset: f32, animated: bool) {
+        op(format_args!(
+            "scroll_to {node} {offset} animated={animated}"
+        ));
+        let view = self.view(node);
+        self.frame("scrollTo", |env| {
+            env.call_static_method(
+                NILK_WIDGETS,
+                "scrollTo",
+                "(Landroid/view/View;FZ)V",
+                &[
+                    JValue::Object(view.as_obj()),
+                    JValue::Float(offset),
+                    JValue::Bool(animated.into()),
+                ],
             )?;
             Ok(())
         });
@@ -399,12 +931,7 @@ impl Backend for AndroidBackend<'_, '_> {
         op(format_args!("mount_root {node}"));
         let (activity, root) = (self.activity.clone(), self.view(node));
         self.frame("setContentView", |env| {
-            env.call_method(
-                root.as_obj(),
-                "setGravity",
-                "(I)V",
-                &[JValue::Int(GRAVITY_CENTER)],
-            )?;
+            env.set_field(root.as_obj(), "isRoot", "Z", JValue::Bool(1))?;
             env.call_method(
                 activity.as_obj(),
                 "setContentView",

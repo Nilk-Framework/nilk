@@ -40,7 +40,11 @@ fn builder(w: &WidgetCall) -> TokenStream {
         };
         calls.push(quote_spanned!(method.span()=> .#method(#v)));
     }
-    quote_spanned!(span=> #name::new(#(#positional),*) #(#calls)*)
+    if w.constructor().is_some() {
+        quote_spanned!(span=> #name(#(#positional),*) #(#calls)*)
+    } else {
+        quote_spanned!(span=> #name::new(#(#positional),*) #(#calls)*)
+    }
 }
 
 /// A widget call converted to `Widget`.
@@ -53,6 +57,12 @@ fn value(v: &Value) -> TokenStream {
     match v {
         // Passed as the builder itself; setters take `impl Into<Widget>`.
         Value::Widget(w) => builder(w),
+        Value::Closure(c) => {
+            let capture = &c.capture;
+            let inputs = &c.inputs;
+            let body = builder(&c.body);
+            quote!(#capture |#(#inputs),*| #body)
+        }
         Value::Expr(e) => expr(e),
     }
 }

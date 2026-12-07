@@ -7,7 +7,9 @@
 //! ```text
 //! body     := widget (, widget)* ,?
 //! widget   := Path ( arg (, arg)* ,? )            e.g. Text("Hi", key: 1)
+//!           | Path :: ctor ( arg (, arg)* ,? )    e.g. Text::rich(span, max_lines: 2)
 //! arg      := value                               positional -> Name::new(..)
+//!                                                 (or Name::ctor(..))
 //!           | ident : value                       named      -> .ident(..)
 //!           | children : [ item (, item)* ,? ]
 //! value    := widget                              when Path ends in an
@@ -66,8 +68,55 @@ pub enum ArgValue {
 pub enum Value {
     /// A nested widget call, e.g. `child: Text("hi")`.
     Widget(WidgetCall),
+    /// A closure whose body is a widget call, e.g.
+    /// `item_builder: |i| Text("item {i}")`.
+    Closure(Closure),
     /// Any Rust expression (string literals interpolate).
     Expr(Expr),
+}
+
+/// `move? |inputs| Widget(..)`.
+#[derive(Debug)]
+pub struct Closure {
+    pub capture: Option<Token![move]>,
+    pub inputs: Vec<Pat>,
+    pub body: WidgetCall,
+}
+
+impl Closure {
+    /// Parses a closure whose whole body is a widget call (up to `,` or the
+    /// end); `None` (consuming nothing) for anything else.
+    fn parse_widget_closure(input: ParseStream) -> Option<Closure> {
+        let fork = input.fork();
+        let capture: Option<Token![move]> = fork.parse().ok()?;
+        let mut inputs = Vec::new();
+        if fork.peek(Token![||]) {
+            fork.parse::<Token![||]>().ok()?;
+        } else {
+            fork.parse::<Token![|]>().ok()?;
+            while !fork.peek(Token![|]) {
+                inputs.push(Pat::parse_single(&fork).ok()?);
+                if !fork.peek(Token![|]) {
+                    fork.parse::<Token![,]>().ok()?;
+                }
+            }
+            fork.parse::<Token![|]>().ok()?;
+        }
+        if !peek_widget(&fork) {
+            return None;
+        }
+        let body: WidgetCall = fork.parse().ok()?;
+        if !(fork.is_empty() || fork.peek(Token![,])) {
+            return None;
+        }
+        use syn::parse::discouraged::Speculative;
+        input.advance_to(&fork);
+        Some(Closure {
+            capture,
+            inputs,
+            body,
+        })
+    }
 }
 
 /// An entry of a `children: [...]` list.
@@ -119,19 +168,34 @@ impl Parse for Body {
 /// Constructors that look like widgets but are ordinary Rust values.
 const NOT_WIDGETS: &[&str] = &["Some", "Ok", "Err"];
 
-/// Whether the input starts with `UpperName(` (a widget call).
+fn is_upper(ident: &Ident) -> bool {
+    ident
+        .to_string()
+        .starts_with(|c: char| c.is_ascii_uppercase())
+}
+
+/// Whether the input starts with `UpperName(` or `UpperName::ctor(` (a
+/// widget call).
 fn peek_widget(input: ParseStream) -> bool {
     let fork = input.fork();
     let Ok(path) = fork.call(Path::parse_mod_style) else {
         return false;
     };
-    let Some(last) = path.segments.last() else {
-        return false;
+    let segments: Vec<&Ident> = path.segments.iter().map(|s| &s.ident).collect();
+    let widget = match segments.as_slice() {
+        [.., ty, ctor] if !is_upper(ctor) => is_upper(ty),
+        [.., name] => is_upper(name) && !NOT_WIDGETS.contains(&name.to_string().as_str()),
+        [] => false,
     };
-    let name = last.ident.to_string();
-    fork.peek(token::Paren)
-        && name.starts_with(|c: char| c.is_ascii_uppercase())
-        && !NOT_WIDGETS.contains(&name.as_str())
+    fork.peek(token::Paren) && widget
+}
+
+impl WidgetCall {
+    /// The named constructor, for `Name::ctor(..)` (`None`: `Name::new`).
+    pub fn constructor(&self) -> Option<&Ident> {
+        let last = &self.name.segments.last()?.ident;
+        (!is_upper(last)).then_some(last)
+    }
 }
 
 impl Parse for WidgetCall {
@@ -195,6 +259,7 @@ impl Parse for WidgetCall {
 fn value_span(v: &Value) -> Span {
     match v {
         Value::Widget(w) => w.span(),
+        Value::Closure(c) => c.body.span(),
         Value::Expr(e) => e.span(),
     }
 }
@@ -205,6 +270,11 @@ impl Parse for Value {
             let content;
             braced!(content in input);
             return content.parse().map(Value::Expr);
+        }
+        if (input.peek(Token![|]) || input.peek(Token![||]) || input.peek(Token![move]))
+            && let Some(c) = Closure::parse_widget_closure(input)
+        {
+            return Ok(Value::Closure(c));
         }
         if peek_widget(input) {
             // Only a widget if the call is the whole argument: `Foo(x).bar()`
