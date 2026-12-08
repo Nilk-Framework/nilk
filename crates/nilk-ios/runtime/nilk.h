@@ -21,6 +21,11 @@ void nilk_stop(void);
 /// input), 1 inactive, 2 background. Main thread only.
 void nilk_app_state(int32_t state);
 
+/// The app was opened with `url`, a deep link (one of its URL schemes).
+/// Call it before `nilk_start` for the link that starts the app. Main
+/// thread only.
+void nilk_open_url(const char *_Nonnull url);
+
 /// Delivers a plugin call to Swift, from any thread: `args` (CBOR, `len`
 /// bytes) is only valid during the call. `id` 0 expects no reply.
 typedef void (*NilkPluginInvoke)(const char *_Nullable channel,

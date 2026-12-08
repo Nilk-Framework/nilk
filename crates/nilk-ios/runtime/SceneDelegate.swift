@@ -12,7 +12,19 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard let windowScene = scene as? UIWindowScene else { return }
         // Before Rust starts: plugins may be called during the first render.
         NilkPlugins.install()
+        // A deep link that starts the app: its navigators start at its
+        // screens.
+        for context in connectionOptions.urlContexts {
+            nilk_open_url(context.url.absoluteString)
+        }
         nilk_start(Unmanaged.passUnretained(windowScene).toOpaque())
+    }
+
+    /// A deep link while the app runs.
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        for context in URLContexts {
+            nilk_open_url(context.url.absoluteString)
+        }
     }
 
     func sceneDidDisconnect(_ scene: UIScene) {

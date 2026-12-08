@@ -56,6 +56,8 @@ object NilkEvents {
     const val SCROLL = 9
     const val IMAGE_LOADED = 10
     const val IMAGE_FAILED = 11
+    const val TAB_SELECTED = 12
+    const val NAVIGATOR_POPPED = 13
 
     private var busy = 0
     private val main = Handler(Looper.getMainLooper())
@@ -98,6 +100,9 @@ object NilkWidgets {
     private const val IMAGE = 3
     private const val TEXT_FIELD = 4
     private const val SCROLL_VIEW = 5
+    private const val NAVIGATOR = 6
+    private const val SCREEN = 7
+    private const val TABS = 8
 
     // PropValue types.
     private const val UNSET = 0
@@ -112,6 +117,9 @@ object NilkWidgets {
         IMAGE -> NilkImage(ctx)
         TEXT_FIELD -> NilkField(ctx)
         SCROLL_VIEW -> NilkScroll(ctx)
+        NAVIGATOR -> NilkNavigator(ctx)
+        SCREEN -> NilkScreen(ctx)
+        TABS -> NilkTabs(ctx)
         else -> NilkView(ctx)
     }
 
@@ -137,6 +145,13 @@ object NilkWidgets {
                 "src" -> view.setSrc(if (unset) null else s)
                 "fit" -> view.setFit(if (unset) NilkImage.SCALE_DOWN else i.toInt())
             }
+            is NilkScreen -> when (name) {
+                "title" -> view.title = if (unset) null else s
+                "tab_title" -> view.tabTitle = if (unset) null else s
+                "header" -> view.header = !unset && b
+                "modal" -> view.modal = !unset && b
+            }
+            is NilkTabs -> if (name == "selected") view.selected = if (unset) 0 else i.toInt()
             is NilkScroll -> if (name == "axis") view.setVertical(unset || i != 0L)
             is Button -> when (name) {
                 "label" -> view.text = if (unset) "" else s
@@ -152,6 +167,12 @@ object NilkWidgets {
                 view.setOnClickListener(if (on) View.OnClickListener {
                     NilkEvents.send(node, NilkEvents.PRESS)
                 } else null)
+            view is NilkTabs && kind == NilkEvents.TAB_SELECTED -> {
+                view.node = node
+                view.listening = on
+            }
+            // Android navigators don't pop by themselves: back goes to Rust.
+            kind == NilkEvents.NAVIGATOR_POPPED -> {}
             view is NilkView -> view.listen(node, kind, on)
             view is NilkField -> view.listen(node, kind, on)
             view is NilkScroll -> { view.node = node; view.listening = on }

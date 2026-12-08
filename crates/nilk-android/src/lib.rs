@@ -10,6 +10,7 @@
 //! | `NilkActivity.nativeRemeasure()`             | [`remeasure`]   |
 //! | `NilkActivity.nativeFlush()`                 | [`flush`]       |
 //! | `NilkActivity.nativeBack()`                  | [`back`]        |
+//! | `NilkActivity.nativeOpenUrl(url)`            | [`open_url`]    |
 //! | `NilkActivity.nativeStop()`                  | [`stop`]        |
 //! | `NilkEvents.nativeEvent(node, kind, a..d, s)`| [`on_event`]    |
 //!
@@ -45,7 +46,7 @@
 //! `with_local_frame`.
 #![cfg(target_os = "android")]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use jni::JNIEnv;
@@ -54,7 +55,7 @@ use jni::sys::{jfloat, jint, jlong};
 use nilk_core::{
     Backend, BoxDecoration, BoxShape, DragEvent, EdgeInsets, Event, EventKind, FontStyle, NodeId,
     NodeKind, Offset, PressEvent, PropValue, Rect, ScrollEvent, Size, StyleProp, TapEvent,
-    TextAlign, TextDecoration, TextLayout, TextOverflow, TextStyle, VirtualDom, Widget,
+    TextAlign, TextDecoration, TextLayout, TextOverflow, TextStyle, Transition, VirtualDom, Widget,
     WindowMetrics,
 };
 
@@ -126,6 +127,17 @@ macro_rules! export_app {
             _this: $crate::jni::objects::JObject<'local>,
         ) -> $crate::jni::sys::jboolean {
             $crate::back(env).into()
+        }
+
+        // SAFETY: (no_mangle) unique JNI symbol; matches
+        // `nativeOpenUrl(url: String)`.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_nilk_NilkActivity_nativeOpenUrl<'local>(
+            env: $crate::jni::JNIEnv<'local>,
+            _this: $crate::jni::objects::JObject<'local>,
+            url: $crate::jni::objects::JString<'local>,
+        ) {
+            $crate::open_url(env, url);
         }
 
         // SAFETY: (no_mangle) unique JNI symbol; matches `nativeStop()`.
@@ -242,6 +254,14 @@ thread_local! {
     /// Saved state from `nativeRestoreState`, for the next `nativeStart`.
     #[allow(clippy::missing_const_for_thread_local)]
     static RESTORE: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+    /// The deep link that starts the app, from `nativeOpenUrl` before
+    /// `nativeStart`.
+    #[allow(clippy::missing_const_for_thread_local)]
+    static LINK: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The window's unsafe area (left, top, right, bottom in dp), for
+    /// screens' headers and tab bars.
+    #[allow(clippy::missing_const_for_thread_local)]
+    static SAFE_AREA: Cell<[f32; 4]> = const { Cell::new([0.0; 4]) };
 }
 
 fn init_logging() {
@@ -332,6 +352,9 @@ pub fn start(
             if let Some(saved) = RESTORE.with_borrow_mut(Option::take) {
                 dom.restore_state(&saved);
             }
+            if let Some(url) = LINK.with_borrow_mut(Option::take) {
+                dom.open_url(b, &url);
+            }
             dom.rebuild(b);
         });
     });
@@ -350,6 +373,7 @@ pub fn resize(
 ) {
     nilk_core::ffi_guard("nativeResize", (), || {
         debug_assert_main_thread(&mut env);
+        SAFE_AREA.set(insets);
         with_state(&mut env, "nativeResize", |dom, b| {
             log::debug!("nativeResize: {width}x{height} @{density} insets {insets:?}");
             dom.set_window(b, metrics(width, height, density, insets));
@@ -391,6 +415,24 @@ pub fn back(mut env: JNIEnv<'_>) -> bool {
         });
         handled
     })
+}
+
+/// Implementation of `NilkActivity.nativeOpenUrl(url)`: the app was opened
+/// with a deep link. Before `nativeStart`, the link is kept for the first
+/// render.
+#[doc(hidden)]
+pub fn open_url(mut env: JNIEnv<'_>, url: JString<'_>) {
+    nilk_core::ffi_guard("nativeOpenUrl", (), || {
+        debug_assert_main_thread(&mut env);
+        let url = env.get_string(&url);
+        let url = String::from(check(&mut env, url, "get_string(url)"));
+        log::info!("nativeOpenUrl: {url}");
+        if STATE.with_borrow(Option::is_none) {
+            LINK.with_borrow_mut(|l| *l = Some(url));
+            return;
+        }
+        with_state(&mut env, "nativeOpenUrl", |dom, b| dom.open_url(b, &url));
+    });
 }
 
 /// Implementation of `NilkActivity.nativeStop()`.
@@ -618,6 +660,8 @@ const EVENT_TEXT_SUBMITTED: jint = 8;
 const EVENT_SCROLL: jint = 9;
 const EVENT_IMAGE_LOADED: jint = 10;
 const EVENT_IMAGE_FAILED: jint = 11;
+const EVENT_TAB_SELECTED: jint = 12;
+const EVENT_NAVIGATOR_POPPED: jint = 13;
 
 /// The code `NilkWidgets.listen` and `NilkEvents` use for `kind`.
 fn event_code(kind: EventKind) -> Option<jint> {
@@ -633,6 +677,8 @@ fn event_code(kind: EventKind) -> Option<jint> {
         EventKind::TextSubmitted => EVENT_TEXT_SUBMITTED,
         EventKind::Scroll => EVENT_SCROLL,
         EventKind::ImageLoad => EVENT_IMAGE_LOADED,
+        EventKind::TabSelect => EVENT_TAB_SELECTED,
+        EventKind::NavigatorPop => EVENT_NAVIGATOR_POPPED,
         _ => return None,
     })
 }
@@ -650,6 +696,8 @@ fn event_code(kind: EventKind) -> Option<jint> {
 /// | 9 | scroll | offset, largest offset | | |
 /// | 10 | image loaded | size (image pixels) | | |
 /// | 11 | image failed | | | the error |
+/// | 12 | tab selected | index | | |
+/// | 13 | navigator popped | screens left | | |
 fn decode_event(kind: jint, [a, b, c, d]: [f32; 4], text: Option<String>) -> Option<Event> {
     let at = Offset { dx: a, dy: b };
     let cd = Offset { dx: c, dy: d };
@@ -675,6 +723,8 @@ fn decode_event(kind: jint, [a, b, c, d]: [f32; 4], text: Option<String>) -> Opt
         }),
         EVENT_IMAGE_LOADED => Event::ImageLoaded(Size::new(a, b)),
         EVENT_IMAGE_FAILED => Event::ImageFailed(text.unwrap_or_default()),
+        EVENT_TAB_SELECTED => Event::TabSelected(a as usize),
+        EVENT_NAVIGATOR_POPPED => Event::NavigatorPopped(a as usize),
         _ => return None,
     })
 }
@@ -711,6 +761,7 @@ struct AndroidBackend<'a, 'local> {
 
 const NILK_VIEW: &str = "dev/nilk/NilkView";
 const NILK_WIDGETS: &str = "dev/nilk/NilkWidgets";
+const NILK_NAV: &str = "dev/nilk/NilkNav";
 
 /// Unpacks two `f32`s packed into a `long` by `NilkView` (width high).
 /// `d` as `NilkView.setDecoration` takes it (empty arrays: paint nothing).
@@ -919,6 +970,9 @@ impl Backend for AndroidBackend<'_, '_> {
             NodeKind::Image => 3,
             NodeKind::TextField => 4,
             NodeKind::ScrollView => 5,
+            NodeKind::Navigator => 6,
+            NodeKind::Screen => 7,
+            NodeKind::Tabs => 8,
             // View, and kinds this backend does not know yet.
             _ => 0,
         };
@@ -1239,6 +1293,75 @@ impl Backend for AndroidBackend<'_, '_> {
                 "setContentView",
                 "(Landroid/view/View;)V",
                 &[JValue::Object(root.as_obj())],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn set_stack(&mut self, navigator: NodeId, screens: &[NodeId], transition: Transition) {
+        op(format_args!("stack {navigator} {screens:?} {transition:?}"));
+        let nav = self.view(navigator);
+        let views: Vec<GlobalRef> = screens.iter().map(|s| self.view(*s)).collect();
+        let code = match transition {
+            Transition::Push => 1,
+            Transition::Pop => 2,
+            _ => 0,
+        };
+        self.frame("setStack", |env| {
+            let array =
+                env.new_object_array(views.len() as i32, "android/view/View", JObject::null())?;
+            for (i, v) in views.iter().enumerate() {
+                env.set_object_array_element(&array, i as i32, v.as_obj())?;
+            }
+            env.call_static_method(
+                NILK_NAV,
+                "setStack",
+                "(Landroid/view/View;[Landroid/view/View;I)V",
+                &[
+                    JValue::Object(nav.as_obj()),
+                    JValue::Object(&array),
+                    JValue::Int(code),
+                ],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn screen_insets(&mut self, screen: NodeId) -> EdgeInsets {
+        let view = self.view(screen);
+        let [_, top, _, bottom] = SAFE_AREA.get();
+        let insets = self.frame("screenInsets", |env| {
+            let array = env
+                .call_static_method(
+                    NILK_NAV,
+                    "screenInsets",
+                    "(Landroid/view/View;FF)[F",
+                    &[
+                        JValue::Object(view.as_obj()),
+                        JValue::Float(top),
+                        JValue::Float(bottom),
+                    ],
+                )?
+                .l()?;
+            let mut out = [0.0f32; 4];
+            env.get_float_array_region(jni::objects::JFloatArray::from(array), 0, &mut out)?;
+            Ok(out)
+        });
+        let [l, t, r, b] = insets;
+        EdgeInsets::only(l, t, r, b)
+    }
+
+    fn set_back_target(&mut self, navigator: Option<NodeId>) {
+        op(format_args!("back_target {navigator:?}"));
+        let view = navigator.map(|n| self.view(n));
+        let activity = self.activity.clone();
+        self.frame("setBackTarget", |env| {
+            let null = JObject::null();
+            env.call_method(
+                activity.as_obj(),
+                "setBackTarget",
+                "(Landroid/view/View;)V",
+                &[JValue::Object(view.as_ref().map_or(&null, |v| v.as_obj()))],
             )?;
             Ok(())
         });

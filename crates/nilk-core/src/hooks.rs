@@ -49,23 +49,36 @@ struct ScopeContext {
     parent: Option<ScopeId>,
     values: HashMap<TypeId, Box<dyn Any>>,
     /// Back handlers: registration number, whether the screen is shown,
-    /// the handler.
-    back: Vec<(u64, Option<ShownFn>, BackFn)>,
+    /// the handler, and what it would do (`None`: unknown, an app's own).
+    back: Vec<(u64, Option<ShownFn>, BackFn, Option<PredictFn>)>,
 }
 
 /// Whether the screen a back handler is in is shown.
 pub(crate) type ShownFn = Rc<dyn Fn() -> bool>;
 pub(crate) type BackFn = Rc<RefCell<dyn FnMut() -> bool>>;
+/// What a navigator's back handler would do: pop this navigator node, or
+/// nothing (`None`: it can't pop, back goes on to the next handler).
+pub(crate) type PredictFn = Rc<dyn Fn() -> Option<crate::NodeId>>;
 
-pub(crate) fn add_back_handler(scope: ScopeId, shown: Option<ShownFn>, f: BackFn) {
+pub(crate) fn add_back_handler(
+    scope: ScopeId,
+    shown: Option<ShownFn>,
+    f: BackFn,
+    predict: Option<PredictFn>,
+) {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    CONTEXTS.with_borrow_mut(|c| c.entry(scope).or_default().back.push((n, shown, f)));
+    CONTEXTS.with_borrow_mut(|c| {
+        c.entry(scope)
+            .or_default()
+            .back
+            .push((n, shown, f, predict))
+    });
 }
 
 /// The back handlers of shown screens: deepest component first, then the
 /// latest registered.
-pub(crate) fn back_handlers() -> Vec<BackFn> {
+pub(crate) fn back_handlers() -> Vec<(BackFn, Option<PredictFn>)> {
     CONTEXTS.with_borrow(|c| {
         let depth = |mut s: ScopeId| {
             let mut d = 0;
@@ -75,18 +88,18 @@ pub(crate) fn back_handlers() -> Vec<BackFn> {
             }
             d
         };
-        let mut all: Vec<(usize, u64, BackFn)> = c
+        let mut all: Vec<(usize, u64, BackFn, Option<PredictFn>)> = c
             .iter()
             .flat_map(|(scope, ctx)| {
                 ctx.back
                     .iter()
-                    .filter(|(_, shown, _)| shown.as_ref().is_none_or(|f| f()))
-                    .map(move |(n, _, f)| (*scope, *n, f.clone()))
+                    .filter(|(_, shown, _, _)| shown.as_ref().is_none_or(|f| f()))
+                    .map(move |(n, _, f, p)| (*scope, *n, f.clone(), p.clone()))
             })
-            .map(|(scope, n, f)| (depth(scope), n, f))
+            .map(|(scope, n, f, p)| (depth(scope), n, f, p))
             .collect();
-        all.sort_by_key(|(depth, n, _)| std::cmp::Reverse((*depth, *n)));
-        all.into_iter().map(|(_, _, f)| f).collect()
+        all.sort_by_key(|(depth, n, _, _)| std::cmp::Reverse((*depth, *n)));
+        all.into_iter().map(|(_, _, f, p)| (f, p)).collect()
     })
 }
 
@@ -180,7 +193,7 @@ pub fn use_window() -> WindowMetrics {
 /// The insets covered by system UI (status bar, notch, home indicator); see
 /// [`use_window`].
 pub fn use_safe_area() -> EdgeInsets {
-    use_window().safe_area
+    crate::navigation::safe_area(use_window().safe_area)
 }
 
 /// Makes the hooks of `scope` available to the render function `f`, and

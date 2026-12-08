@@ -31,7 +31,7 @@ mod text;
 mod vdom;
 mod widget;
 
-pub use backend::{Backend, EventKind, NodeId, NodeKind, PropValue};
+pub use backend::{Backend, EventKind, NodeId, NodeKind, PropValue, Transition};
 pub use decoration::{
     Border, BorderSide, BoxDecoration, BoxShadow, BoxShape, LinearGradient, Offset,
 };
@@ -53,7 +53,12 @@ pub use layout_widgets::{
     Positioned, SafeArea, Set, SizedBox, Spacer, Stack, Unset, Wrap,
 };
 pub use lifecycle::{AppState, use_app_state, use_memory_warning, use_saved_signal};
-pub use navigation::{Navigator, NavigatorHandle, use_back_handler, use_navigator};
+pub use navigation::{
+    NamedRoute, Navigation, NavigationContainer, Navigator, NavigatorHandle, PageRoute,
+    ScreenOptions, StackNavigator, StackScreen, Tab, TabNavigator, TabScreen, Tabs, TabsHandle,
+    use_back_handler, use_deep_link, use_navigation, use_navigator, use_route_params,
+    use_screen_options, use_tabs,
+};
 pub use reactive::{Memo, ScopeId, Signal, create_effect, on_cleanup, untrack};
 pub use rn::{
     AlignItems, FlatList, FlexDirection, JustifyContent, Sides, Style, TextInput, TextStyleSource,

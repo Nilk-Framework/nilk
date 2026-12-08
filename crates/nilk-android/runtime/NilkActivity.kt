@@ -22,7 +22,13 @@ class NilkActivity : Activity() {
         // Before Rust starts: plugins may be called during the first render.
         NilkPlugins.attach(this)
         // The launch intent, once: a recreated activity gets it again.
-        if (savedInstanceState == null) NilkPlugins.onNewIntent(intent)
+        if (savedInstanceState == null) {
+            // A deep link that starts the app (unless a plugin's): before
+            // the first render, so its navigators start at its screens.
+            if (!NilkPlugins.onNewIntent(intent)) {
+                linkOf(intent)?.let { NilkEvents.inRust { nativeOpenUrl(it) } }
+            }
+        }
         // A first guess at the window size; the root view reports the real
         // one from its first measure pass, before anything is drawn.
         val m = resources.displayMetrics
@@ -34,20 +40,59 @@ class NilkActivity : Activity() {
         NilkEvents.inRust {
             nativeStart(this, m.widthPixels / m.density, m.heightPixels / m.density, m.density)
         }
-        if (Build.VERSION.SDK_INT >= 33) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            // Predictive back: the navigator that would pop follows the
+            // gesture.
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                object : android.window.OnBackAnimationCallback {
+                    private var target: NilkNavigator? = null
+                    override fun onBackStarted(e: android.window.BackEvent) {
+                        target = backTarget
+                        target?.backStarted()
+                    }
+                    override fun onBackProgressed(e: android.window.BackEvent) {
+                        target?.backProgressed(e.progress)
+                    }
+                    override fun onBackCancelled() {
+                        target?.backCancelled()
+                        target = null
+                    }
+                    override fun onBackInvoked() {
+                        target = null
+                        goBack()
+                    }
+                },
+            )
+        } else if (Build.VERSION.SDK_INT >= 33) {
             // Apps targeting Android 16 get no onBackPressed: back comes here.
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
-            ) {
-                if (!NilkEvents.inRust { nativeBack() }) {
-                    // What back does on Android 12+ without the app: the
-                    // task goes to the background, the activity (and the
-                    // app's state) stays.
-                    moveTaskToBack(true)
-                }
-            }
+            ) { goBack() }
         }
     }
+
+    /** The navigator back would pop, as Rust last said (predictive back). */
+    private var backTarget: NilkNavigator? = null
+
+    /** Called from Rust (Backend::set_back_target). */
+    @Suppress("unused")
+    fun setBackTarget(navigator: android.view.View?) {
+        backTarget = navigator as? NilkNavigator
+    }
+
+    /** Back: the app's handlers and navigators first. */
+    fun goBack() {
+        if (!NilkEvents.inRust { nativeBack() }) {
+            // What back does on Android 12+ without the app: the task goes
+            // to the background, the activity (and the app's state) stays.
+            moveTaskToBack(true)
+        }
+    }
+
+    /** The URL of a deep link (`ACTION_VIEW`), if [intent] is one. */
+    private fun linkOf(intent: android.content.Intent?): String? =
+        intent?.takeIf { it.action == android.content.Intent.ACTION_VIEW }?.dataString
 
     /** Back where the callback above isn't used: the navigators first. */
     @Deprecated("Android 13+ uses the OnBackInvokedCallback above")
@@ -55,7 +100,7 @@ class NilkActivity : Activity() {
     override fun onBackPressed() {
         // Not finish(): like Android 12+ does for launcher activities, the
         // task goes to the background and the app keeps its state.
-        if (!NilkEvents.inRust { nativeBack() }) moveTaskToBack(true)
+        goBack()
     }
 
     override fun onStart() {
@@ -103,7 +148,9 @@ class NilkActivity : Activity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        NilkPlugins.onNewIntent(intent)
+        if (!NilkPlugins.onNewIntent(intent)) {
+            linkOf(intent)?.let { NilkEvents.inRust { nativeOpenUrl(it) } }
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -209,6 +256,7 @@ class NilkActivity : Activity() {
         left: Float, top: Float, right: Float, bottom: Float)
     private external fun nativeFlush()
     private external fun nativeBack(): Boolean
+    private external fun nativeOpenUrl(url: String)
     private external fun nativeStop()
     private external fun nativeAppState(state: Int)
     private external fun nativeMemoryWarning()

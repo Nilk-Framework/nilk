@@ -245,18 +245,18 @@ fn pushing_hides_the_screen_below() {
     app.log();
     app.press_button("open 7");
     let log = app.diff_log();
-    // Home is hidden with one prop, untouched otherwise (not rendered
-    // again); the new screen is built next to it, filling the window.
-    assert_eq!(log[..2], ["request_flush", "set_prop #3 hidden=true"]);
+    // Home is untouched (not rendered again); the new screen is built next
+    // to it, filling the window, then the navigator shows it on top.
+    assert_eq!(log[..2], ["request_flush", "create #8 Screen"]);
+    assert_eq!(log.last().unwrap(), "stack #2 [#3, #8] Push");
     assert!(
-        log[2..]
-            .iter()
+        log.iter()
             .all(|l| !l.contains("#3 ") && !l.contains("Home")),
         "{log:?}"
     );
     assert!(
         app.tree()
-            .contains("  View [0,0 360x640]\n    Text \"Details 7"),
+            .contains("  Screen [0,0 360x640]\n      Text \"Details 7"),
         "{}",
         app.tree()
     );
