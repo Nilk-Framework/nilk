@@ -120,13 +120,14 @@ pub mod prelude {
         Color, Colors, Column, Container, CrossAxisAlignment, DecoratedBox, DragEvent, EdgeInsets,
         EventHandler, Expanded, FlatList, FlexDirection, FlexFit, Flexible, FontStyle, FontWeight,
         Fragment, GestureDetector, Image, InputDecoration, JustifyContent, LinearGradient,
-        ListView, MainAxisAlignment, MainAxisSize, Memo, Offset, Opacity, Orientation, Padding,
-        Positioned, PressEvent, Row, SafeArea, ScrollController, ScrollEvent, Signal,
-        SingleChildScrollView, SizedBox, Spacer, Stack, StackFit, Style, StyleSheet, TapEvent,
-        Text, TextAlign, TextDecoration, TextField, TextInput, TextInputAction, TextInputType,
-        TextOverflow, TextSpan, TextStyle, TextWidthBasis, View, Widget, Wrap, WrapAlignment,
-        WrapCrossAlignment, component, on_cleanup, rsx, text, ui, untrack, use_effect, use_hook,
-        use_memo, use_safe_area, use_scroll_controller, use_signal, use_window, widgets,
+        ListView, MainAxisAlignment, MainAxisSize, Memo, Navigator, NavigatorHandle, Offset,
+        Opacity, Orientation, Padding, Positioned, PressEvent, Row, SafeArea, ScrollController,
+        ScrollEvent, Signal, SingleChildScrollView, SizedBox, Spacer, Stack, StackFit, Style,
+        StyleSheet, TapEvent, Text, TextAlign, TextDecoration, TextField, TextInput,
+        TextInputAction, TextInputType, TextOverflow, TextSpan, TextStyle, TextWidthBasis, View,
+        Widget, Wrap, WrapAlignment, WrapCrossAlignment, component, on_cleanup, provide_context,
+        rsx, text, ui, untrack, use_back_handler, use_context, use_effect, use_hook, use_memo,
+        use_navigator, use_safe_area, use_scroll_controller, use_signal, use_window, widgets,
     };
 }
 

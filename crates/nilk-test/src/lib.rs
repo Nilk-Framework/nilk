@@ -167,6 +167,12 @@ struct MockNode {
     offset: f32,
 }
 
+impl MockNode {
+    fn hidden(&self) -> bool {
+        self.props.get("hidden") == Some(&PropValue::Bool(true))
+    }
+}
+
 /// Records operations and maintains the native tree they describe.
 /// Invalid sequences (unknown nodes, double insert, destroying a node that
 /// still has children...) panic immediately.
@@ -255,6 +261,9 @@ impl MockBackend {
         let mut stack: Vec<NodeId> = self.root.into_iter().collect();
         while let Some(id) = stack.pop() {
             let n = &self.nodes[&id];
+            if n.hidden() {
+                continue;
+            }
             if n.kind == kind {
                 out.push(id);
             }
@@ -281,7 +290,8 @@ impl MockBackend {
         None
     }
 
-    /// Depth-first search from the root for a node.
+    /// Depth-first search from the root for a node. Hidden views (and
+    /// what's in them) are skipped, as a user can't see or touch them.
     pub fn find(
         &self,
         pred: impl Fn(NodeKind, &str, &BTreeMap<String, PropValue>) -> bool,
@@ -289,6 +299,9 @@ impl MockBackend {
         let mut stack: Vec<NodeId> = self.root.into_iter().collect();
         while let Some(id) = stack.pop() {
             let n = &self.nodes[&id];
+            if n.hidden() {
+                continue;
+            }
             if pred(n.kind, &n.text, &n.props) {
                 return Some(id);
             }
@@ -298,7 +311,8 @@ impl MockBackend {
     }
 
     /// The mounted tree as indented text with frames, e.g.
-    /// `View\n  Text "a" [0,0 8x20]`.
+    /// `View\n  Text "a" [0,0 8x20]`. A hidden view shows as `View hidden`,
+    /// without what's in it.
     pub fn tree(&self) -> String {
         self.render_tree(true)
     }
@@ -330,6 +344,10 @@ impl MockBackend {
             }
             if let Some(frame) = n.frame.filter(|_| frames) {
                 out.push_str(&format!(" [{frame}]"));
+            }
+            if n.hidden() {
+                out.push_str(" hidden\n");
+                return;
             }
             out.push('\n');
             for &c in &n.children {
@@ -575,6 +593,14 @@ impl TestApp {
             .filter(|op| !matches!(op, Op::Frame(..)))
             .map(Op::to_string)
             .collect()
+    }
+
+    /// The back button (Android), then flushes: `true` if the app handled
+    /// it (`false`: the platform would leave the app).
+    pub fn back(&mut self) -> bool {
+        let handled = self.dom.back(&mut self.backend);
+        self.flush();
+        handled
     }
 
     /// Delivers a press to `node` (like the platform does). Does not flush.

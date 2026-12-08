@@ -977,6 +977,12 @@ impl Backend for IosBackend<'_> {
             _ => default,
         };
         let on = !matches!(value, PropValue::Bool(false));
+        if name == "hidden" {
+            // Hidden views keep their frame and get no touches.
+            self.view(node)
+                .setHidden(matches!(value, PropValue::Bool(true)));
+            return;
+        }
         match self.nodes.get_mut(&node) {
             Some(NativeView::Image(img)) => {
                 match name {

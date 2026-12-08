@@ -125,6 +125,7 @@ value_types!(
     TextInputType,
     TextInputAction,
     Style,
+    InputDecoration,
 );
 
 impl<T: HotArg> HotArg for Vec<T> {
@@ -251,6 +252,7 @@ fn registry() -> &'static Registry {
             "Alignment::new"(x: f32, y: f32) => Alignment::new(x, y);
             "Offset::new"(dx: f32, dy: f32) => Offset::new(dx, dy);
             "Style::new"() => Style::new();
+            "InputDecoration::new"() => InputDecoration::new();
         }
         methods! { r;
             Color {
@@ -290,6 +292,9 @@ fn registry() -> &'static Registry {
                 border_radius(b: BorderRadius);
                 box_shadow(s: Vec<BoxShadow>);
                 shape(s: BoxShape);
+            }
+            InputDecoration {
+                hint_text(s: String);
             }
             Style {
                 flex_direction(v: FlexDirection);

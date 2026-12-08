@@ -9,6 +9,7 @@
 //! | `NilkActivity.nativeResize(w, h, d, l,t,r,b)`| [`resize`]      |
 //! | `NilkActivity.nativeRemeasure()`             | [`remeasure`]   |
 //! | `NilkActivity.nativeFlush()`                 | [`flush`]       |
+//! | `NilkActivity.nativeBack()`                  | [`back`]        |
 //! | `NilkActivity.nativeStop()`                  | [`stop`]        |
 //! | `NilkEvents.nativeEvent(node, kind, a..d, s)`| [`on_event`]    |
 //!
@@ -115,6 +116,16 @@ macro_rules! export_app {
             _this: $crate::jni::objects::JObject<'local>,
         ) {
             $crate::flush(env);
+        }
+
+        // SAFETY: (no_mangle) unique JNI symbol; matches
+        // `nativeBack(): Boolean`.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_nilk_NilkActivity_nativeBack<'local>(
+            env: $crate::jni::JNIEnv<'local>,
+            _this: $crate::jni::objects::JObject<'local>,
+        ) -> $crate::jni::sys::jboolean {
+            $crate::back(env).into()
         }
 
         // SAFETY: (no_mangle) unique JNI symbol; matches `nativeStop()`.
@@ -288,6 +299,22 @@ pub fn flush(mut env: JNIEnv<'_>) {
         debug_assert_main_thread(&mut env);
         with_state(&mut env, "nativeFlush", |dom, b| dom.flush(b));
     });
+}
+
+/// Implementation of `NilkActivity.nativeBack()`: `true` if the app
+/// handled the back button (a navigator popped).
+#[doc(hidden)]
+pub fn back(mut env: JNIEnv<'_>) -> bool {
+    nilk_core::ffi_guard("nativeBack", false, || {
+        debug_assert_main_thread(&mut env);
+        let mut handled = false;
+        with_state(&mut env, "nativeBack", |dom, b| {
+            handled = dom.back(b);
+            // Show the pop now, not on the next frame.
+            dom.flush(b);
+        });
+        handled
+    })
 }
 
 /// Implementation of `NilkActivity.nativeStop()`.

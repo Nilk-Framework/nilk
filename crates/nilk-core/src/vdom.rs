@@ -200,6 +200,7 @@ impl VirtualDom {
             rendered: Widget::Empty,
             parent_node: NodeId(0),
         }));
+        hooks::scope_created(root_scope, None);
         VirtualDom {
             scopes,
             root_scope,
@@ -338,6 +339,15 @@ impl VirtualDom {
         true
     }
 
+    /// The back button (Android): runs the back handlers of the screens
+    /// shown, deepest first, which pop navigators. `false` if none handled
+    /// it: the platform does the usual (leaves the app).
+    pub fn back(&mut self, b: &mut dyn Backend) -> bool {
+        let handled = reactive::untrack(crate::navigation::back);
+        self.schedule(b);
+        handled
+    }
+
     /// Calls `request_flush` once if there is pending work and no flush is
     /// already requested. Call it after changing signals outside an event.
     pub fn schedule(&mut self, b: &mut dyn Backend) {
@@ -435,7 +445,7 @@ impl VirtualDom {
         parent_node: NodeId,
     ) -> ScopeId {
         let depth = self.scope(parent).depth + 1;
-        ScopeId(self.scopes.insert_with(|key| Scope {
+        let sid = ScopeId(self.scopes.insert_with(|key| Scope {
             parent: Some(parent),
             depth,
             component,
@@ -443,7 +453,9 @@ impl VirtualDom {
             observer: reactive::create_scope_observer(ScopeId(key)),
             rendered: Widget::Empty,
             parent_node,
-        }))
+        }));
+        hooks::scope_created(sid, Some(parent));
+        sid
     }
 
     fn render_scope(&mut self, sid: ScopeId) -> Widget {
@@ -478,6 +490,7 @@ impl VirtualDom {
     fn unmount_scope(&mut self, sid: ScopeId) {
         if let Some(scope) = self.scopes.remove(sid.0) {
             reactive::dispose_scope(sid, scope.observer);
+            hooks::scope_removed(sid);
         }
     }
 
@@ -1453,6 +1466,7 @@ impl Drop for VirtualDom {
         // Drop the scopes (and the closures they hold) before resetting the
         // runtime, which runs any remaining effect cleanups.
         drop(std::mem::take(&mut self.scopes));
+        hooks::reset_contexts();
         hooks::set_window_signal(None);
         reactive::reset();
         let _ = ACTIVE.try_with(|a| a.set(false));

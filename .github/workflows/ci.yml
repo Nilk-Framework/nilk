@@ -40,12 +40,12 @@ jobs:
           NILK_HOT_IDENTITY: 1
       # Type-check the platform backends through the example apps.
       - name: Clippy (Android)
-        run: cargo clippy --target aarch64-linux-android -p nilk-hello -p nilk-counter -p nilk-login -p nilk-feed -p nilk-todo -- -D warnings
+        run: cargo clippy --target aarch64-linux-android -p nilk-hello -p nilk-counter -p nilk-login -p nilk-feed -p nilk-todo -p nilk-notes -- -D warnings
       - name: Clippy (Android, hot reload)
         run: cargo clippy --target aarch64-linux-android -p nilk-todo --features nilk/hot-reload -- -D warnings
       # --no-default-features turns off oslog, whose build script needs the iOS SDK.
       - name: Clippy (iOS)
-        run: cargo clippy --target aarch64-apple-ios -p nilk-hello -p nilk-counter -p nilk-login -p nilk-feed -p nilk-todo --no-default-features -- -D warnings
+        run: cargo clippy --target aarch64-apple-ios -p nilk-hello -p nilk-counter -p nilk-login -p nilk-feed -p nilk-todo -p nilk-notes --no-default-features -- -D warnings
 
   android:
     name: Android (cargo nilk build)
