@@ -1,0 +1,198 @@
+# Writing a plugin
+
+A plugin is a Rust crate with a folder of Kotlin and a folder of Swift.
+The Rust side calls native methods by name through a `Channel`, and gets
+typed results back. Native code can also send events to Rust.
+
+```sh
+cargo nilk plugin new nilk-battery
+```
+
+This makes a working plugin, with tests that run without a device:
+
+```text
+nilk-battery/
+├── Cargo.toml                    # the crate, and what cargo nilk builds in
+├── src/lib.rs                    # the Rust API
+├── android/NilkBatteryPlugin.kt  # the Android side
+├── ios/NilkBatteryPlugin.swift   # the iOS side
+├── tests/plugin.rs               # tests against a mock native side
+└── README.md
+```
+
+To try it in an app, add it as a path dependency:
+`nilk-battery = { path = "../nilk-battery" }`.
+
+## The Rust side
+
+```rust
+use nilk::plugin::{Call, Channel};
+use nilk::TaskHandle;
+
+const CHANNEL: Channel = Channel::new("nilk_battery");
+
+/// The battery level, from 0.0 to 1.0.
+pub fn level() -> Call<f64> {
+    CHANNEL.call("level", &())
+}
+
+/// Calls `f` with each new level until the task is cancelled, or the
+/// component that started it unmounts.
+pub fn on_change(f: impl FnMut(f64) + 'static) -> TaskHandle {
+    CHANNEL.listen("change", f)
+}
+```
+
+- `CHANNEL.call(method, &args)` returns a `Call<R>`: a future of
+  `Result<R, PluginError>`. It owns what it needs, so the arguments may be
+  borrowed, and it can run in `use_resource`, `spawn_then` or any task.
+- `CHANNEL.listen(event, f)` calls `f` on the UI thread with each event of
+  that name. It returns a `TaskHandle` and stops when the task is
+  cancelled. `CHANNEL.events(event)` returns the events as an async
+  stream instead.
+- Arguments, results and events are any serde types. They cross as CBOR.
+- Give the channel a name no other plugin will use. First-party plugins
+  use `nilk.<name>`.
+
+## The Android side
+
+```kotlin
+package com.example.nilk_battery
+
+import android.content.Context
+import android.os.BatteryManager
+import dev.nilk.NilkCall
+import dev.nilk.NilkPlugin
+import dev.nilk.NilkPluginHost
+
+class NilkBatteryPlugin : NilkPlugin {
+    override val channel = "nilk_battery"
+    private lateinit var host: NilkPluginHost
+
+    override fun attach(host: NilkPluginHost) {
+        this.host = host
+    }
+
+    override fun onCall(call: NilkCall) {
+        when (call.method) {
+            "level" -> {
+                val bm = host.context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+                call.success(bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) / 100.0)
+            }
+            else -> call.error("unimplemented", call.method)
+        }
+    }
+}
+```
+
+- `onCall` runs on the main thread. Answer each call once, with
+  `call.success(value)` or `call.error(code, message)`, now or later.
+- `call.args` holds the arguments; `call.arg<T>("key")` reads a field of a
+  struct.
+- `host.context` is the application context, and `host.activity` the
+  activity showing the app (`null` while there is none). `host.emit(channel,
+  event, value)` sends an event, from any thread.
+- `onListen(event)` and `onCancel(event)` say when Rust starts and stops
+  listening to an event: start and stop the work behind it there.
+- `onActivityResult`, `onRequestPermissionsResult` and `onNewIntent`
+  deliver the activity's results and intents (the launch intent first,
+  then notification taps and links). Return `true` from those you handle.
+
+## The iOS side
+
+```swift
+import UIKit
+
+final class NilkBatteryPlugin: NilkPlugin {
+    let channel = "nilk_battery"
+
+    func onCall(_ call: NilkCall) {
+        switch call.method {
+        case "level":
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            call.success(Double(UIDevice.current.batteryLevel))
+        default:
+            call.error("unimplemented", call.method)
+        }
+    }
+}
+```
+
+The same shape: `attach(_ host:)`, `onCall`, `onListen` and `onCancel`
+(all but `onCall` are optional). `host.viewController` is the view
+controller to present from.
+
+## Values
+
+| Rust | Kotlin | Swift |
+|---|---|---|
+| struct, map | `Map` | `[String: Any?]` |
+| `Vec`, tuple | `List` | `[Any?]` |
+| `String` | `String` | `String` |
+| integers | `Long` | `Int64` |
+| `f32`, `f64` | `Double` | `Double` |
+| `bool` | `Boolean` | `Bool` |
+| `nilk::plugin::Bytes` (a `Vec<u8>` is a list of numbers) | `ByteArray` | `Data` |
+| `None`, `()` | `null` | `nil` |
+
+A Rust struct arrives as a map of its fields, and a native map decodes into
+a struct.
+
+## Building it in
+
+The crate's `Cargo.toml` tells `cargo nilk` what to add to apps that use
+it:
+
+```toml
+[package.metadata.nilk.plugin.android]
+class = "com.example.nilk_battery.NilkBatteryPlugin"  # sources in android/
+dependencies = ["androidx.core:core-ktx:1.13.1"]      # Gradle
+permissions = ["android.permission.BATTERY_STATS"]    # the manifest
+application = ['<receiver android:name="com.example.nilk_battery.Low" />']  # inside <application>
+
+[package.metadata.nilk.plugin.ios]
+class = "NilkBatteryPlugin"                           # sources in ios/
+frameworks = ["CoreHaptics"]
+info = { NSCameraUsageDescription = "Takes photos" }  # Info.plist
+```
+
+App Store review rejects apps that reference some APIs (the camera, the
+photo library, location) without a purpose string in Info.plist. Each
+Info.plist entry, the plugins' and the app's, defines a Swift flag
+`NILK_INFO_<key>`. Build such code only when the app has the entry:
+
+```swift
+#if NILK_INFO_NSCameraUsageDescription
+import AVFoundation
+#endif
+```
+
+## Testing
+
+`MockPlatform` stands in for the native side, so the Rust API is tested
+with `cargo test`:
+
+```rust
+#[test]
+fn reads_the_level() {
+    let native = MockPlatform::install();
+    native.on("nilk_battery", "level", |()| Ok(0.8));
+    let level = Signal::new(None);
+    let mut app = TestApp::with(move || {
+        use_hook(|| spawn_then(CHANNEL.call::<(), f64>("level", &()), move |l| level.set(Some(l))));
+        ui! { Text("x") }
+    });
+    app.settle();
+    assert_eq!(level.get().unwrap().unwrap(), 0.8);
+    assert_eq!(native.calls(), ["nilk_battery.level"]);
+}
+```
+
+See [Testing](/docs/testing#plugins) for the rest of `MockPlatform`.
+
+## Publishing
+
+Publish the crate to crates.io as usual. Its `android/` and `ios/` folders
+must be in the package (they are, unless `include` or `exclude` in
+`Cargo.toml` leaves them out). Apps then use it like any first-party
+plugin.

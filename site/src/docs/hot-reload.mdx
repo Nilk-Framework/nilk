@@ -1,0 +1,75 @@
+# Hot reload
+
+`cargo nilk run android` in debug mode keeps running after the app starts
+and watches your app's `.rs` files.
+
+- Saving an edit inside a `ui!`, `rsx!` or `StyleSheet!` block **updates
+  the running app in place**, in about a third of a second, and every
+  component keeps its state: signals, hooks, what's in the lists.
+- Any other edit **rebuilds, reinstalls and relaunches** the app by itself
+  (about 12 seconds for a small app), so you can just keep saving.
+- A file that doesn't parse (you're mid-edit) is skipped until the next
+  save.
+
+```sh
+cargo nilk run android     # debug: hot reload on
+```
+
+## What reloads in place
+
+- Text, number and `true`/`false` literals anywhere in a block, including
+  the text around `{holes}` in strings (`"{left} left"` to
+  `"{left} to go"`).
+- Adding, removing, reordering and re-nesting widgets, and adding built-in
+  widgets made of literals (`Text("Hi")`, `SizedBox(height: 12)`,
+  `Row(spacing: 8, children: [..])`).
+- Values: colours, enum values, `EdgeInsets`, `TextStyle` and the other
+  style types, builder chains included. For example `Colors::RED` to
+  `Color::hex("#4F46E5")`, `EdgeInsets::all(8)` to
+  `EdgeInsets::symmetric(8, 16)`, or
+  `TextStyle::new().font_size(18)` to `TextStyle::new().font_size(20).color(..)`.
+- Literal and value arguments added to built-in widgets (`max_lines: 2`,
+  `main_axis_alignment: MainAxisAlignment::End`).
+- `StyleSheet!` property values, and properties added to an entry.
+- Moving existing Rust code around: a handler, an `{expr}`, an `if` or a
+  `for` moves with its widget.
+- The bodies of closures written in widget syntax
+  (`item_builder: |i| Text(..)`), and nested blocks.
+
+## What rebuilds
+
+- New or changed Rust code: expressions, handlers, a new `{hole}` in a
+  string, removing an argument that isn't a literal, and your own
+  constants (`INK`, `Palette::INK`).
+- Adding, removing or renaming `StyleSheet!` entries, and removing their
+  properties.
+- Anything outside the blocks, and new or deleted files.
+
+## How it works
+
+`cargo nilk run` turns on nilk's `hot-reload` feature in debug builds.
+Release builds and plain `cargo build` never have it.
+
+1. With the feature on, each block is compiled twice: as usual, and as an
+   interpreter of patches. The interpreter evaluates the block's Rust code
+   in place and assembles the widget tree a patch describes.
+2. When you save, the CLI diffs the file against the source the app was
+   built from, with the same parser the macros use.
+3. It sends the patches over `adb reverse` (port 47474). The app applies
+   them on its next frame and re-renders every component. A block without
+   a patch runs its usual code.
+
+Widgets without keys are matched by their common prefix and suffix within
+their parent. Inserting or removing one leaves its siblings alone, on any
+re-render, not only on hot reloads.
+
+## Limits
+
+- Replacing a widget by one of another kind recreates it. Its signals are
+  kept, but native state such as a scroll position or a text field's
+  cursor is not.
+- `nilk` and `cargo-nilk` must be the same version. The app says so if
+  they aren't, and the CLI rebuilds.
+- Android only for now; the iOS simulator is next.
+- Only files in the app's own directory are watched, and the app must
+  depend on `nilk` directly.

@@ -3,6 +3,9 @@
 A mobile UI framework written in Rust. Apps are written in Rust and render
 real native widgets: UIKit on iOS and Android Views on Android.
 
+**Documentation: [docs.nilk.dev](https://docs.nilk.dev)** — guides, every
+widget and plugin, and moving from Flutter or React Native.
+
 ```
 crates/nilk           facade: `use nilk::prelude::*;`
 crates/nilk-core      reactive system, components/hooks, virtual tree, diff, scheduler, Backend trait

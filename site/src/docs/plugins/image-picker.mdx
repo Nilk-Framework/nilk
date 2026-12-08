@@ -1,0 +1,64 @@
+# Image picker
+
+`nilk-image-picker` lets the user pick photos from their library, or take
+one with the camera.
+
+```toml
+[dependencies]
+nilk-image-picker = "0.0.11"
+```
+
+```rust
+use nilk_image_picker::Options;
+
+#[component]
+fn AvatarPicker() -> Widget {
+    let mut size = use_signal(|| None::<(u32, u32)>);
+    ui! {
+        Column(children: [
+            Button(label: "Choose a photo", on_pressed: move |_| {
+                let options = Options::new().max_size(1600, 1600).quality(85);
+                spawn_then(nilk_image_picker::pick_image(options), move |picked| {
+                    if let Ok(Some(image)) = picked {
+                        // image.bytes holds the JPEG: upload it or save it.
+                        size.set(Some((image.width, image.height)));
+                    }
+                });
+            }),
+            if let Some((w, h)) = size() { Text("Picked a {w} × {h} photo") },
+        ])
+    }
+}
+```
+
+| Function | Returns | |
+|---|---|---|
+| `pick_image(options)` | `Option<Image>` | Shows the photo picker. `None` if the user cancels. |
+| `pick_images(limit, options)` | `Vec<Image>` | Up to `limit` photos (0: as many as the system allows), in the order picked. Empty if the user cancels. |
+| `take_photo(options)` | `Option<Image>` | Opens the camera. `None` if the user cancels. |
+
+`Options::new()` returns full-size images at JPEG quality 90.
+`.max_size(width, height)` scales them down (never up) to fit, keeping
+their shape, and `.quality(1..=100)` sets the JPEG quality.
+
+An `Image` has `bytes` (a `nilk::plugin::Bytes`; `image.bytes.0` is the
+`Vec<u8>`), `mime` (`image/jpeg`), `width` and `height`. Images always come
+back as JPEG, turned upright.
+
+## Permissions
+
+- Picking from the library needs **no permission**: the system picker
+  shows the photos, and the app only gets the ones picked.
+- `take_photo` uses the camera app on Android, which needs no permission.
+  But if your app declares `android.permission.CAMERA` (for another
+  reason), Android requires it to be granted first: request it with
+  [permissions](/docs/plugins/permissions), or the call fails with
+  `camera_permission`.
+- On iOS, `take_photo` needs `NSCameraUsageDescription` in Info.plist:
+
+  ```toml
+  [ios]
+  info = { NSCameraUsageDescription = "Takes your profile photo" }
+  ```
+
+  Without it, or on a device with no camera, it fails with `no_camera`.

@@ -1,0 +1,121 @@
+# Platforms and devices
+
+| | Android | iOS |
+|---|---|---|
+| Minimum version | Android 7.0, API 24 (`[android] min_sdk`) | iOS 15 (`[ios] deployment_target`) |
+| Build machine | Linux, macOS or Windows | A Mac with Apple silicon |
+| Native views | Android views over JNI | UIKit |
+| Hot reload | Yes | Not yet (the simulator is next) |
+| Status | Run on physical phones and the emulator | Type-checked and tested on the host; **not yet run on a device or simulator** |
+
+The iOS backend implements every widget and plugin, and `cargo nilk`
+generates and builds the Xcode project. It has been developed on Linux, so
+it hasn't been run on Apple hardware yet. Expect rough edges there, and
+please [report them](https://github.com/Arome8240/nilk/issues).
+
+## Android
+
+### Emulator
+
+Start an emulator first, from Android Studio's Device Manager or with
+`$ANDROID_HOME/emulator/emulator -avd <name>`, then:
+
+```sh
+cargo nilk run android
+```
+
+### A physical phone
+
+1. Turn on **Developer options** (tap the build number in Settings → About
+   seven times), then **USB debugging**.
+2. Connect the phone and accept the "Allow USB debugging?" prompt.
+3. `adb devices` should list the phone as `device`, not `unauthorized`.
+4. `cargo nilk run android`. With several devices connected, pick one with
+   `--device <serial>`.
+
+`cargo nilk run android` builds only the connected device's ABI, so it is
+quicker than `cargo nilk build android`, which builds `arm64-v8a` and
+`x86_64` (or the ABIs given with `--abi`).
+
+### Xiaomi, Redmi and POCO phones
+
+MIUI and HyperOS need a few more settings:
+
+- Turn on **Developer options → Install via USB** as well. Without it the
+  install fails with `INSTALL_FAILED_USER_RESTRICTED`.
+- Keep the phone unlocked during the install, and tap **Install** on the
+  dialog that appears.
+- `adb shell input` (used by some test scripts) also needs **USB debugging
+  (Security settings)**.
+- MIUI kills background apps aggressively and won't start a closed app for
+  its alarms unless it may **autostart**. Scheduled
+  [notifications](/docs/plugins/notifications) may not appear while the
+  app is closed until the user allows it.
+
+### Logs
+
+`cargo nilk run android` shows the app's log after launching it
+(`--no-logs` skips that). To read it yourself:
+
+```sh
+adb logcat -s nilk:*
+```
+
+Debug builds also log every native operation at debug level
+(`op: set_text #3 "Count: 1"`), which shows exactly what an update
+touched.
+
+### Release builds
+
+```sh
+cargo nilk build android --release
+```
+
+Release APKs are signed with the debug key for now, so they can be
+installed but not uploaded to Google Play. R8 is off; if you turn it on,
+the generated `proguard-rules.pro` keeps the `dev.nilk.*` classes Rust
+looks up by name.
+
+## iOS
+
+### Simulator
+
+```sh
+open -a Simulator
+cargo nilk run ios
+```
+
+This builds for `aarch64-apple-ios-sim` and installs and launches the app
+on the booted simulator. Intel Macs aren't supported.
+
+### iPhone
+
+```sh
+cargo nilk build ios
+```
+
+This builds the app for device and simulator, wraps both into an
+XCFramework, and generates an Xcode project in
+`target/nilk/<crate>/ios`. Set your team id in `Nilk.toml`, open the
+project, and press ⌘R:
+
+```toml
+[ios]
+team_id = "ABCDE12345"
+```
+
+### Logs
+
+Rust logs go to Xcode's console, or to Console.app filtered on subsystem
+`dev.nilk`. From the command line:
+
+```sh
+xcrun simctl spawn booted log stream --level debug --predicate 'subsystem == "dev.nilk"'
+```
+
+## One window
+
+A Nilk app runs one Android activity or one iOS scene. Multiple windows
+(iPad multitasking with two scenes, Android multi-window with two
+activities) aren't supported; the iOS app sets
+`UIApplicationSupportsMultipleScenes` to false.

@@ -1,0 +1,32 @@
+# Share
+
+`nilk-share` opens the system share sheet, for text and links.
+
+```toml
+[dependencies]
+nilk-share = "0.0.11"
+```
+
+```rust
+#[component]
+fn ShareButton(url: String) -> Widget {
+    ui! {
+        Button(label: "Share", on_pressed: move |_| {
+            let text = format!("Look at this: {url}");
+            spawn_then(nilk_share::text(&text, Some("A link")), |r| {
+                if let Err(e) = r {
+                    nilk::log::warn!("share failed: {e}");
+                }
+            });
+        })
+    }
+}
+```
+
+`text(text, subject)` opens the share sheet with `text`. `subject` is used
+as the title where the target app has one, such as an email's subject.
+
+The call finishes once the sheet is shown. The platforms don't reliably say
+what the user picked, so there is no result.
+
+Channel `nilk.share`.

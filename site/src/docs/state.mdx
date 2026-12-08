@@ -1,0 +1,134 @@
+# State and hooks
+
+State lives in **signals**. A component that reads a signal while
+rendering re-renders when it changes; nothing else does. Hooks are the
+functions, named `use_*`, that give a component state and behaviour that
+last across renders.
+
+```rust
+#[component]
+fn Cart() -> Widget {
+    let mut items = use_signal(|| vec![12.5, 3.0]);
+    let total = use_memo(move || items.with(|i| i.iter().sum::<f64>()));
+    use_effect(move || nilk::log::info!("total is now {}", total()));
+    ui! {
+        Column(children: [
+            Text("{items.with(|i| i.len())} items, {total} in total"),
+            Button(label: "Add", on_pressed: move |_| items.update(|i| i.push(1.0))),
+        ])
+    }
+}
+```
+
+## Signals
+
+`use_signal(|| initial)` returns a `Signal<T>`. It is a `Copy` handle, so
+you can move it into any number of closures.
+
+| | |
+|---|---|
+| `count()` or `count.get()` | The value (a clone). Subscribes the component, memo or effect that reads it. |
+| `count.with(\|v\| ..)` | Borrows the value, for types you don't want to clone. Subscribes. |
+| `count.peek()`, `count.with_peek(..)` | Reads without subscribing. |
+| `count.set(v)` | Replaces the value. |
+| `count.update(\|v\| ..)` | Changes the value in place; returns what the closure returns. |
+| `count += 1`, `count -= 1` | For numbers. |
+| `"{count}"` | Signals display their value, so they work in interpolated strings. |
+
+Writes are batched: all the writes made while handling one event cause one
+re-render of each affected component, at the end of the event.
+
+A signal created in a component belongs to it, and is freed when it
+unmounts. `Signal::new(value)` creates one outside any component (shared
+app state, or tests); it lives until the app stops.
+
+## Memos
+
+`use_memo(|| ..)` is a value derived from signals. It recomputes when a
+signal it read changes, and notifies its own readers only if the new value
+is different (`!=`), so a memo also stops needless re-renders. Read it like
+a signal: `total()`, `total.get()`, `total.with(..)`.
+
+## Effects
+
+`use_effect(|| ..)` runs after the component mounts, and again after any
+update in which a signal it read changed. Use it to sync with the outside
+world: logging, timers, subscriptions.
+
+`on_cleanup(|| ..)`, called inside an effect, runs before the effect runs
+again and when the component unmounts.
+
+```rust
+use_effect(move || {
+    let id = query();
+    let task = spawn(async move { prefetch(id).await });
+    on_cleanup(move || task.cancel());
+});
+```
+
+## Context
+
+`provide_context(value)` makes a value available to every component below
+this one; `use_context::<T>()` reads the nearest one, or `None`. Provide
+signals (or structs of signals) for values that change.
+
+```rust
+#[derive(Clone, Copy)]
+struct Theme { accent: Signal<Color> }
+
+#[component]
+fn App() -> Widget {
+    let accent = use_signal(|| Colors::INDIGO);
+    provide_context(Theme { accent });
+    ui! { Home() }
+}
+
+#[component]
+fn Home() -> Widget {
+    let theme = use_context::<Theme>().expect("App provides the theme");
+    ui! { Text("Hi", style: TextStyle::new().color(theme.accent.get())) }
+}
+```
+
+## The window
+
+- `use_window()` returns the window's size, scale (pixel density) and safe
+  area; `use_window().orientation()` is `Portrait` or `Landscape`. The
+  component re-renders when the window changes, on rotation for example.
+- `use_safe_area()` returns the insets covered by system UI: the status
+  bar, the notch, the home indicator. The `SafeArea` widget applies them
+  for you.
+
+Unlike other hooks, these two may be called anywhere, even conditionally.
+
+## Other hooks
+
+| Hook | |
+|---|---|
+| `use_hook(\|\| ..)` | The primitive: a value created on the first render and returned on every render. |
+| `use_resource`, `use_future` | Async work: see [Async](/docs/async). |
+| `use_app_state`, `use_memory_warning`, `use_saved_signal` | See [Lifecycle](/docs/lifecycle). |
+| `use_navigator`, `use_back_handler` | See [Navigation](/docs/navigation). |
+| `use_scroll_controller` | See [Widgets](/docs/widgets#scrolling). |
+
+`untrack(|| ..)` runs code without subscribing to the signals it reads.
+
+## The rules of hooks
+
+1. Call hooks only at the top level of a component: never inside `if`,
+   loops, closures or event handlers.
+2. Call them in the same order on every render. Each hook remembers where
+   it was called from; a different order or number of hooks panics with
+   both places.
+3. Don't call hooks inside another hook's initializer.
+4. The closures given to `use_memo` and `use_effect` are captured on the
+   **first** render. Read changing inputs through signals, not through
+   captured props.
+
+## How it works
+
+Signals, memos and effects live in thread-local arenas, so their handles
+are small `Copy` values (an index and a generation). Reading a stale handle
+panics with a clear message instead of reading freed state. The runtime is
+single-threaded: signals are not `Send`, and work on other threads (see
+[Async](/docs/async)) hands its results back to the UI thread.

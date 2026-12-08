@@ -1,0 +1,50 @@
+# Storage
+
+`nilk-storage` keeps small values across restarts: SharedPreferences on
+Android, UserDefaults on iOS. Values are any serde type.
+
+```toml
+[dependencies]
+nilk-storage = "0.0.11"
+```
+
+```rust
+#[derive(Clone, Serialize, Deserialize)]
+struct Settings {
+    dark: bool,
+    font_size: u32,
+}
+
+#[component]
+fn SettingsScreen() -> Widget {
+    let settings = use_resource((), |()| nilk_storage::get::<Settings>("settings"));
+    let dark = matches!(settings.state(), ResourceState::Ready(Some(s)) if s.dark);
+    ui! {
+        Button(
+            label: if dark { "Use light mode" } else { "Use dark mode" },
+            on_pressed: move |_| {
+                let next = Settings { dark: !dark, font_size: 16 };
+                spawn_then(nilk_storage::set("settings", &next), move |_| settings.refetch());
+            },
+        )
+    }
+}
+```
+
+| Function | Returns | |
+|---|---|---|
+| `get::<T>(key)` | `Option<T>` | The value under `key`, or `None`. Fails with `decode` if it isn't a `T`. |
+| `set(key, &value)` | `()` | Stores a value, replacing the old one. |
+| `remove(key)` | `()` | Removes a value, if there is one. |
+| `keys()` | `Vec<String>` | The keys that have a value, in no particular order. |
+| `clear()` | `()` | Removes every value. |
+
+Every function returns a future that owns its arguments; run it in a task.
+
+- Values are stored as CBOR, so any type with `Serialize` and
+  `Deserialize` works. Add `serde` with the `derive` feature to your crate.
+- Keep values small: settings, a token, the last tab. This is not a
+  database.
+- Secrets belong in [secure storage](/docs/plugins/secure-storage), which
+  has the same API.
+- Channel `nilk.storage`, for [mocking in tests](/docs/testing#plugins).

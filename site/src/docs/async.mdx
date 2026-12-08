@@ -1,0 +1,125 @@
+# Async
+
+Slow work (network, disk, heavy computation) runs in **tasks** on a
+background thread pool, so the UI never waits for it. Results come back to
+the UI thread, where they can change signals.
+
+```rust
+#[derive(Clone)]
+struct User {
+    name: String,
+}
+
+async fn fetch_user(id: u32) -> Result<User, String> {
+    nilk::task::sleep(std::time::Duration::from_millis(300)).await;
+    Ok(User { name: format!("User {id}") })
+}
+
+#[component]
+fn Profile(id: u32) -> Widget {
+    // Runs on mount, and again whenever `id` changes.
+    let user = use_resource(id, |id| async move { fetch_user(id).await });
+    match user.state() {
+        ResourceState::Loading => ui! { Text("Loading…") },
+        ResourceState::Ready(user) => ui! { Text(user.name) },
+        ResourceState::Failed(e) => ui! {
+            Button(label: "Retry ({e})", on_pressed: move |_| user.refetch())
+        },
+    }
+}
+```
+
+## use_resource
+
+`use_resource(deps, fetch)` calls `fetch(deps)` after the component mounts,
+and again whenever `deps` is different from the last render's. `fetch`
+returns a future of a `Result`.
+
+| | |
+|---|---|
+| `state()` | `ResourceState::Loading`, `Ready(data)` or `Failed(error)`. |
+| `data()` | The latest data, kept while a new fetch runs (to show stale data rather than a spinner). |
+| `loading()`, `error()` | The two other parts of the state. |
+| `refetch()` | Fetches again with the same `deps`. |
+
+When a new fetch starts, the old one is cancelled and its result dropped.
+
+## use_future
+
+`use_future(|| async { .. })` runs a future once, when the component
+mounts. It has `value()` (an `Option` of the output), `pending()`,
+`restart()` and `cancel()`.
+
+## spawn
+
+`spawn(future)` starts a task from anywhere, an event handler say. Its
+future's output must be `()`.
+`spawn_then(future, |output| ..)` also runs a closure with the result, on
+the UI thread. Both return a `TaskHandle` with `cancel()` and
+`is_pending()`.
+
+```rust
+#[component]
+fn SaveButton() -> Widget {
+    let mut status = use_signal(|| "Not saved".to_string());
+    ui! {
+        Column(children: [
+            Text("{status}"),
+            Button(label: "Save", on_pressed: move |_| {
+                status.set("Saving…".into());
+                spawn_then(
+                    async { nilk::task::sleep(std::time::Duration::from_secs(1)).await },
+                    move |_| status.set("Saved".into()),
+                );
+            }),
+        ])
+    }
+}
+```
+
+`spawn_each(|emitter| async move { .. }, |item| ..)` is for a stream of
+results, such as progress or events: each `emitter.emit(item)` in the task
+reaches the closure on the UI thread, in order.
+
+```rust
+#[component]
+fn Download() -> Widget {
+    let mut progress = use_signal(|| 0u32);
+    ui! {
+        Column(children: [
+            Text("{progress}%"),
+            Button(label: "Start", on_pressed: move |_| {
+                spawn_each(
+                    |emitter| async move {
+                        for p in (0..=100).step_by(10) {
+                            nilk::task::sleep(std::time::Duration::from_millis(100)).await;
+                            emitter.emit(p);
+                        }
+                    },
+                    move |p| progress.set(p),
+                );
+            }),
+        ])
+    }
+}
+```
+
+## Rules
+
+- **Tasks end with their component.** A task started by a component (while
+  it renders, or from its event handlers or effects) is cancelled when the
+  component unmounts. Its result is dropped, never applied to a screen that
+  has gone.
+- **Futures must be `Send`**, because they run on other threads. The
+  closures that receive results run on the UI thread and need not be.
+- Tasks run on a multi-thread Tokio runtime (up to four worker threads)
+  with timers and I/O enabled, so libraries built on Tokio work inside
+  them. `nilk::task::sleep(duration)` waits inside a task.
+- In debug builds, an update that takes more than 16 ms (one frame at
+  60 Hz) logs a warning. Move that work into a task.
+
+## Testing
+
+`TestApp::settle()` waits for the running tasks, applies their results and
+re-renders, repeating while results start more tasks. See
+[Testing](/docs/testing).

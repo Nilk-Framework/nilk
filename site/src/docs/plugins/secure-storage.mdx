@@ -1,0 +1,31 @@
+# Secure storage
+
+`nilk-secure-storage` keeps secrets, such as tokens and keys, across
+restarts. On Android values are encrypted with a key in the Android
+Keystore; on iOS they are kept in the Keychain. It has the same API as
+[storage](/docs/plugins/storage).
+
+```toml
+[dependencies]
+nilk-secure-storage = "0.0.11"
+```
+
+```rust
+async fn sign_in(token: String) -> Result<(), nilk::plugin::PluginError> {
+    nilk_secure_storage::set("token", &token).await
+}
+
+async fn saved_token() -> Result<Option<String>, nilk::plugin::PluginError> {
+    nilk_secure_storage::get::<String>("token").await
+}
+```
+
+`get`, `set`, `remove`, `keys` and `clear` work as in storage.
+
+- Keys are not secret, only values.
+- Values can only be read on the device that stored them. If Android
+  restores the app's data from a backup onto a new device, they read as
+  `None`: ask the user to sign in again.
+- On iOS, Keychain items outlive the app: they are still there after it is
+  deleted and installed again. Clear them on first launch if that matters.
+- Channel `nilk.secure_storage`.

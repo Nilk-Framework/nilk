@@ -1,0 +1,33 @@
+# Clipboard
+
+`nilk-clipboard` copies and pastes text.
+
+```toml
+[dependencies]
+nilk-clipboard = "0.0.11"
+```
+
+```rust
+#[component]
+fn CopyCode(code: String) -> Widget {
+    ui! {
+        Button(label: "Copy", on_pressed: move |_| {
+            spawn_then(nilk_clipboard::set_text(&code), |r| {
+                if let Err(e) = r {
+                    nilk::log::warn!("copy failed: {e}");
+                }
+            });
+        })
+    }
+}
+```
+
+| Function | |
+|---|---|
+| `set_text(text)` | Puts text on the clipboard. |
+| `get_text()` | The text on the clipboard, or `None` if it holds none. |
+
+Android 10 and later only let an app read the clipboard while it is in the
+foreground. iOS may ask the user before letting the app paste.
+
+Channel `nilk.clipboard`.

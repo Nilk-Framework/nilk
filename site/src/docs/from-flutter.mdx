@@ -1,0 +1,170 @@
+# Coming from Flutter
+
+Nilk follows Flutter closely: the same widget names and arguments, the
+same layout rules (constraints down, sizes up), and the same
+`EdgeInsets`, `BoxDecoration` and `TextStyle`. The `ui!` macro reads
+almost like Dart. The differences: it's Rust, the views are the
+platform's own instead of a canvas, and state lives in signals instead of
+`State` objects.
+
+```rust
+#[component]
+fn Counter() -> Widget {
+    let mut count = use_signal(|| 0);
+    ui! {
+        Column(spacing: 12, children: [
+            Text("Count: {count}", style: TextStyle::new().font_size(20)),
+            Button(label: "+1", on_pressed: move |_| count += 1),
+        ])
+    }
+}
+```
+
+## At a glance
+
+| Flutter | Nilk |
+|---|---|
+| `Container(padding: EdgeInsets.all(8), child: ...)` | `Container(padding: EdgeInsets::all(8), child: ..)` |
+| `EdgeInsets.symmetric(horizontal: 16, vertical: 8)` | `EdgeInsets::symmetric(16, 8)` (horizontal first) |
+| `EdgeInsets.fromLTRB(l, t, r, b)` | `EdgeInsets::only(l, t, r, b)` |
+| `Colors.blue`, `Color(0xFF2196F3)` | `Colors::BLUE`, `Color::new(0xFF2196F3)` |
+| `const SizedBox(height: 8)` | `SizedBox(height: 8)` |
+| `Column(children: [...])` | `Column(children: [..])`; `if` and `for` work inside `[..]` |
+| `Text('Hi $name')` | `Text("Hi {name}")` |
+| `TextStyle(fontWeight: FontWeight.bold)` | `TextStyle::new().font_weight(FontWeight::BOLD)` |
+| `BoxDecoration(borderRadius: BorderRadius.circular(8))` | `BoxDecoration::new().border_radius(BorderRadius::circular(8))` |
+| `ElevatedButton(onPressed: null, child: Text('Go'))` | `Button(label: "Go", on_pressed: None)` |
+| `Image.asset('logo.png')`, `Image.network(url)` | `Image::asset("logo.png")`, `Image::network(url)` |
+| `StatelessWidget` / `StatefulWidget` | `#[component] fn Name(props..) -> Widget`, with hooks |
+| `InheritedWidget`, `Provider` | `provide_context(value)`, `use_context::<T>()` |
+| `MediaQuery.of(context).size` / `.padding` | `use_window().size` / `use_safe_area()` |
+| `FutureBuilder` | `use_resource(deps, \|d\| async move { .. })` |
+| `Navigator.push(context, ..)` | `use_navigator::<Route>().push(Route::..)` |
+| `shared_preferences` | [nilk-storage](/docs/plugins/storage) |
+| `flutter test` | `cargo test` with [`nilk-test`](/docs/testing) |
+| Hot reload | [Hot reload](/docs/hot-reload), state kept |
+
+Arguments are snake_case (`main_axis_alignment`), enum values are paths
+(`MainAxisAlignment::Center`), and there is no `BuildContext`: hooks find
+what they need.
+
+## Container
+
+`Container` takes `child`, `padding`, `margin`, `color`, `decoration`,
+`width`, `height`, `alignment` and `constraints`, as in Flutter:
+
+```rust
+#[component]
+fn Badge(label: String) -> Widget {
+    ui! {
+        Container(
+            padding: EdgeInsets::symmetric(12, 6),
+            margin: EdgeInsets::all(4),
+            decoration: BoxDecoration::new()
+                .color(Colors::INDIGO)
+                .border_radius(BorderRadius::circular(12)),
+            child: Text("{label}", style: TextStyle::new().color(Colors::WHITE)),
+        )
+    }
+}
+```
+
+`Padding`, `Center`, `Align`, `SizedBox`, `Expanded`, `Flexible`,
+`Spacer`, `Stack`, `Positioned`, `Wrap`, `AspectRatio`, `Opacity`,
+`ClipRRect`, `DecoratedBox` and `SafeArea` are all there. See
+[Layout](/docs/layout).
+
+## ListView.builder
+
+```rust
+#[component]
+fn Contacts(names: Vec<String>) -> Widget {
+    let count = names.len();
+    ui! {
+        ListView::builder(
+            item_count: count,
+            item_builder: move |i| ContactRow(name: names[i].clone()),
+        )
+    }
+}
+
+#[component]
+fn ContactRow(name: String) -> Widget {
+    ui! { Padding(padding: EdgeInsets::all(16), child: Text("{name}")) }
+}
+```
+
+The builder takes the index only; there's no `BuildContext`.
+`ListView::separated` adds `separator_builder`, and `on_end_reached` loads
+the next page. Rows are recycled: keep per-item state in your data, not in
+the item. See [Widgets](/docs/widgets#listview).
+
+## GestureDetector
+
+```rust
+#[component]
+fn Tile() -> Widget {
+    let mut taps = use_signal(|| 0);
+    ui! {
+        GestureDetector(
+            on_tap: move |_| taps += 1,
+            on_long_press: move |_| taps.set(0),
+            child: Text("Tapped {taps} times"),
+        )
+    }
+}
+```
+
+`on_tap`, `on_double_tap`, `on_long_press`, `on_pan_start`,
+`on_pan_update` and `on_pan_end`. A detector behaves like
+`HitTestBehavior.opaque`, and nested detectors don't compete in a gesture
+arena.
+
+## TextField
+
+There is no `TextEditingController`. A `TextField` is controlled by a
+signal: it shows `value`, and the user's edits arrive in `on_changed`.
+
+```rust
+#[component]
+fn NameField() -> Widget {
+    let mut name = use_signal(String::new);
+    ui! {
+        TextField(
+            value: name(),
+            on_changed: move |s| name.set(s),
+            decoration: InputDecoration::new().hint_text("Your name"),
+        )
+    }
+}
+```
+
+To clear or change the text, set the signal. There's no focus API yet,
+and `InputDecoration` supports only `hint_text`.
+
+## setState
+
+`setState(() => count++)` becomes `count += 1` on a signal. There is no
+`State` class and nothing to call: a write re-renders exactly the
+components that read the signal.
+
+| Flutter | Nilk |
+|---|---|
+| `int count = 0;` in a `State` | `let mut count = use_signal(\|\| 0);` |
+| `setState(() => count++)` | `count += 1` |
+| `setState(() => items.add(x))` | `items.update(\|v\| v.push(x))` |
+| `initState` | `use_hook(\|\| ..)` or `use_effect(\|\| ..)` |
+| `dispose` | `on_cleanup(\|\| ..)` inside an effect |
+| `ScrollController()` + `dispose()` | `use_scroll_controller()` |
+
+See [State and hooks](/docs/state).
+
+## What's different
+
+- **Native views.** A `Text` is a `TextView` or `UILabel`, and a `Button`
+  the platform's button, so they look and behave natively. There's no
+  `CustomPaint`, `Transform` or animation framework yet.
+- **No Material or Cupertino libraries.** Build those looks from
+  `Container`, `BoxDecoration` and `TextStyle`.
+- **Compile-time checked.** A misspelled argument is a compile error, with
+  a suggestion.

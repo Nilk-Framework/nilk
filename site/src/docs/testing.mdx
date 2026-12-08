@@ -1,0 +1,119 @@
+# Testing
+
+Nilk apps are tested on the host with `cargo test`: no device, emulator or
+simulator. `nilk-test` runs your app on a **mock backend** that records
+every native operation and lays the app out exactly as a phone would, so a
+test can check text, layout and behaviour.
+
+```toml
+[dev-dependencies]
+nilk-test = "0.0.11"
+```
+
+`cargo nilk new` sets this up, with a first test in `tests/app.rs`.
+
+```rust
+#[component]
+fn Counter() -> Widget {
+    let mut count = use_signal(|| 0);
+    ui! {
+        Column(children: [
+            Text("Count: {count}"),
+            Button(label: "+1", on_pressed: move |_| count += 1),
+        ])
+    }
+}
+
+#[test]
+fn counts_presses() {
+    let mut app = TestApp::new(Counter::new());
+    assert!(app.shape().contains("Count: 0"));
+    app.press_button("+1");
+    assert!(app.shape().contains("Count: 1"));
+}
+```
+
+## Mounting
+
+| | |
+|---|---|
+| `TestApp::new(App::new())` | Mounts a component in a 360 × 640 window. |
+| `TestApp::with_window(root, size)` | In a window of another size. |
+| `TestApp::with(\|\| ..)` | Mounts a closure as the root component. It may use hooks. |
+
+Only one app can exist per thread at a time. Drop one (`drop(app)`) before
+making the next in the same test.
+
+## Looking at the tree
+
+- `app.tree()` is the native tree as indented text, with each view's frame:
+  `Text "Count: 0" [148,0 64x20]`. Compare it with `assert_eq!` to pin down
+  layout.
+- `app.shape()` is the same without frames, for tests about content.
+- `app.button("+1")`, `app.text_node("Count: 0")`, `app.field(n)`,
+  `app.scroll_view(n)` and `app.nth(kind, n)` find a node.
+- `app.frame(node)` is its frame; `app.backend` has the rest: `text`,
+  `prop`, `styles`, `parent`, `content_size`, `scroll_offset`, and
+  `find(|kind, text, props| ..)` for any search.
+- `app.log()` returns the operations sent since the last call, as text
+  (`set_text #4 "Count: 1"`). Use it to check that an update touches only
+  what changed. `app.diff_log()` leaves out the frames.
+
+## Interacting
+
+| | |
+|---|---|
+| `press_button(label)` | Presses a button and flushes. |
+| `tap(node, x, y)` | Taps a `GestureDetector` at a point in it. |
+| `drag(node, &[(dx, dy), ..])` | A pan: start, one update per delta, end. |
+| `type_text(field, text)` | Types into a text field, as the keyboard would. |
+| `submit(field)` | Presses the keyboard's action key. |
+| `scroll(view, offset)` | Scrolls a scroll view or list. |
+| `back()` | Android's back button. Returns `false` if the app would close. |
+| `update(\|\| ..)` | Runs code outside the app (writing a shared signal, say), then flushes. |
+
+## Async and lifecycle
+
+- `app.settle()` waits for the app's tasks (`spawn`, `use_future`,
+  `use_resource`), applies their results and flushes, repeating while
+  results start more tasks. It panics after 5 seconds.
+- `app.set_app_state(AppState::Background)`, `app.memory_warning()` and
+  `app.resize(size)` play what the system does.
+- `app.save_state()` returns the saved state, and
+  `TestApp::restored(root, &saved)` starts an app from it, as Android does
+  after killing the process. See [Lifecycle](/docs/lifecycle#testing).
+
+## Plugins
+
+`MockPlatform::install()` stands in for the native side of plugins. It
+answers calls with handlers you give it, records them, and can send
+events:
+
+```rust
+#[test]
+fn reads_the_battery() {
+    let native = MockPlatform::install();
+    native.on("nilk.battery", "level", |()| Ok(0.5));
+    // .. mount the app, call the plugin, `app.settle()` ..
+    native.emit("nilk.battery", "changed", &0.4);
+}
+```
+
+- `on(channel, method, |args| Ok(result))` answers a method. A method
+  without a handler fails with `unimplemented`.
+- `emit(channel, event, &value)` sends an event; listeners get it on the
+  next `settle()`.
+- `calls()` lists the methods called, as `channel.method`; `args(channel,
+  method)` returns the arguments of each call; `listening(channel, event)`
+  says whether Rust listens.
+
+Each plugin's page gives its channel name, and its tests in the Nilk
+repository are worked examples. See [Writing a plugin](/docs/plugins/writing).
+
+## The suite
+
+Nilk's own suite is more than a hundred host tests: each widget's layout
+and operations in every syntax, gestures, text input, virtualized lists,
+async, lifecycle and plugins. The whole suite also runs with every block
+going through its hot reload path, which must emit exactly the same
+operations.

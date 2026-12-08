@@ -1,0 +1,104 @@
+import { Styles } from "./Styles";
+
+# Nilk
+
+Nilk is a mobile UI framework written in Rust. You write your app once, in
+Rust, and it renders the platform's own views: Android Views on Android,
+UIKit on iOS. There's no web view and no custom canvas.
+
+<Styles
+  label="A counter"
+  builders={`
+#[component]
+fn Counter() -> Widget {
+    let mut count = use_signal(|| 0);
+    Column::new()
+        .spacing(12)
+        .children(widgets![
+            text!("Count: {count}"),
+            Button::new().label("+1").on_pressed(move |_| count += 1),
+        ])
+        .into()
+}`}
+  flutter={`
+#[component]
+fn Counter() -> Widget {
+    let mut count = use_signal(|| 0);
+    ui! {
+        Column(spacing: 12, children: [
+            Text("Count: {count}"),
+            Button(label: "+1", on_pressed: move |_| count += 1),
+        ])
+    }
+}`}
+  rn={`
+#[component]
+fn Counter() -> Widget {
+    let mut count = use_signal(|| 0);
+    rsx! {
+        <View style={styles.container}>
+            <Text>"Count: {count}"</Text>
+            <Button label="+1" on_press={move |_| count += 1} />
+        </View>
+    }
+}
+
+StyleSheet! {
+    styles {
+        container: { gap: 12 },
+    }
+}`}
+/>
+
+The tabs above switch every code sample in these docs: pick the style you
+like and the docs follow.
+
+## What you get
+
+- **Three ways to write UI, one engine.** Plain Rust builders, a
+  Flutter-style `ui!` macro, or a React Native-style `rsx!` macro. They
+  expand to the same builder calls, emit the same native operations, and mix
+  freely in one app. See [Three ways to write UI](/docs/syntaxes).
+- **Fine-grained reactivity.** State lives in signals. A change re-renders
+  only the components that read it, and only the native views that changed
+  are touched. See [State and hooks](/docs/state).
+- **Flutter's layout model.** Layout is computed in Rust with Taffy:
+  constraints go down, sizes go up. Native views only receive their frames.
+  See [Layout](/docs/layout).
+- **Native widgets.** Text, buttons, text fields, images, scroll views and
+  virtualized lists are the platform's own. See [Widgets](/docs/widgets).
+- **Navigation, async and lifecycle.** A typed stack navigator, background
+  tasks whose results land on the UI thread, and state that survives Android
+  recreating the app.
+- **Plugins.** Typed calls between Rust and Kotlin or Swift, wired into the
+  app by the CLI. Eleven first-party plugins cover storage, HTTP,
+  permissions, photos, notifications and more. See
+  [Using plugins](/docs/plugins).
+- **Hot reload.** Save an edit in a `ui!`, `rsx!` or `StyleSheet!` block and
+  the running app updates in about a third of a second, keeping its state.
+  See [Hot reload](/docs/hot-reload).
+- **Tests on your computer.** Apps run on a mock backend that records every
+  native operation, so you can test screens and flows without a device. See
+  [Testing](/docs/testing).
+
+## Status
+
+Nilk is an early preview. The current release is on
+[crates.io](https://crates.io/crates/nilk).
+
+- **Android** is developed and tested on a physical phone (Android 14).
+- **iOS** builds in CI for the simulator, but it has had far less running
+  than Android. Expect rough edges.
+- APIs may still change between releases.
+
+## Where to start
+
+1. [Install](/docs/install) the toolchains, and check them with
+   `cargo nilk doctor`.
+2. Make [your first app](/docs/first-app) and run it on a phone.
+3. Read [Three ways to write UI](/docs/syntaxes) and
+   [State and hooks](/docs/state): they cover what every screen uses.
+
+Coming from another framework? Start with
+[Coming from Flutter](/docs/from-flutter) or
+[Coming from React Native](/docs/from-react-native).

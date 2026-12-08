@@ -1,0 +1,100 @@
+# Lifecycle
+
+Phones stop, hide and kill apps to save battery and memory. Three hooks
+let an app react.
+
+```rust
+fn clear_thumbnail_cache() {}
+
+#[component]
+fn Compose() -> Widget {
+    // Survives Android stopping the app in the background.
+    let mut draft = use_saved_signal("compose.draft", String::new);
+    let state = use_app_state();
+    use_memory_warning(|| clear_thumbnail_cache());
+    ui! {
+        Column(children: [
+            if state != AppState::Active { Text("Paused") },
+            TextField(value: draft(), on_changed: move |t: String| draft.set(t)),
+        ])
+    }
+}
+```
+
+## App state
+
+`use_app_state()` returns an `AppState`:
+
+| | |
+|---|---|
+| `Active` | In front, receiving touches. |
+| `Inactive` | Visible but not receiving touches: a system dialog or the app switcher is over it. |
+| `Background` | Not visible. |
+
+A component or effect that reads it runs again when it changes. Use it to
+pause work while the app can't be seen:
+
+```rust
+#[component]
+fn Clock() -> Widget {
+    let state = use_app_state();
+    use_effect(move || {
+        if state == AppState::Active {
+            nilk::log::info!("resume ticking");
+        } else {
+            nilk::log::info!("pause ticking");
+        }
+    });
+    ui! { Text("Clock") }
+}
+```
+
+## Memory warnings
+
+`use_memory_warning(|| ..)` runs when the system is low on memory
+(Android's `onTrimMemory`, iOS's `didReceiveMemoryWarning`). Drop caches
+there.
+
+## Saved state
+
+Android can destroy the activity (on some configuration changes, or with
+"Don't keep activities" on) or kill the whole process while the app is in
+the background. It recreates the app when the user comes back, and
+everything starts afresh, except:
+
+`use_saved_signal("key", init)` is a signal that keeps its value through
+that. It is saved with serde (as CBOR) in the activity's saved state, and
+restored when a component with the same key mounts again.
+
+- The value's type needs `Serialize` and `Deserialize`. Add `serde` with
+  the `derive` feature to your crate.
+- Use a different key for each saved signal mounted at the same time. If
+  the saved value no longer decodes (its type changed), `init` is used.
+- Keep it small, such as text being typed or the selected tab. Android
+  limits saved state to a few hundred KB. Save larger data with the
+  [storage plugin](/docs/plugins/storage).
+- The navigation stack isn't restored yet.
+
+On iOS the process is simply relaunched; saved signals start from `init`.
+
+## Testing
+
+`TestApp` can play each of these:
+
+```rust
+#[test]
+fn draft_survives_process_death() {
+    let saved = {
+        let mut app = TestApp::new(Compose::new());
+        let field = app.field(0);
+        app.type_text(field, "Hello");
+        app.set_app_state(AppState::Background);
+        app.save_state()
+    };
+    let app = TestApp::restored(Compose::new(), &saved);
+    assert!(app.tree().contains("Hello"));
+}
+```
+
+`memory_warning()` runs the memory warning handlers. See
+[Testing](/docs/testing).

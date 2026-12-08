@@ -1,0 +1,180 @@
+import { Styles } from "./Styles";
+
+# Three ways to write UI
+
+Every widget in Nilk is a builder. Nilk gives you three ways to write the
+same builder calls:
+
+- **Rust builders**: plain method chains. Everything else expands to these.
+- **Flutter style**, the `ui!` macro: `Name(arg: value, children: [..])`.
+- **React Native style**, the `rsx!` macro: JSX-like markup,
+  `<Name attr={value}>..</Name>`.
+
+They produce the same widget tree and emit exactly the same native
+operations; Nilk's tests check this for every widget. They mix freely: a
+component written with `rsx!` can be used from `ui!` and the other way
+round, and one file can use all three.
+
+<Styles
+  label="The same screen"
+  builders={`
+#[component]
+fn Greeting(name: String) -> Widget {
+    let mut shown = use_signal(|| true);
+    Column::new()
+        .spacing(8)
+        .children(widgets![
+            shown().then(|| text!("Hello, {name}!")),
+            Button::new()
+                .label(if shown() { "Hide" } else { "Show" })
+                .on_pressed(move |_| shown.set(!shown())),
+        ])
+        .into()
+}`}
+  flutter={`
+#[component]
+fn Greeting(name: String) -> Widget {
+    let mut shown = use_signal(|| true);
+    ui! {
+        Column(spacing: 8, children: [
+            if shown() { Text("Hello, {name}!") },
+            Button(
+                label: if shown() { "Hide" } else { "Show" },
+                on_pressed: move |_| shown.set(!shown()),
+            ),
+        ])
+    }
+}`}
+  rn={`
+#[component]
+fn Greeting(name: String) -> Widget {
+    let mut shown = use_signal(|| true);
+    rsx! {
+        <View style={styles.column}>
+            {shown().then(|| rsx! { <Text>"Hello, {name}!"</Text> })}
+            <Button
+                label={if shown() { "Hide" } else { "Show" }}
+                on_press={move |_| shown.set(!shown())}
+            />
+        </View>
+    }
+}
+
+StyleSheet! {
+    styles {
+        column: { gap: 8 },
+    }
+}`}
+/>
+
+## Builders
+
+A widget's required arguments go in `new(..)` (or a named constructor such
+as `Image::network(url)`); everything else is a snake_case setter; the
+result converts into `Widget` with `.into()`.
+
+```rust
+Container::new()
+    .padding(EdgeInsets::all(16))
+    .color(Colors::WHITE)
+    .child(Text::new("Hi"))
+```
+
+- `children(..)` takes anything iterable whose items convert into
+  `Widget`: a `Vec`, an array, an iterator or an `Option`. When the
+  children have different types, use `widgets![a, b, c]`.
+- `text!("n = {n}")` is `Text::new(format!(..))`, with the same
+  interpolation as `ui!` strings.
+- An `Option` of a widget is a widget: `None` renders nothing.
+  `cond.then(|| ..)` is the builder spelling of an `if`.
+- Every widget has `.key(k)`, where `k` is any `Display` value (see
+  [Keys](#keys)).
+
+## Flutter style: `ui!`
+
+`Name(positional.., named: value, ..)` is `Name::new(positional..)`
+followed by `.named(value)` for each named argument. Positional arguments
+come first. This is the same for built-in widgets and your components.
+
+```rust
+ui! {
+    Padding(padding: EdgeInsets::all(16), child: Column(
+        cross_axis_alignment: CrossAxisAlignment::Start,
+        children: [
+            Text("Notes", style: TextStyle::new().font_size(24)),
+            for note in notes { NoteRow(key: note.id, note: note.clone()) },
+            if notes.is_empty() { Text("Nothing yet") } else { Text("{n} notes") },
+            {footer},
+        ],
+    ))
+}
+```
+
+- **Children**: `children: [..]` takes widgets, `if cond { .. }` (a missing
+  `else` renders nothing; `else if` works), `for pat in iter { .. }`, and
+  `{expr}` for any value that converts into a widget.
+- **When is a value a widget?** An argument is a nested widget when it is a
+  call to an `UpperCamelCase` name (other than `Some`, `Ok` or `Err`) with
+  nothing after it. Anything else is an ordinary Rust expression. Wrap a
+  value in `{..}` to make it an expression.
+- **Strings** interpolate like `format!`, and also take field access and
+  method calls: `"{note.title}"`, `"{items.len():>3}"`.
+- **Named constructors**: `Image::network(url, height: 200)` calls
+  `Image::network(url)`, then `.height(200)`.
+- **Closures** whose body is a single widget call are written in `ui!`
+  syntax too: `item_builder: |i| Text("Item {i}")`.
+
+## React Native style: `rsx!`
+
+```rust
+rsx! {
+    <View style={styles.list}>
+        <Text style={styles.title}>"Todos"</Text>
+        <TextInput value={draft()} on_change_text={move |t| draft.set(t)} placeholder="Add a todo" />
+        <FlatList
+            data={todos()}
+            render_item={|todo: &Todo, _| <Text>"{todo.title}"</Text>}
+        />
+    </View>
+}
+```
+
+- `<Name attr={expr} />` is `Name::new().attr(expr)`. Every widget and
+  component works, not only the React Native-named ones.
+  `<Name::ctor(args) ..>` calls a named constructor:
+  `<Image::network(url) height={40} />`.
+- **Attribute values**: `"text"` (interpolated like `ui!` strings),
+  `{expr}`, `{<Element />}`, or a closure whose body is an element. A bare
+  attribute means `true`: `<TextInput secure_text_entry />`.
+- **Children** go to `.child(..)` for single-child widgets (`Container`,
+  `Padding`, `Expanded`, `GestureDetector`, `SafeArea`, ...) and to
+  `.children(..)` otherwise. `if`, `for` and `{expr}` work as children.
+- **Text** goes inside `<Text>`: `<Text>"Hi {name}"</Text>` or
+  `<Text>{label}</Text>`. Text anywhere else is a compile error, as in
+  React Native.
+- Several root elements make a fragment.
+- `View`, `TextInput`, `FlatList`, `Style` and `StyleSheet!` follow React
+  Native's names: see [Styling](/docs/styling) and
+  [Coming from React Native](/docs/from-react-native).
+
+## Keys
+
+Children without keys are matched by position, with their common prefix
+and suffix kept, so inserting or removing one leaves its siblings alone.
+For lists whose items move, give each item a stable key: `key: note.id` in
+`ui!`, `key={note.id}` in `rsx!`, `.key(note.id)` with builders. Nilk then
+moves native views instead of recreating them, with the fewest moves
+possible.
+
+## Errors point at your code
+
+The macros keep your spans, so mistakes are ordinary compiler errors in the
+right place, with the compiler's suggestions:
+
+- an unknown widget: "a struct with a similar name exists: `Text`";
+- an unknown argument or attribute: "there is a method `label` with a
+  similar name";
+- a wrong argument type;
+- a missing required prop: "missing required prop `start` for component
+  `Counter`";
+- in `rsx!`, a mismatched closing tag or a misspelled style property.

@@ -1,0 +1,79 @@
+# Permissions
+
+`nilk-permissions` checks and requests runtime permissions: the camera,
+the microphone, photos, location and notifications.
+
+```toml
+[dependencies]
+nilk-permissions = "0.0.11"
+```
+
+```rust
+use nilk_permissions::{Permission, Status};
+
+#[component]
+fn CameraButton() -> Widget {
+    let mut status = use_signal(|| None::<Status>);
+    ui! {
+        Column(children: [
+            Button(label: "Use the camera", on_pressed: move |_| {
+                spawn_then(nilk_permissions::request(Permission::Camera), move |s| {
+                    status.set(s.ok());
+                });
+            }),
+            if status() == Some(Status::Blocked) {
+                Button(label: "Open settings", on_pressed: move |_| {
+                    spawn_then(nilk_permissions::open_settings(), |_| ());
+                })
+            },
+        ])
+    }
+}
+```
+
+| Function | |
+|---|---|
+| `check(permission)` | The status, without asking the user. |
+| `request(permission)` | Shows the system prompt if the system still lets the app ask, and returns the status after. If the permission is already granted, or blocked, it returns at once. |
+| `open_settings()` | Opens the app's page in the system settings. `false` if it couldn't. |
+
+## Status
+
+| | |
+|---|---|
+| `Undetermined` | Not asked yet: `request` shows the prompt. |
+| `Granted` | |
+| `Limited` | Granted in part: some photos only, or the approximate location. |
+| `Denied` | The user said no, but `request` can still ask again (Android). |
+| `Blocked` | The user said no and the system won't ask again: only the settings can change it. |
+| `Restricted` | Not the user's choice: parental controls or a device policy (iOS). |
+
+`status.is_granted()` is true for `Granted` and `Limited`.
+
+## Declaring permissions
+
+Declare each permission the app uses in `Nilk.toml`. A permission that
+isn't declared fails with the error code `not_declared`.
+
+```toml
+[android]
+permissions = ["android.permission.CAMERA"]
+
+[ios]
+info = { NSCameraUsageDescription = "Scans receipts into your notes" }
+```
+
+| Permission | Android | iOS Info.plist |
+|---|---|---|
+| `Camera` | `CAMERA` | `NSCameraUsageDescription` |
+| `Microphone` | `RECORD_AUDIO` | `NSMicrophoneUsageDescription` |
+| `Photos` | `READ_MEDIA_IMAGES` (API 33+), `READ_EXTERNAL_STORAGE` (older) | `NSPhotoLibraryUsageDescription` |
+| `Location` | `ACCESS_FINE_LOCATION` and/or `ACCESS_COARSE_LOCATION` | `NSLocationWhenInUseUsageDescription` |
+| `Notifications` | `POST_NOTIFICATIONS` (API 33+; nothing before). `nilk-notifications` declares it. | none |
+
+On iOS the code for each permission is only built in when its purpose
+string is in Info.plist, because App Store review rejects apps that
+reference those APIs without one.
+
+Picking a photo with the [image picker](/docs/plugins/image-picker) needs
+no permission.
