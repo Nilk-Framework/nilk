@@ -129,7 +129,9 @@ pub struct VirtualDom {
     root_scope: ScopeId,
     root_node: Option<NodeId>,
     next_node: u64,
-    handlers: HashMap<(NodeId, EventKind), Handler>,
+    /// Event handlers, with the component they belong to (their owner
+    /// while they run: tasks they spawn are that component's).
+    handlers: HashMap<(NodeId, EventKind), (ScopeId, Handler)>,
     nodes: HashMap<NodeId, NodeData>,
     /// Mirror of each native view's children in the backend, in order.
     native_children: HashMap<NodeId, Vec<NodeId>>,
@@ -268,8 +270,10 @@ impl VirtualDom {
         }
         self.commit(b);
         b.mount_root(root);
+        let waker = b.hot_waker();
+        crate::task::set_waker(waker.clone());
         #[cfg(feature = "hot-reload")]
-        crate::hot::start(b.hot_waker());
+        crate::hot::start(waker);
         self.flush(b);
     }
 
@@ -330,11 +334,13 @@ impl VirtualDom {
             // The field already shows this text: don't send it back.
             self.native_text.insert(node, text.clone());
         }
-        let Some(handler) = self.handlers.get(&(node, event.kind())).cloned() else {
+        let Some((scope, handler)) = self.handlers.get(&(node, event.kind())).cloned() else {
             log::warn!("{:?} on {node} has no handler", event.kind());
             return false;
         };
-        reactive::untrack(|| (handler.borrow_mut())(&event));
+        reactive::with_owner(scope, || {
+            reactive::untrack(|| (handler.borrow_mut())(&event))
+        });
         self.schedule(b);
         true
     }
@@ -364,6 +370,25 @@ impl VirtualDom {
     /// components (parents first), patches the native tree, then runs
     /// effects. Repeats while effects cause more updates.
     pub fn flush(&mut self, b: &mut dyn Backend) {
+        #[cfg(debug_assertions)]
+        let started = std::time::Instant::now();
+        self.flush_inner(b);
+        #[cfg(debug_assertions)]
+        {
+            let took = started.elapsed();
+            if took > std::time::Duration::from_millis(16) {
+                log::warn!(
+                    "flush took {:.1} ms (over one 60 Hz frame): move slow work \
+                     into a task (`spawn`, `use_resource`)",
+                    took.as_secs_f64() * 1000.0
+                );
+            }
+        }
+    }
+
+    fn flush_inner(&mut self, b: &mut dyn Backend) {
+        // Results of async tasks change signals: apply them first.
+        crate::task::drain();
         #[cfg(feature = "hot-reload")]
         if crate::hot::drain() {
             // New patches: every component renders again, keeping its state.
@@ -705,8 +730,10 @@ impl VirtualDom {
     /// Calls `Layout` handlers for the frames the last layout pass changed.
     fn dispatch_layout_events(&mut self) {
         for (node, frame) in std::mem::take(&mut self.pending_layout) {
-            if let Some(handler) = self.handlers.get(&(node, EventKind::Layout)).cloned() {
-                reactive::untrack(|| (handler.borrow_mut())(&Event::Layout(frame)));
+            if let Some((scope, handler)) = self.handlers.get(&(node, EventKind::Layout)).cloned() {
+                reactive::with_owner(scope, || {
+                    reactive::untrack(|| (handler.borrow_mut())(&Event::Layout(frame)))
+                });
             }
         }
     }
@@ -997,7 +1024,7 @@ impl VirtualDom {
                 }
             }
             for (event, handler) in &e.listeners {
-                self.handlers.insert((id, *event), handler.clone());
+                self.handlers.insert((id, *event), (scope, handler.clone()));
                 if *event != EventKind::Layout {
                     b.set_event_handler(id, *event, true);
                 }
@@ -1005,7 +1032,7 @@ impl VirtualDom {
         } else {
             // Layout-only elements: core-side handlers (`Layout`) only.
             for (event, handler) in &e.listeners {
-                self.handlers.insert((id, *event), handler.clone());
+                self.handlers.insert((id, *event), (scope, handler.clone()));
             }
         }
         if e.listeners.iter().any(|(k, _)| *k == EventKind::Layout) {
@@ -1251,7 +1278,7 @@ impl VirtualDom {
         // hears about events being added or removed.
         let native = n.kind.is_some();
         for (event, handler) in &n.listeners {
-            self.handlers.insert((id, *event), handler.clone());
+            self.handlers.insert((id, *event), (scope, handler.clone()));
             if *event == EventKind::Layout {
                 // A new handler (maybe for another item, in a recycled
                 // list row) hears the current frame too.
@@ -1468,6 +1495,7 @@ impl Drop for VirtualDom {
         drop(std::mem::take(&mut self.scopes));
         hooks::reset_contexts();
         hooks::set_window_signal(None);
+        crate::task::reset();
         reactive::reset();
         let _ = ACTIVE.try_with(|a| a.set(false));
     }

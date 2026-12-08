@@ -62,6 +62,8 @@ struct ObserverSlot {
 struct Owned {
     values: Vec<ValueKey>,
     observers: Vec<ObserverKey>,
+    /// Run when the scope is disposed (cancelling its tasks).
+    cleanups: Vec<Box<dyn FnOnce()>>,
 }
 
 #[derive(Default)]
@@ -205,6 +207,26 @@ pub(crate) fn run_tracked<R>(observer: Option<ObserverKey>, f: impl FnOnce() -> 
 /// signals it reads.
 pub fn untrack<R>(f: impl FnOnce() -> R) -> R {
     run_tracked(None, f)
+}
+
+/// The component that owns what is created now: the one rendering, or the
+/// one whose event handler is running.
+pub(crate) fn current_owner() -> Option<ScopeId> {
+    RT.try_with(|rt| rt.owners.borrow().last().copied())
+        .ok()
+        .flatten()
+}
+
+/// Runs `f` when `scope` is disposed (unmounted).
+pub(crate) fn on_dispose(scope: ScopeId, f: impl FnOnce() + 'static) {
+    rt(|rt| {
+        rt.owned
+            .borrow_mut()
+            .entry(scope)
+            .or_default()
+            .cleanups
+            .push(Box::new(f))
+    });
 }
 
 /// Runs `f` with `scope` as the owner of any signal/memo/effect it creates.
@@ -402,7 +424,10 @@ pub(crate) fn dispose_scope(scope: ScopeId, observer: ObserverKey) {
         rt.dirty_scopes.borrow_mut().remove(&scope);
         rt.owned.borrow_mut().remove(&scope)
     });
-    if let Some(owned) = owned {
+    if let Some(mut owned) = owned {
+        for f in std::mem::take(&mut owned.cleanups) {
+            f();
+        }
         for o in owned.observers.into_iter().rev() {
             dispose_observer(o);
         }
@@ -462,6 +487,17 @@ pub(crate) fn run_effects() -> bool {
 
 /// Drops all reactive state on this thread, running effect cleanups.
 pub(crate) fn reset() {
+    // Scope cleanups first (they cancel tasks), outside any borrow.
+    let cleanups: Vec<_> = rt(|rt| {
+        rt.owned
+            .borrow_mut()
+            .values_mut()
+            .flat_map(|o| std::mem::take(&mut o.cleanups))
+            .collect()
+    });
+    for f in cleanups {
+        f();
+    }
     let (observers, values) = rt(|rt| {
         rt.stack.borrow_mut().clear();
         rt.owners.borrow_mut().clear();

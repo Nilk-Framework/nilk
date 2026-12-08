@@ -120,6 +120,48 @@ iOS has no swipe back: give screens a back button (`nav.pop()`).
 `examples/notes` is a list and an editor, with the notes shared through
 context and a "discard your changes?" back handler.
 
+## Async
+
+Slow work (network, disk, heavy computation) runs in tasks on a background
+pool, so the UI never waits for it. Results come back to the UI thread,
+where they can change signals:
+
+```rust
+#[component]
+fn Profile(id: u32) -> Widget {
+    // Runs on mount, and again whenever `id` changes.
+    let user = use_resource(id, |id| async move { fetch_user(id).await });
+    match user.state() {
+        ResourceState::Loading => ui! { Text("Loading…") },
+        ResourceState::Ready(user) => ui! { Text(user.name) },
+        ResourceState::Failed(e) => ui! {
+            Button(label: "Retry ({e})", on_pressed: move |_| user.refetch())
+        },
+    }
+}
+```
+
+- `use_resource(deps, fetch)` calls `fetch(deps)` after the component
+  mounts and whenever `deps` differs from the previous render's.
+  `state()` is `Loading`, `Ready(data)` or `Failed(error)`; `data()` keeps
+  the last data while a new fetch runs; `loading()`, `error()`,
+  `refetch()`.
+- `use_future(|| async { .. })` runs a future on mount: `value()`,
+  `pending()`, `restart()`, `cancel()`.
+- `spawn(future)` and `spawn_then(future, |output| ..)` start a task from
+  anywhere, an event handler say; `then` runs on the UI thread and returns
+  a `TaskHandle` (`cancel()`, `is_pending()`).
+- A task started by a component (while it renders, or from its handlers
+  or effects) is cancelled when the component unmounts, and a resource's
+  stale fetch when a new one starts: their results are dropped, never
+  applied to a screen that has gone.
+- Futures must be `Send` (they run on other threads); the closures that
+  receive results need not be. `nilk::task::sleep` waits in a task.
+- In debug builds, a flush that takes more than 16 ms (one frame at 60 Hz)
+  logs a warning: move that work into a task.
+- In tests, `TestApp::settle()` waits for the running tasks and applies
+  their results.
+
 ## Hot reload
 
 `cargo nilk run android` (debug) keeps running after the launch and

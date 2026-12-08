@@ -1305,4 +1305,11 @@ impl Backend for IosBackend<'_> {
         op(format_args!("request_flush"));
         DispatchQueue::main().exec_async(flush);
     }
+
+    fn waker(&self) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
+        // GCD's main queue accepts work from any thread.
+        Some(std::sync::Arc::new(|| {
+            DispatchQueue::main().exec_async(flush)
+        }))
+    }
 }
