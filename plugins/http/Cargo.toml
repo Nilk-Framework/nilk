@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 homepage.workspace = true
+repository.workspace = true
 keywords = ["mobile", "http", "android", "ios", "nilk"]
 categories = ["gui", "web-programming::http-client"]
 readme = "README.md"

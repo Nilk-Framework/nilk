@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 homepage.workspace = true
+repository.workspace = true
 keywords = ["mobile", "android", "ios", "cli", "nilk"]
 categories = ["command-line-utilities", "development-tools::build-utils"]
 readme = "README.md"

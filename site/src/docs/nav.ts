@@ -84,4 +84,4 @@ export const DOCS_URL = "https://docs.nilk.dev";
 export function docsUrl(slug: string): string {
   return process.env.NEXT_PUBLIC_SITE_URL ? `${DOCS_URL}/${slug}` : `/docs/${slug}`;
 }
-export const REPO_URL = "https://github.com/Arome8240/nilk";
+export const REPO_URL = "https://github.com/Nilk-Framework/nilk";
