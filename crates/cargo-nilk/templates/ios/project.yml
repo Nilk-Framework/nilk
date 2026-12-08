@@ -40,7 +40,8 @@ targets:
         CFBundleDisplayName: "{{app_name}}"
         UILaunchScreen: {}
         # The app's plugins' entries.
-{{info}}        UIApplicationSceneManifest:
+{{info}}        # The app's URL schemes (deep links).
+{{url_types}}        UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
           UISceneConfigurations:
             UIWindowSceneSessionRoleApplication:

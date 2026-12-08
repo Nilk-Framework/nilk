@@ -98,6 +98,22 @@ pub fn build(project: &Project, profile: Profile, targets: &[&str]) -> Result<Bu
     })
 }
 
+/// The `CFBundleURLTypes` Info.plist entry for `schemes` (validated by
+/// `config`: nothing to escape), indented for `project.yml`.
+fn url_types(app_id: &str, schemes: &[String]) -> String {
+    if schemes.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = schemes.iter().map(|s| format!("\"{s}\"")).collect();
+    format!(
+        "        CFBundleURLTypes:\n\
+         \x20         - CFBundleURLName: \"{}\"\n\
+         \x20           CFBundleURLSchemes: [{}]\n",
+        files::quoted_str(app_id),
+        list.join(", ")
+    )
+}
+
 fn generate(project: &Project, runtime: &Path, out: &Path) -> Result<()> {
     let app = &project.config.app;
     let ios = &project.config.ios;
@@ -105,7 +121,9 @@ fn generate(project: &Project, runtime: &Path, out: &Path) -> Result<()> {
     let build_number = app.build.to_string();
     let sources = out.join("Sources");
     let parts = crate::plugins::ios(&project.plugins, &ios.info, &sources)?;
+    let url_types = url_types(&app.id, &app.url_schemes);
     let vars = [
+        ("url_types", url_types.as_str()),
         ("frameworks", parts.frameworks.as_str()),
         ("info", parts.info.as_str()),
         ("conditions", parts.conditions.as_str()),
@@ -183,4 +201,19 @@ pub fn run_simulator(project: &Project, profile: Profile) -> Result<()> {
         Command::new("xcrun").args(["simctl", "launch", "booted", &project.config.app.id]),
         "xcrun simctl launch",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_types_list_the_schemes() {
+        assert_eq!(url_types("a.b", &[]), "");
+        assert_eq!(
+            url_types("com.example.notes", &["notes".into(), "nb".into()]),
+            "        CFBundleURLTypes:\n          - CFBundleURLName: \"com.example.notes\"\n            \
+             CFBundleURLSchemes: [\"notes\", \"nb\"]\n"
+        );
+    }
 }

@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use nilk_core::{
-    Backend, DragEvent, Event, EventKind, NodeId, NodeKind, Offset, PressEvent, PropValue, Rect,
-    ScrollEvent, Size, StyleProp, TapEvent, TextLayout, VirtualDom, Widget, WindowMetrics,
-    component_fn,
+    Backend, DragEvent, EdgeInsets, Event, EventKind, NodeId, NodeKind, Offset, PressEvent,
+    PropValue, Rect, ScrollEvent, Size, StyleProp, TapEvent, TextLayout, Transition, VirtualDom,
+    Widget, WindowMetrics, component_fn,
 };
 
 /// Width of one character in the fake text measurer.
@@ -20,6 +20,8 @@ pub const CHAR_WIDTH: f32 = 8.0;
 pub const LINE_HEIGHT: f32 = 20.0;
 /// Height of a text field in the mock (one line).
 pub const FIELD_HEIGHT: f32 = 48.0;
+/// The height of a header or a tab bar on the mock backend.
+pub const BAR_HEIGHT: f32 = 56.0;
 /// The window `TestApp` lays out into.
 pub const WINDOW: Size = Size {
     width: 360.0,
@@ -107,6 +109,8 @@ pub enum Op {
     RequestFlush,
     ContentSize(NodeId, Size),
     ScrollTo(NodeId, f32, bool),
+    /// A navigator's stack: its screens, bottom first, and the transition.
+    Stack(NodeId, Vec<NodeId>, Transition),
 }
 
 /// Compact form used in test assertions, e.g. `insert #2 <- #3 @0`.
@@ -146,6 +150,10 @@ impl fmt::Display for Op {
             Op::RequestFlush => write!(f, "request_flush"),
             Op::ContentSize(id, size) => {
                 write!(f, "content_size {id} {}x{}", size.width, size.height)
+            }
+            Op::Stack(id, screens, transition) => {
+                let list: Vec<String> = screens.iter().map(|s| s.to_string()).collect();
+                write!(f, "stack {id} [{}] {transition:?}", list.join(", "))
             }
             Op::ScrollTo(id, offset, animated) => write!(
                 f,
@@ -189,6 +197,10 @@ pub struct MockBackend {
     root: Option<NodeId>,
     /// Scrolls done by `scroll_to`, to report like a platform would.
     scrolled: Vec<NodeId>,
+    /// The navigator back would pop, as the core last said.
+    pub back_target: Option<NodeId>,
+    /// Each navigator's stack, as last set.
+    stacks: HashMap<NodeId, Vec<NodeId>>,
 }
 
 impl MockBackend {
@@ -344,6 +356,19 @@ impl MockBackend {
                     Some(PropValue::Str(v)) => out.push_str(&format!("Image {v:?}")),
                     _ => out.push_str("Image"),
                 },
+                NodeKind::Screen => {
+                    out.push_str("Screen");
+                    for key in ["title", "tab_title"] {
+                        if let Some(PropValue::Str(t)) = n.props.get(key) {
+                            out.push_str(&format!(" {t:?}"));
+                        }
+                    }
+                    for key in ["header", "modal"] {
+                        if n.props.get(key) == Some(&PropValue::Bool(true)) {
+                            out.push_str(&format!(" {key}"));
+                        }
+                    }
+                }
                 kind => out.push_str(&format!("{kind:?}")),
             }
             if let Some(frame) = n.frame.filter(|_| frames) {
@@ -504,6 +529,53 @@ impl Backend for MockBackend {
         }
     }
 
+    /// Records the stack and hides every screen but the top one (with the
+    /// `hidden` prop, which [`tree`](Self::tree) honors), like a platform
+    /// shows only the top screen.
+    fn set_stack(&mut self, navigator: NodeId, screens: &[NodeId], transition: Transition) {
+        self.ops
+            .push(Op::Stack(navigator, screens.to_vec(), transition));
+        assert_eq!(
+            self.node(navigator).kind,
+            NodeKind::Navigator,
+            "stack of {navigator}"
+        );
+        self.stacks.insert(navigator, screens.to_vec());
+        let top = screens.len().saturating_sub(1);
+        for (i, &s) in screens.iter().enumerate() {
+            let n = self.node(s);
+            assert_eq!(
+                n.parent,
+                Some(navigator),
+                "{s} is not a child of {navigator}"
+            );
+            if i == top {
+                n.props.remove("hidden");
+            } else {
+                n.props.insert("hidden".into(), PropValue::Bool(true));
+            }
+        }
+    }
+
+    /// A header is [`BAR_HEIGHT`] at the top; a tab bar [`BAR_HEIGHT`] at
+    /// the bottom of each tab.
+    fn screen_insets(&mut self, screen: NodeId) -> EdgeInsets {
+        let n = self.node(screen);
+        let header = n.props.get("header") == Some(&PropValue::Bool(true));
+        let parent = n.parent;
+        let in_tabs = parent.is_some_and(|p| self.nodes[&p].kind == NodeKind::Tabs);
+        EdgeInsets::only(
+            0,
+            if header { BAR_HEIGHT } else { 0.0 },
+            0,
+            if in_tabs { BAR_HEIGHT } else { 0.0 },
+        )
+    }
+
+    fn set_back_target(&mut self, navigator: Option<NodeId>) {
+        self.back_target = navigator;
+    }
+
     fn set_content_size(&mut self, node: NodeId, size: Size) {
         self.ops.push(Op::ContentSize(node, size));
         let n = self.node(node);
@@ -553,6 +625,23 @@ impl TestApp {
                 ..WindowMetrics::default()
             },
         );
+        dom.rebuild(&mut backend);
+        TestApp { dom, backend }
+    }
+
+    /// Mounts `root` as an app opened with deep link `url`, like a platform
+    /// does when a link starts the app.
+    pub fn opened_with(root: impl Into<Widget>, url: &str) -> Self {
+        let mut dom = VirtualDom::new(root);
+        let mut backend = MockBackend::new();
+        dom.set_window(
+            &mut backend,
+            WindowMetrics {
+                size: WINDOW,
+                ..WindowMetrics::default()
+            },
+        );
+        dom.open_url(&mut backend, url);
         dom.rebuild(&mut backend);
         TestApp { dom, backend }
     }
@@ -655,6 +744,35 @@ impl TestApp {
                 .handle_event(&mut self.backend, node, Event::Press(PressEvent)),
             "no press handler on {node}"
         );
+    }
+
+    /// The user picks tab `index` in the `n`th tab bar (depth-first).
+    pub fn select_tab(&mut self, n: usize, index: usize) {
+        let tabs = self.nth(NodeKind::Tabs, n);
+        self.send(tabs, Event::TabSelected(index));
+    }
+
+    /// The user pops the `n`th navigator (depth-first) natively, as with
+    /// iOS's back button or swipe, leaving `left` screens.
+    pub fn pop_natively(&mut self, n: usize, left: usize) {
+        let nav = self.nth(NodeKind::Navigator, n);
+        // The platform shows the screen below itself before telling the core.
+        let stack = self
+            .backend
+            .stacks
+            .get_mut(&nav)
+            .expect("navigator has a stack");
+        stack.truncate(left.max(1));
+        let top = *stack.last().expect("a screen is left");
+        self.backend.node(top).props.remove("hidden");
+        self.send(nav, Event::NavigatorPopped(left));
+    }
+
+    /// Opens the app with `url`, as a platform does for a deep link; then
+    /// flushes.
+    pub fn open_url(&mut self, url: &str) {
+        self.dom.open_url(&mut self.backend, url);
+        self.flush();
     }
 
     /// Presses the button whose label is `label`, then flushes.

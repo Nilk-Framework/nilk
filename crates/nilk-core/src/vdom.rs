@@ -65,6 +65,13 @@ pub(crate) enum Command {
         offset: f32,
         animated: bool,
     },
+    /// A navigator's stack changed: its node and its screens' nodes, known
+    /// once mounted.
+    SetStack {
+        navigator: Rc<Cell<Option<NodeId>>>,
+        screens: Vec<Rc<Cell<Option<NodeId>>>>,
+        transition: crate::Transition,
+    },
 }
 
 thread_local! {
@@ -165,6 +172,13 @@ pub struct VirtualDom {
     content_sizes: HashMap<NodeId, Size>,
     /// Content sizes to send after the frames of the current layout pass.
     pending_content: Vec<(NodeId, Size)>,
+    /// Screen nodes (of navigators and tabs) and the insets their backend
+    /// last reported: their content is laid out inside them.
+    screens: HashMap<NodeId, EdgeInsets>,
+    /// Ask the backend for every screen's insets at the next commit.
+    insets_dirty: bool,
+    /// The navigator back would pop, as last sent to the backend.
+    back_target: Option<NodeId>,
 }
 
 enum Find {
@@ -184,6 +198,8 @@ impl VirtualDom {
         let Widget::Component(root_component) = component(move |()| root.clone(), ()) else {
             unreachable!()
         };
+        // Links and screens of an earlier app on this thread are gone.
+        crate::navigation::reset();
         ACTIVE.with(|active| {
             assert!(
                 !active.replace(true),
@@ -234,6 +250,9 @@ impl VirtualDom {
             pending_layout: Vec::new(),
             content_sizes: HashMap::new(),
             pending_content: Vec::new(),
+            screens: HashMap::new(),
+            insets_dirty: false,
+            back_target: None,
         }
     }
 
@@ -278,6 +297,7 @@ impl VirtualDom {
         // Not `flush`: mounting the whole app may take longer than a frame,
         // and that is no reason to warn.
         self.flush_inner(b);
+        crate::navigation::mark_started();
     }
 
     /// The window the app is shown in, as last reported by the platform.
@@ -294,6 +314,8 @@ impl VirtualDom {
         }
         self.window = window;
         self.window_signal.set(window);
+        // Bars may change height (a rotation).
+        self.insets_dirty = true;
         let Some(root) = self.root_node else {
             return;
         };
@@ -326,6 +348,17 @@ impl VirtualDom {
             width: Some(self.window.size.width),
             height: Some(self.window.size.height),
             ..LayoutSpec::new(LayoutKind::Box)
+        }
+    }
+
+    /// The app was opened with `url` (one of its `url_schemes`): navigators
+    /// with a deep link parser and `use_deep_link`s get it. Can be called
+    /// before [`rebuild`](Self::rebuild), for the URL that starts the app;
+    /// after it, requests a flush.
+    pub fn open_url(&mut self, b: &mut dyn Backend, url: &str) {
+        crate::navigation::open_url(url);
+        if self.root_node.is_some() {
+            self.schedule(b);
         }
     }
 
@@ -459,6 +492,11 @@ impl VirtualDom {
                 !self.pending_layout.is_empty() || COMMANDS.with_borrow(|c| !c.is_empty());
             if !reactive::has_pending_work() && !pending {
                 self.restore_rejected_text(b);
+                let target = crate::navigation::back_target();
+                if target != self.back_target {
+                    self.back_target = target;
+                    b.set_back_target(target);
+                }
                 return;
             }
         }
@@ -740,6 +778,19 @@ impl VirtualDom {
                         b.scroll_to(node, offset, animated);
                     }
                 }
+                Command::SetStack {
+                    navigator,
+                    screens,
+                    transition,
+                } => {
+                    let screens: Option<Vec<NodeId>> = screens.iter().map(|s| s.get()).collect();
+                    match (navigator.get(), screens) {
+                        (Some(nav), Some(screens)) if self.nodes.contains_key(&nav) => {
+                            b.set_stack(nav, &screens, transition);
+                        }
+                        _ => log::error!("navigator stack set before its screens were mounted"),
+                    }
+                }
             }
         }
     }
@@ -787,6 +838,9 @@ impl VirtualDom {
                 self.reconcile_native(b, container);
             }
         }
+        if std::mem::take(&mut self.insets_dirty) {
+            self.update_screen_insets(b);
+        }
         let changed = std::mem::take(&mut self.dirty_children);
         for &node in &changed {
             if let Some(data) = self.nodes.get(&node) {
@@ -811,6 +865,26 @@ impl VirtualDom {
             }
         }
         self.layout(b);
+    }
+
+    /// Asks the backend for each screen's insets; a screen whose insets
+    /// changed lays its content out again inside the new ones, and its
+    /// navigator hears about them (for the `SafeArea`s inside).
+    fn update_screen_insets(&mut self, b: &mut dyn Backend) {
+        let mut ids: Vec<NodeId> = self.screens.keys().copied().collect();
+        ids.sort();
+        for id in ids {
+            let insets = b.screen_insets(id);
+            if self.screens.get(&id) == Some(&insets) {
+                continue;
+            }
+            self.screens.insert(id, insets);
+            if let Some(data) = self.nodes.get_mut(&id) {
+                data.spec.padding = insets;
+                self.dirty_spec.insert(id);
+            }
+            crate::navigation::screen_insets_changed(id, insets);
+        }
     }
 
     /// Recomputes whether `node` wants to fill (from its spec and its
@@ -1039,6 +1113,11 @@ impl VirtualDom {
         if let Some(kind) = e.kind {
             b.create_node(id, kind);
             self.native_children.insert(id, Vec::new());
+            if kind == NodeKind::Screen {
+                // Its insets are known once it is inserted (at commit).
+                self.screens.insert(id, EdgeInsets::ZERO);
+                self.insets_dirty = true;
+            }
             for (name, value) in &e.props {
                 b.set_prop(id, name, value);
                 if let ("value", PropValue::Str(v)) = (*name, value) {
@@ -1159,6 +1238,9 @@ impl VirtualDom {
                     self.reported_layout.remove(&id);
                     self.fresh_layout.remove(&id);
                     self.content_sizes.remove(&id);
+                    if self.screens.remove(&id).is_some() {
+                        crate::navigation::screen_destroyed(id);
+                    }
                     if e.kind.is_some() {
                         self.native_children.remove(&id);
                         b.destroy_node(id);
@@ -1284,9 +1366,21 @@ impl VirtualDom {
             }
             remeasure = true;
         }
+        if remeasure
+            && matches!(
+                n.kind,
+                Some(NodeKind::Screen | NodeKind::Navigator | NodeKind::Tabs)
+            )
+        {
+            // A header shown or hidden, a screen made modal: bars move.
+            self.insets_dirty = true;
+        }
         if let Some(data) = self.nodes.get_mut(&id) {
             if o.layout != n.layout {
                 data.spec = n.layout.clone();
+                if let Some(insets) = self.screens.get(&id) {
+                    data.spec.padding = *insets;
+                }
                 self.dirty_spec.insert(id);
             }
             if let Measure::Intrinsic(size) = n.measure {

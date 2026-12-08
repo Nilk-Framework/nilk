@@ -50,6 +50,8 @@ pub const SINGLE_CHILD: &[&str] = &[
     "SafeArea",
     "SingleChildScrollView",
     "SizedBox",
+    "Tab",
+    "NavigationContainer",
 ];
 
 /// The contents of `rsx! { ... }`.

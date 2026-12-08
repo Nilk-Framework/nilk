@@ -10,6 +10,7 @@
 //! | `sceneDidDisconnect(_:)` → `nilk_stop()`        | [`stop`]      |
 //! | `sceneDidBecomeActive(_:)` and the other three activation callbacks → `nilk_app_state(n)` | [`app_state`] |
 //! | `NilkPlugins.install()` → `nilk_plugins_init(f)`; plugins → `nilk_plugin_reply`, `nilk_plugin_emit` | [`plugins_init`], [`plugin_reply`], [`plugin_emit`] |
+//! | a deep link (`connectionOptions.urlContexts`, `scene(_:openURLContexts:)`) → `nilk_open_url(url)` | [`open_url`] |
 //!
 //! Memory warnings reach the root view controller's
 //! `didReceiveMemoryWarning`, in Rust.
@@ -44,6 +45,7 @@
 
 use std::cell::RefCell;
 
+mod navigation;
 mod widgets;
 
 use std::collections::HashMap;
@@ -57,7 +59,8 @@ use nilk_core::{
     WindowMetrics,
 };
 use nilk_core::{
-    Backend, Event, EventKind, NodeId, NodeKind, PressEvent, PropValue, VirtualDom, Widget,
+    Backend, Event, EventKind, NodeId, NodeKind, PressEvent, PropValue, Transition, VirtualDom,
+    Widget,
 };
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -116,6 +119,17 @@ macro_rules! export_app {
         #[unsafe(no_mangle)]
         pub extern "C" fn nilk_app_state(state: i32) {
             $crate::app_state(state);
+        }
+
+        /// Called from the `SceneDelegate` with a deep link that opened
+        /// the app (before `nilk_start` for the one that started it).
+        // SAFETY: (no_mangle) unique C symbol, declared in nilk.h with a
+        // matching signature.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn nilk_open_url(url: *const ::core::ffi::c_char) {
+            // SAFETY: Swift passes a NUL-terminated string, valid for the
+            // call.
+            unsafe { $crate::open_url(url) }
         }
 
         /// Called by `NilkPlugins.install()` (Swift).
@@ -241,6 +255,7 @@ fn window_metrics(view: &UIView) -> WindowMetrics {
 /// Lays out for new window metrics now, or right after the current call
 /// into Rust if one is running.
 fn relayout(metrics: WindowMetrics) {
+    navigation::set_safe_area(metrics.safe_area);
     let busy = STATE.with(|cell| cell.try_borrow_mut().is_err());
     if busy {
         DispatchQueue::main().exec_async(move || {
@@ -309,6 +324,21 @@ enum NativeView {
         scroll: Retained<UIScrollView>,
         content: Retained<UIView>,
     },
+    /// `view` holds the navigation controller's view.
+    Navigator {
+        view: Retained<UIView>,
+        stack: navigation::NavStack,
+    },
+    /// `view` (the content Rust lays out) is in `controller`'s view.
+    Screen {
+        view: Retained<UIView>,
+        controller: Retained<navigation::ScreenController>,
+    },
+    /// `view` holds the tab bar controller's view.
+    Tabs {
+        view: Retained<UIView>,
+        tabs: Retained<navigation::TabsController>,
+    },
 }
 
 /// A node's [`EventTarget`] (UIKit doesn't retain targets or delegates)
@@ -327,6 +357,9 @@ impl NativeView {
             NativeView::Image(i) => &i.view,
             NativeView::Field(f) => f,
             NativeView::Scroll { scroll, .. } => scroll,
+            NativeView::Navigator { view, .. }
+            | NativeView::Screen { view, .. }
+            | NativeView::Tabs { view, .. } => view,
         }
     }
 }
@@ -334,6 +367,8 @@ impl NativeView {
 struct State {
     /// Keeps the window (and the view hierarchy) alive.
     window: Retained<UIWindow>,
+    /// The window's root view controller: navigators' and tabs' parent.
+    controller: Retained<UIViewController>,
     /// The root view controller's view; the root view fills it.
     container: Retained<UIView>,
     /// Measures text the way `Text` labels lay it out.
@@ -353,6 +388,9 @@ struct Decor {
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// The deep link that starts the app, from `nilk_open_url` before
+    /// `nilk_start`.
+    static LINK: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 fn init_logging() {
@@ -403,6 +441,7 @@ fn with_state(what: &str, f: impl FnOnce(&mut VirtualDom, &mut IosBackend<'_>)) 
             .try_borrow_mut()
             .expect("re-entrant call into nilk state");
         let Some(State {
+            controller,
             container,
             sizing_label,
             nodes,
@@ -417,6 +456,7 @@ fn with_state(what: &str, f: impl FnOnce(&mut VirtualDom, &mut IosBackend<'_>)) 
         };
         let mut backend = IosBackend {
             mtm,
+            root: controller,
             container,
             sizing_label,
             nodes,
@@ -466,6 +506,7 @@ pub fn start(scene: *mut c_void, root: impl Into<Widget>) {
         STATE.with_borrow_mut(|s| {
             *s = Some(State {
                 window: window.clone(),
+                controller: Retained::into_super(controller.clone()),
                 container,
                 sizing_label: new_label(mtm),
                 nodes: HashMap::new(),
@@ -476,9 +517,35 @@ pub fn start(scene: *mut c_void, root: impl Into<Widget>) {
         });
         with_state("nilk_start", |dom, b| {
             dom.set_window(b, first);
+            if let Some(url) = LINK.with_borrow_mut(Option::take) {
+                dom.open_url(b, &url);
+            }
             dom.rebuild(b);
         });
         window.makeKeyAndVisible();
+    });
+}
+
+/// Implementation of `nilk_open_url(url)`.
+///
+/// # Safety
+/// `url` is null or NUL-terminated.
+#[doc(hidden)]
+pub unsafe fn open_url(url: *const std::ffi::c_char) {
+    if url.is_null() {
+        return;
+    }
+    // SAFETY: forwarded from the caller.
+    let url = unsafe { std::ffi::CStr::from_ptr(url) }
+        .to_string_lossy()
+        .into_owned();
+    nilk_core::ffi_guard("nilk_open_url", (), || {
+        log::info!("nilk_open_url: {url}");
+        if STATE.with_borrow(Option::is_none) {
+            LINK.with_borrow_mut(|l| *l = Some(url));
+            return;
+        }
+        with_state("nilk_open_url", |dom, b| dom.open_url(b, &url));
     });
 }
 
@@ -637,6 +704,7 @@ pub fn stop() {
 /// [`Backend`] over UIKit. Holding a `MainThreadMarker` makes it `!Send`.
 struct IosBackend<'a> {
     mtm: MainThreadMarker,
+    root: &'a UIViewController,
     container: &'a UIView,
     sizing_label: &'a UILabel,
     nodes: &'a mut HashMap<NodeId, NativeView>,
@@ -1159,6 +1227,21 @@ impl Backend for IosBackend<'_> {
                 unsafe { scroll.setDelegate(Some(ProtocolObject::from_ref(&*target))) };
                 NativeView::Scroll { scroll, content }
             }
+            NodeKind::Navigator => {
+                let view = UIView::new(self.mtm);
+                let stack = navigation::NavStack::new(self.mtm, id, &view);
+                NativeView::Navigator { view, stack }
+            }
+            NodeKind::Screen => {
+                let view = UIView::new(self.mtm);
+                let controller = navigation::ScreenController::new(self.mtm, &view);
+                NativeView::Screen { view, controller }
+            }
+            NodeKind::Tabs => {
+                let view = UIView::new(self.mtm);
+                let tabs = navigation::TabsController::new(self.mtm, id, &view);
+                NativeView::Tabs { view, tabs }
+            }
             // View, and kinds this backend does not know yet.
             _ => NativeView::View(UIView::new(self.mtm)),
         };
@@ -1248,6 +1331,25 @@ impl Backend for IosBackend<'_> {
                 }
                 return;
             }
+            Some(NativeView::Screen { controller, .. }) => {
+                let on = matches!(value, PropValue::Bool(true));
+                match name {
+                    "title" => navigation::set_title(controller, str_of(value).as_deref(), false),
+                    "tab_title" => {
+                        navigation::set_title(controller, str_of(value).as_deref(), true)
+                    }
+                    "header" => controller.set_header(on),
+                    "modal" => controller.set_modal(on),
+                    _ => log::warn!("unsupported prop {name} on screen {node}"),
+                }
+                return;
+            }
+            Some(NativeView::Tabs { tabs, .. }) => {
+                if name == "selected" {
+                    tabs.setSelectedIndex(int_of(value, 0).max(0) as usize);
+                }
+                return;
+            }
             Some(NativeView::Scroll { .. }) => {
                 if name == "axis" {
                     let vertical = int_of(value, 1) != 0;
@@ -1316,6 +1418,12 @@ impl Backend for IosBackend<'_> {
         op(format_args!("frame {node} {frame}"));
         let view = self.node(node).as_view();
         view.setFrame(cg_rect(frame));
+        // Navigators and tabs join the controller hierarchy once in place.
+        match self.node(node) {
+            NativeView::Navigator { view, stack } => navigation::adopt(&stack.nav, view, self.root),
+            NativeView::Tabs { view, tabs } => navigation::adopt(tabs, view, self.root),
+            _ => {}
+        }
         if let Some(decor) = self.decorations.get(&node) {
             layout_decoration(view, decor);
         }
@@ -1343,6 +1451,15 @@ impl Backend for IosBackend<'_> {
 
     fn insert_child(&mut self, parent: NodeId, child: NodeId, index: usize) {
         op(format_args!("insert {parent} <- {child} @{index}"));
+        match (self.node(parent), self.node(child)) {
+            // `set_stack` shows a navigator's screens.
+            (NativeView::Navigator { .. }, _) => return,
+            (NativeView::Tabs { tabs, .. }, NativeView::Screen { controller, .. }) => {
+                tabs.insert(controller, index);
+                return;
+            }
+            _ => {}
+        }
         // A scroll view's children go in its content view.
         let parent = self.view(parent);
         let child = self.node(child).as_view();
@@ -1359,11 +1476,24 @@ impl Backend for IosBackend<'_> {
 
     fn remove_child(&mut self, parent: NodeId, child: NodeId) {
         op(format_args!("remove {parent} -/- {child}"));
+        match (self.node(parent), self.node(child)) {
+            // A popped screen leaves with the next `set_stack`, animated.
+            (NativeView::Navigator { .. }, _) => return,
+            (NativeView::Tabs { tabs, .. }, NativeView::Screen { controller, .. }) => {
+                tabs.remove(controller);
+                return;
+            }
+            _ => {}
+        }
         self.node(child).as_view().removeFromSuperview();
     }
 
     fn set_event_handler(&mut self, node: NodeId, event: EventKind, enabled: bool) {
         op(format_args!("listen {node} {event:?} {enabled}"));
+        if matches!(event, EventKind::TabSelect | EventKind::NavigatorPop) {
+            // Tab bar and navigation controllers always report.
+            return;
+        }
         if event != EventKind::Press {
             let Some(bit) = event_bit(event) else {
                 log::warn!("unsupported event {event:?} on {node}");
@@ -1411,6 +1541,11 @@ impl Backend for IosBackend<'_> {
     fn destroy_node(&mut self, node: NodeId) {
         op(format_args!("destroy {node}"));
         self.decorations.remove(&node);
+        match self.node(node) {
+            NativeView::Navigator { stack, .. } => stack.tear_down(),
+            NativeView::Tabs { tabs, .. } => navigation::orphan(tabs),
+            _ => {}
+        }
         if let Some(t) = self.targets.remove(&node) {
             // Detach everything that refers to the target before releasing
             // it (none of them retain it).
@@ -1498,6 +1633,35 @@ impl Backend for IosBackend<'_> {
             UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
         );
         self.container.addSubview(&root);
+    }
+
+    fn set_stack(&mut self, navigator: NodeId, screens: &[NodeId], transition: Transition) {
+        op(format_args!("stack {navigator} {screens:?} {transition:?}"));
+        let controllers: Vec<Retained<navigation::ScreenController>> = screens
+            .iter()
+            .filter_map(|s| match self.node(*s) {
+                NativeView::Screen { controller, .. } => Some(controller.clone()),
+                _ => None,
+            })
+            .collect();
+        let NativeView::Navigator { view, stack } = self.node(navigator) else {
+            log::error!("stack of {navigator}, which is not a navigator");
+            return;
+        };
+        navigation::adopt(&stack.nav, view, self.root);
+        stack.set_stack(self.mtm, &controllers, transition);
+    }
+
+    fn screen_insets(&mut self, screen: NodeId) -> EdgeInsets {
+        match self.node(screen) {
+            NativeView::Screen { controller, .. } => controller.insets(),
+            _ => EdgeInsets::ZERO,
+        }
+    }
+
+    fn set_back_target(&mut self, navigator: Option<NodeId>) {
+        op(format_args!("back_target {navigator:?}"));
+        navigation::set_back_target(navigator);
     }
 
     fn request_flush(&mut self) {

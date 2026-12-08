@@ -64,6 +64,11 @@ pub enum Event {
     ImageFailed(String),
     /// A node's new frame, relative to its parent element.
     Layout(Rect),
+    /// A navigator's user popped screens natively: how many screens are
+    /// left on its stack.
+    NavigatorPopped(usize),
+    /// The user picked the tab at this index.
+    TabSelected(usize),
 }
 
 impl Event {
@@ -81,6 +86,8 @@ impl Event {
             Event::Scroll(_) => EventKind::Scroll,
             Event::ImageLoaded(_) | Event::ImageFailed(_) => EventKind::ImageLoad,
             Event::Layout(_) => EventKind::Layout,
+            Event::NavigatorPopped(_) => EventKind::NavigatorPop,
+            Event::TabSelected(_) => EventKind::TabSelect,
         }
     }
 }
@@ -342,6 +349,8 @@ pub(crate) trait AnyComponent {
     fn fn_id(&self) -> TypeId;
     fn props_eq(&self, other: &dyn AnyComponent) -> bool;
     fn as_any(&self) -> &dyn Any;
+    /// The props, for widgets that read their children's (`Tabs`).
+    fn props_any(&self) -> &dyn Any;
     fn name(&self) -> &'static str;
 }
 
@@ -370,8 +379,34 @@ where
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn props_any(&self) -> &dyn Any {
+        &self.props
+    }
     fn name(&self) -> &'static str {
         std::any::type_name::<F>()
+    }
+}
+
+/// The props of `w` if it is a component whose props are a `P`; fragments
+/// (from `for` and `if` in a children list) are looked through by
+/// [`flatten`].
+pub(crate) fn props_of<P: 'static>(w: &Widget) -> Option<&P> {
+    match w {
+        Widget::Component(c) => c.component.props_any().downcast_ref::<P>(),
+        _ => None,
+    }
+}
+
+/// `w`'s widgets, fragments flattened and `Empty`s dropped.
+pub(crate) fn flatten(w: &Widget, out: &mut Vec<Widget>) {
+    match w {
+        Widget::Empty => {}
+        Widget::Fragment(f) => {
+            for c in &f.children {
+                flatten(c, out);
+            }
+        }
+        other => out.push(other.clone()),
     }
 }
 

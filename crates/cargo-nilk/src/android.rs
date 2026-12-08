@@ -344,6 +344,27 @@ const ANDROID_TEMPLATES: &[(&str, &[u8])] = &[
     ),
 ];
 
+/// The intent filter that opens the activity for links with `schemes`
+/// (validated by `config`: nothing to escape).
+fn url_scheme_filter(schemes: &[String]) -> String {
+    if schemes.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "            <intent-filter>\n\
+         \x20               <action android:name=\"android.intent.action.VIEW\" />\n\
+         \x20               <category android:name=\"android.intent.category.DEFAULT\" />\n\
+         \x20               <category android:name=\"android.intent.category.BROWSABLE\" />\n",
+    );
+    for scheme in schemes {
+        out.push_str(&format!(
+            "                <data android:scheme=\"{scheme}\" />\n"
+        ));
+    }
+    out.push_str("            </intent-filter>\n");
+    out
+}
+
 /// Writes the Gradle project into `out`.
 fn generate(project: &Project, sdk: &Sdk, runtime: &Path, out: &Path) -> Result<()> {
     let app = &project.config.app;
@@ -375,6 +396,8 @@ fn generate(project: &Project, sdk: &Sdk, runtime: &Path, out: &Path) -> Result<
     vars.push(("dependencies", parts.dependencies.as_str()));
     vars.push(("permissions", parts.permissions.as_str()));
     vars.push(("application", parts.application.as_str()));
+    let url_schemes = url_scheme_filter(&app.url_schemes);
+    vars.push(("url_schemes", url_schemes.as_str()));
 
     for (path, bytes) in ANDROID_TEMPLATES {
         let dest = out.join(path);
@@ -554,6 +577,22 @@ pub fn reverse(sdk: &Sdk, device: &Device, port: u16) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_scheme_filter_lists_the_schemes() {
+        assert_eq!(url_scheme_filter(&[]), "");
+        let xml = url_scheme_filter(&["notes".into(), "my-app".into()]);
+        assert!(
+            xml.starts_with("            <intent-filter>\n                <action "),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("                <data android:scheme=\"notes\" />\n"),
+            "{xml}"
+        );
+        assert!(xml.contains("<data android:scheme=\"my-app\" />"), "{xml}");
+        assert!(xml.contains("android.intent.category.BROWSABLE"), "{xml}");
+    }
 
     #[test]
     fn abis() {

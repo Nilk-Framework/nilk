@@ -30,6 +30,10 @@ pub struct App {
     /// Android `versionCode`, iOS `CFBundleVersion`.
     #[serde(default = "default_build")]
     pub build: u32,
+    /// The URL schemes that open the app (deep links), like `"notes"` for
+    /// `notes://edit/5`.
+    #[serde(default)]
+    pub url_schemes: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -112,6 +116,9 @@ impl Config {
         if self.app.build == 0 {
             bail!("app.build must be 1 or more");
         }
+        for scheme in &self.app.url_schemes {
+            check_url_scheme(scheme)?;
+        }
         if self.android.min_sdk < MIN_SDK_FLOOR {
             bail!(
                 "android.min_sdk is {}, but Nilk needs {MIN_SDK_FLOOR} or more",
@@ -137,6 +144,26 @@ pub fn check_app_id(id: &str) -> Result<()> {
             "app.id {id:?} is not a valid app id: use reverse-DNS form like \
              \"com.example.my_app\" (letters, digits and _, each part starting with a letter)"
         );
+    }
+    Ok(())
+}
+
+/// A custom URL scheme: a lowercase letter followed by lowercase letters,
+/// digits, `+`, `-` or `.` (Android matches schemes case-sensitively).
+/// `http` and `https` would need verified app links, which Nilk doesn't
+/// make.
+pub fn check_url_scheme(scheme: &str) -> Result<()> {
+    let mut chars = scheme.chars();
+    let ok = chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "+-.".contains(c));
+    if !ok {
+        bail!(
+            "app.url_schemes: {scheme:?} is not a URL scheme: use lowercase letters, digits, \
+             +, - and ., starting with a letter, without \"://\" (like \"notes\")"
+        );
+    }
+    if scheme == "http" || scheme == "https" {
+        bail!("app.url_schemes: {scheme} links need app links, which Nilk doesn't make yet");
     }
     Ok(())
 }
@@ -177,5 +204,18 @@ mod tests {
         .unwrap();
         assert_eq!(c.android.permissions, ["android.permission.CAMERA"]);
         assert_eq!(c.ios.info["NSCameraUsageDescription"], "Scans notes");
+    }
+
+    #[test]
+    fn url_schemes() {
+        let c = Config::parse(
+            "[app]\nname = \"Hi\"\nid = \"a.b\"\nurl_schemes = [\"notes\", \"my-app2\"]\n",
+        )
+        .unwrap();
+        assert_eq!(c.app.url_schemes, ["notes", "my-app2"]);
+        for bad in ["Notes", "notes://", "2go", "", "https"] {
+            let text = format!("[app]\nname = \"Hi\"\nid = \"a.b\"\nurl_schemes = [\"{bad}\"]\n");
+            assert!(Config::parse(&text).is_err(), "{bad}");
+        }
     }
 }

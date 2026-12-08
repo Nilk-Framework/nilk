@@ -30,7 +30,7 @@ import kotlin.math.roundToInt
  * The root instance reports its size to Rust from [onMeasure], and Rust lays
  * out synchronously, so the first frame drawn is already laid out.
  */
-class NilkView(context: Context) : ViewGroup(context) {
+open class NilkView(context: Context) : ViewGroup(context) {
     /** Set on the root view by Rust (`mount_root`). */
     @JvmField
     var isRoot = false

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::layout::{Rect, Size};
+use crate::layout::{EdgeInsets, Rect, Size};
 use crate::style::StyleProp;
 use crate::text::TextLayout;
 
@@ -45,6 +45,35 @@ pub enum NodeKind {
     /// coordinates), sized with [`Backend::set_content_size`]; reports
     /// [`EventKind::Scroll`].
     ScrollView,
+    /// A stack of screens: its children are [`Screen`](NodeKind::Screen)s.
+    /// [`Backend::set_stack`] says which are on the stack and which is
+    /// shown. Reports [`EventKind::NavigatorPop`] when the user pops
+    /// natively (iOS's back button and swipe).
+    Navigator,
+    /// One screen of a [`Navigator`](NodeKind::Navigator) or
+    /// [`Tabs`](NodeKind::Tabs). The core lays out its content inside the
+    /// insets [`Backend::screen_insets`] reports (a header, a tab bar).
+    /// Props: `title` (Str), `header` (Bool: show a header bar with the
+    /// title and a back button), `modal` (Bool: presented from the bottom),
+    /// `tab_title` (Str: its label in a tab bar).
+    Screen,
+    /// Screens with a tab bar, one shown at a time. Its children are
+    /// [`Screen`](NodeKind::Screen)s, one per tab. Props: `selected` (Int,
+    /// the index of the shown tab). Reports [`EventKind::TabSelect`] when
+    /// the user picks a tab.
+    Tabs,
+}
+
+/// How a navigator's stack changed, for [`Backend::set_stack`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Transition {
+    /// No animation: the first stack, or a change made natively.
+    None,
+    /// A new screen came on top: slide it in (up, if it is `modal`).
+    Push,
+    /// The top screen left: slide it out, uncovering the one below.
+    Pop,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -74,6 +103,11 @@ pub enum EventKind {
     ImageLoad,
     /// Reported by the core (never the backend) after layout.
     Layout,
+    /// A navigator's user popped screens natively (iOS's back button or
+    /// swipe): [`Event::NavigatorPopped`](crate::Event::NavigatorPopped).
+    NavigatorPop,
+    /// The user picked a tab: [`Event::TabSelected`](crate::Event::TabSelected).
+    TabSelect,
 }
 
 /// Renderer interface. All methods are called on the UI thread, in the
@@ -130,6 +164,34 @@ pub trait Backend {
     /// platform), reporting the new position with a `Scroll` event.
     fn scroll_to(&mut self, node: NodeId, offset: f32, animated: bool) {
         let _ = (node, offset, animated);
+    }
+    /// Sets the stack of navigator `navigator`: `screens`, its children,
+    /// bottom first; the last one is shown. Called after the screens are
+    /// inserted, whenever the stack changes. A backend without native
+    /// navigation can rely on the default, which hides every screen but
+    /// the top one with the `hidden` prop.
+    fn set_stack(&mut self, navigator: NodeId, screens: &[NodeId], transition: Transition) {
+        let _ = (navigator, transition);
+        let top = screens.len().saturating_sub(1);
+        for (i, &s) in screens.iter().enumerate() {
+            self.set_prop(s, "hidden", &PropValue::Bool(i != top));
+        }
+    }
+    /// The space at the edges of `screen` (a child of a navigator or tabs)
+    /// that native bars cover: a header, a tab bar. The core lays out the
+    /// screen's content inside it, and screens' `SafeArea`s take it into
+    /// account. Asked after the screen is inserted and when its props or
+    /// the window change.
+    fn screen_insets(&mut self, screen: NodeId) -> EdgeInsets {
+        let _ = screen;
+        EdgeInsets::ZERO
+    }
+    /// The navigator that back (Android) would pop, if nothing else handles
+    /// it first: a platform can animate the pop while the user drags
+    /// (predictive back). `None`: back does something else (a screen's own
+    /// back handler, or leaving the app). Sent when it changes.
+    fn set_back_target(&mut self, navigator: Option<NodeId>) {
+        let _ = navigator;
     }
     /// Attaches the root container to the screen. Its frame is the window
     /// and is not sent with `set_frame`.
