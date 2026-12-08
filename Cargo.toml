@@ -16,10 +16,18 @@ members = [
     "examples/feed",
     "examples/todo",
     "examples/notes",
+    "examples/plugins",
+    "plugins/storage",
+    "plugins/device-info",
+    "plugins/clipboard",
+    "plugins/haptics",
+    "plugins/url-launcher",
+    "plugins/share",
+    "plugins/http",
 ]
 
 [workspace.package]
-version = "0.0.9"
+version = "0.0.10"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -28,18 +36,29 @@ keywords = ["mobile", "ui", "android", "ios", "native"]
 categories = ["gui"]
 
 [workspace.dependencies]
-nilk-core = { path = "crates/nilk-core", version = "0.0.9" }
-nilk-android = { path = "crates/nilk-android", version = "0.0.9" }
-nilk-ios = { path = "crates/nilk-ios", version = "0.0.9" }
-nilk-syntax = { path = "crates/nilk-syntax", version = "0.0.9" }
-nilk-hot = { path = "crates/nilk-hot", version = "0.0.9" }
-nilk-test = { path = "crates/nilk-test", version = "0.0.9" }
-nilk-macros = { path = "crates/nilk-macros", version = "0.0.9" }
-nilk = { path = "crates/nilk", version = "0.0.9" }
+nilk-core = { path = "crates/nilk-core", version = "0.0.10" }
+nilk-android = { path = "crates/nilk-android", version = "0.0.10" }
+nilk-ios = { path = "crates/nilk-ios", version = "0.0.10" }
+nilk-syntax = { path = "crates/nilk-syntax", version = "0.0.10" }
+nilk-hot = { path = "crates/nilk-hot", version = "0.0.10" }
+nilk-test = { path = "crates/nilk-test", version = "0.0.10" }
+nilk-macros = { path = "crates/nilk-macros", version = "0.0.10" }
+nilk = { path = "crates/nilk", version = "0.0.10" }
+nilk-storage = { path = "plugins/storage", version = "0.0.10" }
+nilk-http = { path = "plugins/http", version = "0.0.10" }
+nilk-device-info = { path = "plugins/device-info", version = "0.0.10" }
+nilk-clipboard = { path = "plugins/clipboard", version = "0.0.10" }
+nilk-haptics = { path = "plugins/haptics", version = "0.0.10" }
+nilk-url-launcher = { path = "plugins/url-launcher", version = "0.0.10" }
+nilk-share = { path = "plugins/share", version = "0.0.10" }
 
 log = "0.4.35"
 serde = "1.0.229"
 ciborium = "0.2.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+serde_json = "1"
 tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "time", "net", "sync"] }
 jni = "0.21.1"
 android_logger = "0.15.1"

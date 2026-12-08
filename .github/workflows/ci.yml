@@ -20,7 +20,16 @@ jobs:
   rust:
     name: Rust (test, clippy, fmt)
     runs-on: ubuntu-latest
+    env:
+      # The workspace builds in several configurations here; full debug info
+      # fills the runner's disk.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -64,6 +73,9 @@ jobs:
       - run: cargo run -q -p cargo-nilk -- nilk doctor || true
       - name: Build an example APK
         run: cargo run -q -p cargo-nilk -- nilk build android --app examples/todo --abi x86_64
+      # The first-party plugins: their Kotlin, and ring built with the NDK.
+      - name: Build the plugins example APK
+        run: cargo run -q -p cargo-nilk -- nilk build android --app examples/plugins --abi x86_64
       - name: New app, from scratch
         run: |
           cargo run -q -p cargo-nilk -- nilk new "$RUNNER_TEMP/ci_app" --nilk-path .
@@ -99,6 +111,13 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/ci_app/target/nilk/ci_app/ios"
           xcodebuild -project CiApp.xcodeproj -scheme CiApp -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO -quiet build
+      - name: The plugins example (the first-party plugins' Swift)
+        run: |
+          cargo run -q -p cargo-nilk -- nilk build ios --app examples/plugins
+          cd target/nilk/nilk-plugins-demo/ios
+          xcodebuild -project NilkPlugins.xcodeproj -scheme NilkPlugins -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO -quiet build
 

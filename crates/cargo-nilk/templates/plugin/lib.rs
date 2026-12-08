@@ -1,10 +1,11 @@
 //! {{crate_name}}: a Nilk plugin.
 //!
-//! The Rust API is plain async functions over a [`Channel`]; the native
+//! The Rust API is functions returning a [`Call`]: a future that owns its
+//! arguments, to run in a task (`use_resource`, `spawn_then`). The native
 //! side, in `android/` (Kotlin) and `ios/` (Swift), answers it. Apps that
 //! depend on this crate get the native code built in by `cargo nilk`.
 
-use nilk::plugin::{Channel, PluginError};
+use nilk::plugin::{Call, Channel};
 use nilk::TaskHandle;
 use serde::{Deserialize, Serialize};
 
@@ -18,13 +19,13 @@ pub struct Platform {
 }
 
 /// The operating system's name and version.
-pub async fn platform() -> Result<Platform, PluginError> {
-    CHANNEL.call("platform", &()).await
+pub fn platform() -> Call<Platform> {
+    CHANNEL.call("platform", &())
 }
 
 /// A greeting for `name`, made by native code.
-pub async fn greet(name: &str) -> Result<String, PluginError> {
-    CHANNEL.call("greet", name).await
+pub fn greet(name: &str) -> Call<String> {
+    CHANNEL.call("greet", name)
 }
 
 /// Calls `f` with a count every second, until the returned task is

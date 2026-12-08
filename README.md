@@ -204,16 +204,29 @@ builds its native code into the app, with nothing to set up by hand.
 cargo nilk plugin new nilk-battery   # a working plugin, with mock tests
 ```
 
+First-party plugins (in `plugins/`; `examples/plugins` uses them all):
+
+| Crate | What it does |
+|---|---|
+| `nilk-storage` | Key-value storage of any serde value: SharedPreferences, UserDefaults |
+| `nilk-http` | HTTP requests with JSON, on the task pool (pure Rust: rustls, Mozilla roots) |
+| `nilk-device-info` | Model, maker, OS version, emulator or not |
+| `nilk-clipboard` | Copy and paste text |
+| `nilk-haptics` | Impacts, selection ticks, success / warning / error |
+| `nilk-url-launcher` | Open links in the browser or the app that handles them |
+| `nilk-share` | The system share sheet, for text and links |
+
 The Rust side calls native methods through a `Channel` and gets typed
 results; arguments and results are any serde types:
 
 ```rust
-use nilk::plugin::{Channel, PluginError};
+use nilk::plugin::{Call, Channel};
 
 const CHANNEL: Channel = Channel::new("nilk_battery");
 
-pub async fn level() -> Result<f64, PluginError> {
-    CHANNEL.call("level", &()).await
+/// A future of `Result<f64, PluginError>`.
+pub fn level() -> Call<f64> {
+    CHANNEL.call("level", &())
 }
 
 /// Calls `f` with each new level until the task is cancelled (or the
@@ -235,8 +248,9 @@ class NilkBatteryPlugin : NilkPlugin {
 }
 ```
 
-- `call` returns a future: use it in `use_resource`, `spawn_then` or any
-  task. Errors are a `PluginError { code, message }`: from native code
+- `call` returns a `Call<R>`: a future that owns what it needs (the
+  arguments may be borrowed), to use in `use_resource`, `spawn_then` or
+  any task. Errors are a `PluginError { code, message }`: from native code
   (`call.error(code, message)`), or `unimplemented`, `decode` (the result
   wasn't the expected type) and `no_platform` (no native side, in tests).
 - Events: native code sends them with `host.emit(channel, event, value)`;
