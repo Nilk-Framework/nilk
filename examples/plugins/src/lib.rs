@@ -3,6 +3,7 @@
 
 use nilk::prelude::*;
 use nilk_haptics::{Impact, Notification};
+use nilk_permissions::Permission;
 
 /// Shows a result: the value, or the error.
 fn show<T, E: std::fmt::Display>(r: Option<Result<T, E>>, ok: impl FnOnce(T) -> String) -> String {
@@ -25,6 +26,59 @@ pub fn App() -> Widget {
     let pasted = use_signal(|| None::<Result<Option<String>, String>>);
     let http = use_signal(|| None::<Result<String, String>>);
     let link = use_signal(|| None::<Result<bool, String>>);
+    let permission = use_signal(|| None::<Result<String, String>>);
+    let secret = use_signal(|| None::<Result<String, String>>);
+    let photo = use_signal(|| None::<Result<String, String>>);
+    // Shows what the picker or the camera gave back.
+    let show_photos = move |r: Result<Vec<nilk_image_picker::Image>, nilk::plugin::PluginError>| {
+        photo.set(Some(
+            r.map(|images| match images.as_slice() {
+                [] => "cancelled".to_string(),
+                images => images
+                    .iter()
+                    .map(|i| format!("{}x{} {} KB", i.width, i.height, i.bytes.0.len() / 1024))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            })
+            .map_err(|e| e.to_string()),
+        ))
+    };
+    let options = nilk_image_picker::Options::new().max_size(1600, 1600);
+    let notified = use_signal(|| None::<Result<String, String>>);
+    // Taps on the notifications below, including the one that opened the app.
+    use_hook(move || {
+        nilk_notifications::on_tap(move |tap| {
+            notified.set(Some(Ok(format!(
+                "tapped #{} ({})",
+                tap.id,
+                tap.payload.unwrap_or_default()
+            ))))
+        })
+    });
+    let notify = move |later: bool| {
+        let id = if later { 2 } else { 1 };
+        let n = nilk_notifications::Notification::new(id, "Nilk plugins", "Tap to open the demo")
+            .payload(if later { "in 10 s" } else { "now" });
+        let call = if later {
+            nilk_notifications::schedule_in(&n, std::time::Duration::from_secs(10))
+        } else {
+            nilk_notifications::show(&n)
+        };
+        spawn_then(call, move |r| {
+            notified.set(Some(
+                r.map(|()| format!("sent #{id}")).map_err(|e| e.to_string()),
+            ))
+        });
+    };
+    // Asks for `p` and shows the status after.
+    let ask = move |p: Permission| {
+        spawn_then(nilk_permissions::request(p), move |r| {
+            permission.set(Some(
+                r.map(|s| format!("{p:?}: {s:?}"))
+                    .map_err(|e| e.to_string()),
+            ))
+        });
+    };
 
     let device_text = match device.state() {
         ResourceState::Loading => "Device: …".to_string(),
@@ -62,6 +116,10 @@ pub fn App() -> Widget {
             "no app".into()
         })
     );
+    let permission_text = format!("Permissions: {}", show(permission.get(), |s| s));
+    let secret_text = format!("Secret: {}", show(secret.get(), |s| s));
+    let photo_text = format!("Photos: {}", show(photo.get(), |s| s));
+    let notified_text = format!("Notification: {}", show(notified.get(), |s| s));
 
     ui! {
         SafeArea(child: SingleChildScrollView(child: Padding(padding: EdgeInsets::all(16), child: Column(spacing: 8, children: [
@@ -110,6 +168,54 @@ pub fn App() -> Widget {
                     });
                 }),
             ]),
+            Text(permission_text),
+            Row(spacing: 8, children: [
+                Button(label: "Camera", on_pressed: move |_| ask(Permission::Camera)),
+                Button(label: "Location", on_pressed: move |_| ask(Permission::Location)),
+                Button(label: "Notify", on_pressed: move |_| ask(Permission::Notifications)),
+            ]),
+            Text(secret_text),
+            Button(label: "Store a secret", on_pressed: move |_| {
+                // Writes a secret, then reads it back.
+                spawn_then(
+                    async {
+                        nilk_secure_storage::set("token", &"s3cret-token").await?;
+                        nilk_secure_storage::get::<String>("token").await
+                    },
+                    move |r| {
+                        secret.set(Some(
+                            r.map(|v| format!("read back {}", v.unwrap_or_default()))
+                                .map_err(|e| e.to_string()),
+                        ))
+                    },
+                );
+            }),
+            Text(photo_text),
+            Row(spacing: 8, children: [
+                Button(label: "Pick", on_pressed: move |_| {
+                    spawn_then(nilk_image_picker::pick_image(options), move |r| {
+                        show_photos(r.map(|i| i.into_iter().collect()))
+                    });
+                }),
+                Button(label: "Pick 3", on_pressed: move |_| {
+                    spawn_then(nilk_image_picker::pick_images(3, options), show_photos);
+                }),
+                Button(label: "Camera photo", on_pressed: move |_| {
+                    spawn_then(nilk_image_picker::take_photo(options), move |r| {
+                        show_photos(r.map(|i| i.into_iter().collect()))
+                    });
+                }),
+            ]),
+            Text(notified_text),
+            Row(spacing: 8, children: [
+                Button(label: "Notify now", on_pressed: move |_| notify(false)),
+                Button(label: "In 10 s", on_pressed: move |_| notify(true)),
+            ]),
+            Button(label: "App settings", on_pressed: |_| {
+                spawn(async {
+                    let _ = nilk_permissions::open_settings().await;
+                });
+            }),
         ]))))
     }
 }

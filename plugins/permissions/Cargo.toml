@@ -1,0 +1,26 @@
+[package]
+name = "nilk-permissions"
+description = "Check and request runtime permissions (camera, photos, location, ..) from Nilk apps."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+keywords = ["mobile", "android", "ios", "nilk", "permissions"]
+categories = ["gui"]
+readme = "README.md"
+
+[dependencies]
+nilk.workspace = true
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+nilk-test.workspace = true
+
+# No permissions or purpose strings here: the app declares the ones it uses,
+# in Nilk.toml.
+[package.metadata.nilk.plugin.android]
+class = "dev.nilk.plugins.permissions.PermissionsPlugin"
+
+[package.metadata.nilk.plugin.ios]
+class = "NilkPermissionsPlugin"

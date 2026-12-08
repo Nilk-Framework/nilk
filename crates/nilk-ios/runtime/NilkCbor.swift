@@ -116,6 +116,9 @@ enum NilkCbor {
             let first = try byte()
             let major = first >> 5
             let info = first & 0x1f
+            // Indefinite length (serde's maps and sequences of unknown
+            // size): items until a 0xff "break".
+            if info == 31 && (2...5).contains(major) { return try indefinite(major) }
             switch major {
             case 0: return try Int64(bitPattern: uint(info))
             case 1:
@@ -155,6 +158,47 @@ enum NilkCbor {
                 case 27: return try Double(bitPattern: be(8))
                 default: throw Unsupported(description: "CBOR: unsupported simple value \(info)")
                 }
+            }
+        }
+
+        private mutating func atBreak() throws -> Bool {
+            guard i < bytes.count else { throw Unsupported(description: "CBOR: truncated") }
+            if bytes[i] == 0xff { i += 1; return true }
+            return false
+        }
+
+        private mutating func indefinite(_ major: UInt8) throws -> Any? {
+            switch major {
+            case 2:
+                var data = Data()
+                while try !atBreak() {
+                    guard let chunk = try value() as? Data else {
+                        throw Unsupported(description: "CBOR: bad byte string chunk")
+                    }
+                    data.append(chunk)
+                }
+                return data
+            case 3:
+                var text = ""
+                while try !atBreak() {
+                    guard let chunk = try value() as? String else {
+                        throw Unsupported(description: "CBOR: bad text chunk")
+                    }
+                    text += chunk
+                }
+                return text
+            case 4:
+                var list: [Any?] = []
+                while try !atBreak() { list.append(try value()) }
+                return list
+            default:
+                var map: [String: Any?] = [:]
+                while try !atBreak() {
+                    let k = try value()
+                    let key = (k as? String) ?? String(describing: k ?? "null")
+                    map[key] = try value()
+                }
+                return map
             }
         }
     }

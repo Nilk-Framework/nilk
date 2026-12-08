@@ -37,6 +37,13 @@ interface NilkPlugin {
     fun onRequestPermissionsResult(
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ): Boolean = false
+
+    /**
+     * An intent for the activity: the one that launched it (not again when
+     * Android recreates it), then any that reach it while it runs (a
+     * notification tap, a link). `true` if it was for this plugin.
+     */
+    fun onNewIntent(intent: Intent): Boolean = false
 }
 
 /** What plugins get from Nilk. */
@@ -116,6 +123,8 @@ object NilkPlugins {
     ): Boolean = plugins.values.any {
         it.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
+
+    fun onNewIntent(intent: Intent): Boolean = plugins.values.any { it.onNewIntent(intent) }
 
     /** Called from Rust, on any thread. */
     @JvmStatic

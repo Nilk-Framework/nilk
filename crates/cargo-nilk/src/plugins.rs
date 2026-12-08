@@ -7,6 +7,8 @@
 //! sources = "android"                          # Kotlin sources (the default)
 //! dependencies = ["androidx.core:core-ktx:1.13.1"]
 //! permissions = ["android.permission.VIBRATE"]
+//! # Elements inside the manifest's <application>: providers, receivers, ..
+//! application = ['<receiver android:name="com.example.battery.Receiver" android:exported="false" />']
 //!
 //! [package.metadata.nilk.plugin.ios]
 //! class = "BatteryPlugin"                      # conforms to NilkPlugin
@@ -16,8 +18,8 @@
 //! ```
 //!
 //! The build copies the sources into the generated Gradle and Xcode
-//! projects, adds the dependencies, permissions, frameworks and Info.plist
-//! entries, and lists the classes for `NilkPlugins` to create.
+//! projects, adds the dependencies, permissions, manifest elements,
+//! frameworks and Info.plist entries, and lists the classes for `NilkPlugins` to create.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -54,6 +56,9 @@ pub struct AndroidPlugin {
     pub dependencies: Vec<String>,
     #[serde(default)]
     pub permissions: Vec<String>,
+    /// XML elements for the manifest's `<application>`, as written.
+    #[serde(default)]
+    pub application: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -194,9 +199,23 @@ fn sync_sources(plugins: &[(&Plugin, &str)], root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What [`android`] puts in the Gradle build and the manifest.
+pub struct AndroidParts {
+    /// Gradle dependency lines.
+    pub dependencies: String,
+    /// `<uses-permission>` lines: the plugins' and the app's own.
+    pub permissions: String,
+    /// The plugins' elements inside `<application>`.
+    pub application: String,
+}
+
 /// The Android parts: copies the Kotlin sources and writes the registry.
-/// Returns the Gradle dependency lines and manifest permission lines.
-pub fn android(plugins: &[Plugin], java_dir: &Path) -> Result<(String, String)> {
+/// `app_permissions` are the app's own permissions.
+pub fn android(
+    plugins: &[Plugin],
+    app_permissions: &[String],
+    java_dir: &Path,
+) -> Result<AndroidParts> {
     let used: Vec<(&Plugin, &str)> = plugins
         .iter()
         .filter_map(|p| p.android.as_ref().map(|a| (p, a.sources.as_str())))
@@ -231,18 +250,47 @@ pub fn android(plugins: &[Plugin], java_dir: &Path) -> Result<(String, String)> 
         .iter()
         .filter_map(|p| p.android.as_ref())
         .flat_map(|a| a.permissions.iter().map(String::as_str))
+        .chain(app_permissions.iter().map(String::as_str))
         .filter(|p| *p != "android.permission.INTERNET")
         .collect();
     let perms = perms
         .iter()
         .map(|p| format!("    <uses-permission android:name=\"{}\" />\n", xml_attr(p)))
         .collect();
-    Ok((deps, perms))
+    let application = plugins
+        .iter()
+        .filter_map(|p| p.android.as_ref())
+        .flat_map(|a| &a.application)
+        .map(|e| format!("        {}\n", e.trim()))
+        .collect();
+    Ok(AndroidParts {
+        dependencies: deps,
+        permissions: perms,
+        application,
+    })
+}
+
+/// What [`ios`] puts in project.yml.
+pub struct IosParts {
+    /// XcodeGen dependency lines.
+    pub frameworks: String,
+    /// Info.plist property lines.
+    pub info: String,
+    /// `SWIFT_ACTIVE_COMPILATION_CONDITIONS`: `NILK_INFO_<key>` for each
+    /// Info.plist entry, so plugin code that Apple only allows with a
+    /// purpose string (the camera, photos, ..) builds only when there is
+    /// one.
+    pub conditions: String,
 }
 
 /// The iOS parts: copies the Swift sources and writes the registry.
-/// Returns the XcodeGen dependency lines and Info.plist property lines.
-pub fn ios(plugins: &[Plugin], sources_dir: &Path) -> Result<(String, String)> {
+/// `app_info` are the app's own Info.plist entries; they win over the
+/// plugins' ones.
+pub fn ios(
+    plugins: &[Plugin],
+    app_info: &BTreeMap<String, String>,
+    sources_dir: &Path,
+) -> Result<IosParts> {
     let used: Vec<(&Plugin, &str)> = plugins
         .iter()
         .filter_map(|p| p.ios.as_ref().map(|i| (p, i.sources.as_str())))
@@ -271,12 +319,21 @@ pub fn ios(plugins: &[Plugin], sources_dir: &Path) -> Result<(String, String)> {
         .iter()
         .map(|f| format!("      - sdk: \"{}.framework\"\n", files::quoted_str(f)))
         .collect();
-    let mut info = BTreeMap::new();
+    let mut info: BTreeMap<&str, &str> = app_info
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     for i in plugins.iter().filter_map(|p| p.ios.as_ref()) {
         for (k, v) in &i.info {
             info.entry(k.as_str()).or_insert(v.as_str());
         }
     }
+    let conditions = info
+        .keys()
+        .filter(|k| k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .map(|k| format!(" NILK_INFO_{k}"))
+        .collect::<String>();
+    let conditions = format!("\"$(inherited){conditions}\"");
     let info = info
         .iter()
         .map(|(k, v)| {
@@ -287,7 +344,11 @@ pub fn ios(plugins: &[Plugin], sources_dir: &Path) -> Result<(String, String)> {
             )
         })
         .collect();
-    Ok((frameworks, info))
+    Ok(IosParts {
+        frameworks,
+        info,
+        conditions,
+    })
 }
 
 fn xml_attr(s: &str) -> String {
@@ -417,6 +478,7 @@ mod tests {
                     "android.permission.VIBRATE".into(),
                     "android.permission.INTERNET".into(),
                 ],
+                application: vec!["<receiver android:name=\"a.b.R\" />".into()],
             }),
             ios: Some(IosPlugin {
                 class: "HapticsPlugin".into(),
@@ -428,14 +490,23 @@ mod tests {
         let java = tmp.path().join("java");
         // A plugin removed since the last build.
         files::write(&java.join("nilk_plugins/old/Old.kt"), "x").unwrap();
-        let (deps, perms) = android(std::slice::from_ref(&plugin), &java).unwrap();
+        let app_perms = vec![
+            "android.permission.CAMERA".to_string(),
+            "android.permission.VIBRATE".to_string(),
+        ];
+        let parts = android(std::slice::from_ref(&plugin), &app_perms, &java).unwrap();
         assert_eq!(
-            deps,
+            parts.application,
+            "        <receiver android:name=\"a.b.R\" />\n"
+        );
+        assert_eq!(
+            parts.dependencies,
             "    implementation(\"androidx.core:core-ktx:1.13.1\")\n"
         );
         assert_eq!(
-            perms,
-            "    <uses-permission android:name=\"android.permission.VIBRATE\" />\n"
+            parts.permissions,
+            "    <uses-permission android:name=\"android.permission.CAMERA\" />\n    \
+             <uses-permission android:name=\"android.permission.VIBRATE\" />\n"
         );
         assert!(
             java.join("nilk_plugins/nilk_haptics/HapticsPlugin.kt")
@@ -450,11 +521,29 @@ mod tests {
         );
 
         let sources = tmp.path().join("Sources");
-        let (frameworks, info) = ios(&[plugin], &sources).unwrap();
-        assert_eq!(frameworks, "      - sdk: \"CoreHaptics.framework\"\n");
+        let app_info = BTreeMap::from([
+            ("NSFooUsageDescription".to_string(), "App's".to_string()),
+            ("NSBarUsageDescription".to_string(), "Bar".to_string()),
+        ]);
+        let parts = ios(std::slice::from_ref(&plugin), &BTreeMap::new(), &sources).unwrap();
+        assert_eq!(parts.frameworks, "      - sdk: \"CoreHaptics.framework\"\n");
         assert_eq!(
-            info,
+            parts.info,
             "        \"NSFooUsageDescription\": \"Say \\\"hi\\\"\"\n"
+        );
+        assert_eq!(
+            parts.conditions,
+            "\"$(inherited) NILK_INFO_NSFooUsageDescription\""
+        );
+        let parts = ios(&[plugin], &app_info, &sources).unwrap();
+        assert_eq!(
+            parts.info,
+            "        \"NSBarUsageDescription\": \"Bar\"\n        \
+             \"NSFooUsageDescription\": \"App's\"\n"
+        );
+        assert_eq!(
+            parts.conditions,
+            "\"$(inherited) NILK_INFO_NSBarUsageDescription NILK_INFO_NSFooUsageDescription\""
         );
         assert!(
             sources
@@ -465,7 +554,7 @@ mod tests {
         assert!(registry.contains("[HapticsPlugin()]"), "{registry}");
 
         // No plugins: an empty registry.
-        android(&[], &java).unwrap();
+        android(&[], &[], &java).unwrap();
         let registry =
             std::fs::read_to_string(java.join("nilk_generated/NilkGeneratedPlugins.kt")).unwrap();
         assert!(registry.contains("listOf()"), "{registry}");

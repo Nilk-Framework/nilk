@@ -88,6 +88,9 @@ object NilkCbor {
             val first = byte()
             val major = first ushr 5
             val info = first and 0x1f
+            // Indefinite length (serde's maps and sequences of unknown size):
+            // items until a 0xff "break".
+            if (info == 31 && major in 2..5) return indefinite(major)
             return when (major) {
                 0 -> uint(info)
                 1 -> -1 - uint(info)
@@ -110,6 +113,19 @@ object NilkCbor {
                     27 -> java.lang.Double.longBitsToDouble(be(8))
                     else -> throw IllegalArgumentException("CBOR: unsupported simple value $info")
                 }
+            }
+        }
+
+        private fun atBreak(): Boolean = ((b[i].toInt() and 0xff) == 0xff).also { if (it) i++ }
+
+        private fun indefinite(major: Int): Any? = when (major) {
+            2 -> java.io.ByteArrayOutputStream().apply {
+                while (!atBreak()) write(value() as ByteArray)
+            }.toByteArray()
+            3 -> buildString { while (!atBreak()) append(value() as String) }
+            4 -> ArrayList<Any?>().apply { while (!atBreak()) add(value()) }
+            else -> LinkedHashMap<Any?, Any?>().apply {
+                while (!atBreak()) { val k = value(); put(k, value()) }
             }
         }
 
