@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 homepage.workspace = true
+repository.workspace = true
 keywords = ["mobile", "android", "ios", "nilk", "camera"]
 categories = ["gui"]
 readme = "README.md"

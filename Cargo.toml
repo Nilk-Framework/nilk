@@ -36,6 +36,7 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 homepage = "https://nilk.dev"
+repository = "https://github.com/Nilk-Framework/nilk"
 keywords = ["mobile", "ui", "android", "ios", "native"]
 categories = ["gui"]
 
