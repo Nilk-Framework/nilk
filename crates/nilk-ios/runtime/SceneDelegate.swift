@@ -16,4 +16,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidDisconnect(_ scene: UIScene) {
         nilk_stop()
     }
+
+    // Foreground and background, as `AppState` in Rust.
+    func sceneDidBecomeActive(_ scene: UIScene) { nilk_app_state(0) }
+    func sceneWillResignActive(_ scene: UIScene) { nilk_app_state(1) }
+    func sceneWillEnterForeground(_ scene: UIScene) { nilk_app_state(1) }
+    func sceneDidEnterBackground(_ scene: UIScene) { nilk_app_state(2) }
 }

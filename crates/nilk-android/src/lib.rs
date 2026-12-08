@@ -137,6 +137,48 @@ macro_rules! export_app {
             $crate::stop(env);
         }
 
+        // SAFETY: (no_mangle) unique JNI symbol; matches
+        // `nativeAppState(state: Int)`.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_nilk_NilkActivity_nativeAppState<'local>(
+            env: $crate::jni::JNIEnv<'local>,
+            _this: $crate::jni::objects::JObject<'local>,
+            state: $crate::jni::sys::jint,
+        ) {
+            $crate::app_state(env, state);
+        }
+
+        // SAFETY: (no_mangle) unique JNI symbol; matches
+        // `nativeMemoryWarning()`.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_nilk_NilkActivity_nativeMemoryWarning<'local>(
+            env: $crate::jni::JNIEnv<'local>,
+            _this: $crate::jni::objects::JObject<'local>,
+        ) {
+            $crate::memory_warning(env);
+        }
+
+        // SAFETY: (no_mangle) unique JNI symbol; matches
+        // `nativeSaveState(): ByteArray?`.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_nilk_NilkActivity_nativeSaveState<'local>(
+            env: $crate::jni::JNIEnv<'local>,
+            _this: $crate::jni::objects::JObject<'local>,
+        ) -> $crate::jni::sys::jbyteArray {
+            $crate::save_state(env)
+        }
+
+        // SAFETY: (no_mangle) unique JNI symbol; matches
+        // `nativeRestoreState(saved: ByteArray)`.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_nilk_NilkActivity_nativeRestoreState<'local>(
+            env: $crate::jni::JNIEnv<'local>,
+            _this: $crate::jni::objects::JObject<'local>,
+            saved: $crate::jni::objects::JByteArray<'local>,
+        ) {
+            $crate::restore_state(env, saved);
+        }
+
         // SAFETY: (no_mangle) unique JNI symbol; matches the static
         // `NilkEvents.nativeEvent(node: Long, kind: Int, a: Float, b: Float,
         // c: Float, d: Float, text: String?)`.
@@ -170,6 +212,9 @@ thread_local! {
     // The initializer is already `const`; clippy 1.100 still flags it here.
     #[allow(clippy::missing_const_for_thread_local)]
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// Saved state from `nativeRestoreState`, for the next `nativeStart`.
+    #[allow(clippy::missing_const_for_thread_local)]
+    static RESTORE: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
 }
 
 fn init_logging() {
@@ -256,6 +301,9 @@ pub fn start(
         });
         with_state(&mut env, "nativeStart", |dom, b| {
             dom.set_window(b, metrics(width, height, density, [0.0; 4]));
+            if let Some(saved) = RESTORE.with_borrow_mut(Option::take) {
+                dom.restore_state(&saved);
+            }
             dom.rebuild(b);
         });
     });
@@ -326,6 +374,76 @@ pub fn stop(mut env: JNIEnv<'_>) {
         let state = STATE.with_borrow_mut(Option::take);
         if let Some(state) = state {
             log::info!("nativeStop: {} view references left", state.nodes.len());
+        }
+    });
+}
+
+/// Implementation of `NilkActivity.nativeAppState(state)`: 0 active, 1
+/// inactive, 2 background.
+#[doc(hidden)]
+pub fn app_state(mut env: JNIEnv<'_>, state: jint) {
+    nilk_core::ffi_guard("nativeAppState", (), || {
+        debug_assert_main_thread(&mut env);
+        let state = match state {
+            0 => nilk_core::AppState::Active,
+            1 => nilk_core::AppState::Inactive,
+            _ => nilk_core::AppState::Background,
+        };
+        with_state(&mut env, "nativeAppState", |dom, b| {
+            dom.set_app_state(b, state);
+            // Render the change now: in the background no frame may come.
+            dom.flush(b);
+        });
+    });
+}
+
+/// Implementation of `NilkActivity.nativeMemoryWarning()`.
+#[doc(hidden)]
+pub fn memory_warning(mut env: JNIEnv<'_>) {
+    nilk_core::ffi_guard("nativeMemoryWarning", (), || {
+        debug_assert_main_thread(&mut env);
+        with_state(&mut env, "nativeMemoryWarning", |dom, b| {
+            dom.memory_warning(b)
+        });
+    });
+}
+
+/// Implementation of `NilkActivity.nativeSaveState()`: the saved signals,
+/// or null if there are none.
+#[doc(hidden)]
+pub fn save_state(mut env: JNIEnv<'_>) -> jni::sys::jbyteArray {
+    nilk_core::ffi_guard("nativeSaveState", std::ptr::null_mut(), || {
+        debug_assert_main_thread(&mut env);
+        let mut saved = Vec::new();
+        with_state(&mut env, "nativeSaveState", |dom, _| {
+            saved = dom.save_state()
+        });
+        if saved.is_empty() {
+            return std::ptr::null_mut();
+        }
+        match env.byte_array_from_slice(&saved) {
+            Ok(array) => array.into_raw(),
+            Err(e) => {
+                log::error!("nativeSaveState: {e}");
+                let _ = env.exception_clear();
+                std::ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Implementation of `NilkActivity.nativeRestoreState(saved)`, called
+/// before `nativeStart` when the activity is recreated.
+#[doc(hidden)]
+pub fn restore_state(mut env: JNIEnv<'_>, saved: jni::objects::JByteArray<'_>) {
+    nilk_core::ffi_guard("nativeRestoreState", (), || {
+        debug_assert_main_thread(&mut env);
+        match env.convert_byte_array(&saved) {
+            Ok(bytes) => RESTORE.with_borrow_mut(|r| *r = Some(bytes)),
+            Err(e) => {
+                log::error!("nativeRestoreState: {e}");
+                let _ = env.exception_clear();
+            }
         }
     });
 }

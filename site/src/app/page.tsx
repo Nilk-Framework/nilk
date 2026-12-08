@@ -81,6 +81,7 @@ const ROADMAP = [
   { done: true, title: "Phase 4: Hot reload", body: <>Save a <code>ui!</code> or <code>rsx!</code> edit and the running app updates in place, keeping its state. Values and style sheets too: colors, enums, text styles, <code>StyleSheet!</code>. Android first; the iOS simulator next.</> },
   { done: true, title: "Navigation", body: <>A stack <code>Navigator</code> with typed routes; screens below keep their state. Android's back button pops, and screens can handle back themselves. Context for sharing state.</> },
   { done: true, title: "Async", body: <>Tasks on a background pool with results applied on the UI thread: <code>use_resource</code>, <code>use_future</code> and <code>spawn</code>, cancelled when their component unmounts.</> },
+  { done: true, title: "Lifecycle", body: <>Foreground and background, memory warnings, and state that survives Android recreating the app: <code>use_app_state</code>, <code>use_memory_warning</code>, <code>use_saved_signal</code>.</> },
 ];
 
 export default function Home() {
@@ -106,7 +107,7 @@ export default function Home() {
           <div className="wrap hero-inner">
             <div className="hero-copy">
               <p className="eyebrow">
-                <span className="dot" aria-hidden="true" /> Early preview · 0.0.7 on crates.io
+                <span className="dot" aria-hidden="true" /> Early preview · 0.0.8 on crates.io
               </p>
               <h1>
                 Native mobile apps,
@@ -213,7 +214,7 @@ export default function Home() {
           <div className="wrap">
             <h2>Where it’s at</h2>
             <p className="sub">
-              Nilk is in early development. An early preview, <a href="https://crates.io/crates/nilk">0.0.7, is on crates.io</a>.
+              Nilk is in early development. An early preview, <a href="https://crates.io/crates/nilk">0.0.8, is on crates.io</a>.
               Start an app with <code>cargo install cargo-nilk</code>, then <code>cargo nilk new my_app</code> and{" "}
               <code>cargo nilk run android</code>. Here’s what’s done and what has been checked.
             </p>

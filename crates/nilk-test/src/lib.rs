@@ -553,6 +553,47 @@ impl TestApp {
         TestApp { dom, backend }
     }
 
+    /// Mounts `root` after restoring `saved` (from
+    /// [`save_state`](Self::save_state)), like Android does when it recreates the app
+    /// after stopping it: drop the first `TestApp` before calling this.
+    pub fn restored(root: impl Into<Widget>, saved: &[u8]) -> Self {
+        let mut dom = VirtualDom::new(root);
+        let mut backend = MockBackend::new();
+        dom.set_window(
+            &mut backend,
+            WindowMetrics {
+                size: WINDOW,
+                ..WindowMetrics::default()
+            },
+        );
+        dom.restore_state(saved);
+        dom.rebuild(&mut backend);
+        TestApp { dom, backend }
+    }
+
+    /// [`restored`](Self::restored) for a root component given as a
+    /// closure.
+    pub fn with_restored(render: impl Fn() -> Widget + 'static, saved: &[u8]) -> Self {
+        Self::restored(component_fn(render), saved)
+    }
+
+    /// The app's saved state, as the platform would keep it.
+    pub fn save_state(&self) -> Vec<u8> {
+        self.dom.save_state()
+    }
+
+    /// Reports the app going to or from the background, and flushes.
+    pub fn set_app_state(&mut self, state: nilk_core::AppState) {
+        self.dom.set_app_state(&mut self.backend, state);
+        self.flush();
+    }
+
+    /// Reports a memory warning, and flushes.
+    pub fn memory_warning(&mut self) {
+        self.dom.memory_warning(&mut self.backend);
+        self.flush();
+    }
+
     /// Reports a new window size (e.g. a rotation) and flushes.
     pub fn resize(&mut self, size: Size) {
         let window = WindowMetrics {

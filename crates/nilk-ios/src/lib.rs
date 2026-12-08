@@ -1,13 +1,17 @@
 //! iOS backend for Nilk.
 //!
 //! # FFI surface
-//! [`export_app!`] generates two C functions in the app's `staticlib`
+//! [`export_app!`] generates C functions in the app's `staticlib`
 //! (declared in `runtime/nilk.h`):
 //!
-//! | Swift (`SceneDelegate`)                         | Rust      |
-//! |-------------------------------------------------|-----------|
-//! | `scene(_:willConnectTo:)` → `nilk_start(scene)` | [`start`] |
-//! | `sceneDidDisconnect(_:)` → `nilk_stop()`        | [`stop`]  |
+//! | Swift (`SceneDelegate`)                         | Rust          |
+//! |-------------------------------------------------|---------------|
+//! | `scene(_:willConnectTo:)` → `nilk_start(scene)` | [`start`]     |
+//! | `sceneDidDisconnect(_:)` → `nilk_stop()`        | [`stop`]      |
+//! | `sceneDidBecomeActive(_:)` and the other three activation callbacks → `nilk_app_state(n)` | [`app_state`] |
+//!
+//! Memory warnings reach the root view controller's
+//! `didReceiveMemoryWarning`, in Rust.
 //!
 //! Taps don't pass through Swift: Rust defines an Objective-C class
 //! (`NilkPressTarget`) and registers it with
@@ -103,6 +107,15 @@ macro_rules! export_app {
         pub extern "C" fn nilk_stop() {
             $crate::stop();
         }
+
+        /// Called from the `SceneDelegate` activation callbacks: 0 active,
+        /// 1 inactive, 2 background.
+        // SAFETY: (no_mangle) unique C symbol, declared in nilk.h with a
+        // matching signature.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn nilk_app_state(state: i32) {
+            $crate::app_state(state);
+        }
     };
 }
 
@@ -118,7 +131,8 @@ define_class!(
     /// split view).
     // SAFETY:
     // - UIViewController can be subclassed; we only override
-    //   `viewDidLayoutSubviews`, calling `super` first.
+    //   `viewDidLayoutSubviews` and `didReceiveMemoryWarning`, calling
+    //   `super` first.
     // - `NilkViewController` does not implement `Drop`.
     // - The class is main-thread-only, like UIViewController.
     #[unsafe(super(UIViewController))]
@@ -140,6 +154,17 @@ define_class!(
                 if let Some(view) = self.view() {
                     relayout(window_metrics(&view));
                 }
+            });
+        }
+
+        // SAFETY: `didReceiveMemoryWarning` takes no arguments and returns
+        // void, matching this signature.
+        #[unsafe(method(didReceiveMemoryWarning))]
+        fn did_receive_memory_warning(&self) {
+            // SAFETY: UIKit requires overrides to call the superclass.
+            let () = unsafe { msg_send![super(self), didReceiveMemoryWarning] };
+            nilk_core::ffi_guard("didReceiveMemoryWarning", (), || {
+                with_state("didReceiveMemoryWarning", |dom, b| dom.memory_warning(b));
             });
         }
     }
@@ -421,6 +446,22 @@ pub fn start(scene: *mut c_void, root: impl Into<Widget>) {
 /// Runs a flush requested by `Backend::request_flush`.
 fn flush() {
     nilk_core::ffi_guard("flush", (), || with_state("flush", |dom, b| dom.flush(b)));
+}
+
+/// Implementation of `nilk_app_state(state)`.
+#[doc(hidden)]
+pub fn app_state(state: i32) {
+    nilk_core::ffi_guard("nilk_app_state", (), || {
+        let state = match state {
+            0 => nilk_core::AppState::Active,
+            1 => nilk_core::AppState::Inactive,
+            _ => nilk_core::AppState::Background,
+        };
+        with_state("nilk_app_state", |dom, b| {
+            dom.set_app_state(b, state);
+            dom.flush(b);
+        });
+    });
 }
 
 /// Implementation of `nilk_stop()`.

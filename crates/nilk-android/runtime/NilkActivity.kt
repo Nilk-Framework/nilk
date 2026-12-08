@@ -22,6 +22,11 @@ class NilkActivity : Activity() {
         // A first guess at the window size; the root view reports the real
         // one from its first measure pass, before anything is drawn.
         val m = resources.displayMetrics
+        // Recreated (after a configuration change, or a restart of the
+        // process the system stopped): the app's saved signals.
+        savedInstanceState?.getByteArray(STATE_KEY)?.let { saved ->
+            NilkEvents.inRust { nativeRestoreState(saved) }
+        }
         NilkEvents.inRust {
             nativeStart(this, m.widthPixels / m.density, m.heightPixels / m.density, m.density)
         }
@@ -47,6 +52,48 @@ class NilkActivity : Activity() {
         // Not finish(): like Android 12+ does for launcher activities, the
         // task goes to the background and the app keeps its state.
         if (!NilkEvents.inRust { nativeBack() }) moveTaskToBack(true)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        NilkEvents.inRust { nativeAppState(APP_INACTIVE) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        NilkEvents.inRust { nativeAppState(APP_ACTIVE) }
+    }
+
+    override fun onPause() {
+        NilkEvents.inRust { nativeAppState(APP_INACTIVE) }
+        super.onPause()
+    }
+
+    override fun onStop() {
+        NilkEvents.inRust { nativeAppState(APP_BACKGROUND) }
+        super.onStop()
+    }
+
+    /** Before the system may stop the process: keep the saved signals. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        NilkEvents.inRust { nativeSaveState() }?.let { outState.putByteArray(STATE_KEY, it) }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // UI_HIDDEN only means the app went to the background.
+        if (level == TRIM_MEMORY_RUNNING_LOW || level == TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= TRIM_MEMORY_BACKGROUND
+        ) {
+            NilkEvents.inRust { nativeMemoryWarning() }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        NilkEvents.inRust { nativeMemoryWarning() }
     }
 
     override fun onDestroy() {
@@ -136,4 +183,16 @@ class NilkActivity : Activity() {
     private external fun nativeFlush()
     private external fun nativeBack(): Boolean
     private external fun nativeStop()
+    private external fun nativeAppState(state: Int)
+    private external fun nativeMemoryWarning()
+    private external fun nativeSaveState(): ByteArray?
+    private external fun nativeRestoreState(saved: ByteArray)
+
+    private companion object {
+        const val STATE_KEY = "dev.nilk.state"
+        // As `AppState` in Rust.
+        const val APP_ACTIVE = 0
+        const val APP_INACTIVE = 1
+        const val APP_BACKGROUND = 2
+    }
 }

@@ -24,3 +24,4 @@ hot-reload = ["nilk-core/hot-reload"]
 nilk-syntax.workspace = true
 nilk-test.workspace = true
 trybuild.workspace = true
+serde = { workspace = true, features = ["derive"] }
