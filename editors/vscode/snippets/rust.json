@@ -1,0 +1,118 @@
+{
+  "Nilk component": {
+    "prefix": ["component", "nilk-component"],
+    "description": "A #[component] function, used like a built-in widget",
+    "body": [
+      "#[component]",
+      "pub fn ${1:Name}(${2}) -> Widget {",
+      "    ui! {",
+      "        ${0:Text(\"${1:Name}\")}",
+      "    }",
+      "}"
+    ]
+  },
+  "Nilk rsx component": {
+    "prefix": ["component-rsx", "nilk-component-rsx"],
+    "description": "A #[component] function written with rsx!",
+    "body": [
+      "#[component]",
+      "pub fn ${1:Name}(${2}) -> Widget {",
+      "    rsx! {",
+      "        ${0:<Text>\"${1:Name}\"</Text>}",
+      "    }",
+      "}"
+    ]
+  },
+  "ui! block": {
+    "prefix": "ui!",
+    "description": "Flutter-style widget tree",
+    "body": ["ui! {", "    ${0}", "}"]
+  },
+  "rsx! block": {
+    "prefix": "rsx!",
+    "description": "JSX-style widget tree",
+    "body": ["rsx! {", "    ${0}", "}"]
+  },
+  "ui! Column": {
+    "prefix": "column",
+    "description": "Column(children: [..]) inside ui!",
+    "body": ["Column(spacing: ${1:12}, children: [", "    ${0}", "])"]
+  },
+  "ui! Row": {
+    "prefix": "row",
+    "description": "Row(children: [..]) inside ui!",
+    "body": ["Row(spacing: ${1:8}, children: [", "    ${0}", "])"]
+  },
+  "ui! Button": {
+    "prefix": "button",
+    "description": "Button with a press handler inside ui!",
+    "body": ["Button(label: \"${1:Press}\", on_pressed: move |_| ${0:{\\}})"]
+  },
+  "ui! for": {
+    "prefix": "for-item",
+    "description": "A keyed for loop over items inside ui!",
+    "body": ["for ${1:item} in ${2:items}() {", "    ${0:Text(\"{${1:item}.label}\", key: ${1:item}.id)}", "}"]
+  },
+  "StyleSheet!": {
+    "prefix": ["stylesheet!", "StyleSheet!"],
+    "description": "Named styles, like React Native's StyleSheet.create",
+    "body": [
+      "StyleSheet! {",
+      "    ${1:styles} {",
+      "        ${2:container}: { ${0:flex: 1, padding: 16, gap: 12} },",
+      "    }",
+      "}"
+    ]
+  },
+  "text!": {
+    "prefix": "text!",
+    "description": "Text with format!-style interpolation",
+    "body": ["text!(\"${1:{count\\}}\")"]
+  },
+  "use_signal": {
+    "prefix": ["use_signal", "signal"],
+    "description": "Reactive state",
+    "body": ["let ${1:mut }${2:count} = use_signal(|| ${0:0});"]
+  },
+  "use_memo": {
+    "prefix": ["use_memo", "memo"],
+    "description": "A value derived from signals",
+    "body": ["let ${1:total} = use_memo(move || ${0});"]
+  },
+  "use_effect": {
+    "prefix": ["use_effect", "effect"],
+    "description": "Runs again when the signals it reads change",
+    "body": ["use_effect(move || {", "    ${0}", "});"]
+  },
+  "use_context": {
+    "prefix": "use_context",
+    "description": "Read a value an ancestor provided",
+    "body": ["let ${1:value} = use_context::<${2:Type}>().expect(\"${3:an ancestor provides ${2:Type}}\");"]
+  },
+  "Navigator": {
+    "prefix": ["navigator", "nilk-navigator"],
+    "description": "A stack navigator with a route enum",
+    "body": [
+      "Navigator(initial: ${1:Route}::${2:Home}, builder: |route: &${1:Route}| match route {",
+      "    ${1:Route}::${2:Home} => ui! { ${3:HomeScreen}() },",
+      "    ${0}",
+      "})"
+    ]
+  },
+  "use_navigator": {
+    "prefix": ["use_navigator", "nav"],
+    "description": "The nearest navigator for a route type",
+    "body": ["let nav = use_navigator::<${1:Route}>();"]
+  },
+  "export_app!": {
+    "prefix": ["export_app", "nilk-app"],
+    "description": "Export the root component for Android and iOS",
+    "body": [
+      "#[cfg(target_os = \"android\")]",
+      "nilk_android::export_app!(${1:App});",
+      "",
+      "#[cfg(target_os = \"ios\")]",
+      "nilk_ios::export_app!(${1:App});"
+    ]
+  }
+}

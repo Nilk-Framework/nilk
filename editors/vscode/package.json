@@ -1,0 +1,56 @@
+{
+  "name": "nilk",
+  "displayName": "Nilk",
+  "description": "Highlighting and snippets for Nilk's ui!, rsx! and StyleSheet! macros",
+  "version": "0.1.0",
+  "publisher": "nilk-framework",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Nilk-Framework/nilk",
+    "directory": "editors/vscode"
+  },
+  "homepage": "https://docs.nilk.dev",
+  "bugs": "https://github.com/Nilk-Framework/nilk/issues",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "keywords": [
+    "rust",
+    "nilk",
+    "mobile",
+    "ui"
+  ],
+  "contributes": {
+    "grammars": [
+      {
+        "scopeName": "source.rust.nilk",
+        "path": "./syntaxes/nilk.injection.tmLanguage.json",
+        "injectTo": [
+          "source.rust"
+        ],
+        "embeddedLanguages": {
+          "meta.embedded.expression.nilk": "rust"
+        }
+      }
+    ],
+    "snippets": [
+      {
+        "language": "rust",
+        "path": "./snippets/rust.json"
+      }
+    ]
+  },
+  "scripts": {
+    "test": "vscode-tmgrammar-test -g test/rust-stub.tmLanguage.json -g syntaxes/nilk.injection.tmLanguage.json 'test/*.test.rs'",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.2.0",
+    "vscode-tmgrammar-test": "^0.1.3"
+  }
+}

@@ -1,0 +1,759 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "scopeName": "source.rust.nilk",
+  "injectionSelector": "L:source.rust -string -comment",
+  "comment": "Nilk's macros, injected into Rust. Grammars: crates/nilk-syntax/src/{lib,rsx,stylesheet}.rs.",
+  "patterns": [
+    {
+      "include": "#ui-macro"
+    },
+    {
+      "include": "#rsx-macro"
+    },
+    {
+      "include": "#stylesheet-macro"
+    },
+    {
+      "include": "#text-macro"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "include": "source.rust#comments"
+        },
+        {
+          "include": "source.rust#block-comments"
+        }
+      ]
+    },
+    "string": {
+      "comment": "Strings interpolate like format!: \"Count: {count}\".",
+      "name": "string.quoted.double.rust",
+      "begin": "\"",
+      "end": "\"",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.begin.rust"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.end.rust"
+        }
+      },
+      "patterns": [
+        {
+          "name": "constant.character.escape.rust",
+          "match": "\\\\(?:[nrt0\\\\'\\\"]|x[0-7][0-9a-fA-F]|u\\{[0-9a-fA-F_]{1,6}\\}|\\n)"
+        },
+        {
+          "name": "constant.character.escape.nilk",
+          "match": "\\{\\{|\\}\\}"
+        },
+        {
+          "name": "meta.interpolation.nilk",
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.begin.nilk"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.end.nilk"
+            }
+          },
+          "contentName": "meta.embedded.expression.nilk source.rust",
+          "patterns": [
+            {
+              "include": "#rust-braces"
+            },
+            {
+              "include": "source.rust"
+            }
+          ]
+        }
+      ]
+    },
+    "rust-braces": {
+      "comment": "A balanced { } of plain Rust.",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#rust-braces"
+        },
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "source.rust"
+        }
+      ]
+    },
+    "ui-macro": {
+      "name": "meta.macro.nilk.ui",
+      "begin": "\\b(ui)(!)\\s*(\\{)",
+      "end": "\\}",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.function.macro.rust"
+        },
+        "2": {
+          "name": "entity.name.function.macro.rust"
+        },
+        "3": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#ui-body"
+        }
+      ]
+    },
+    "ui-body": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#ui-control"
+        },
+        {
+          "include": "#string"
+        },
+        {
+          "include": "#ui-widget"
+        },
+        {
+          "include": "#ui-named-arg"
+        },
+        {
+          "include": "#ui-expr"
+        },
+        {
+          "include": "#ui-list"
+        },
+        {
+          "include": "#ui-parens"
+        },
+        {
+          "include": "#ui-call"
+        },
+        {
+          "include": "source.rust"
+        }
+      ]
+    },
+    "ui-widget": {
+      "comment": "Text(..), Navigator(..), EdgeInsets::all(..): an UpperCamelCase path called like a function.",
+      "name": "meta.widget.nilk",
+      "begin": "\\b((?:[a-z_][A-Za-z0-9_]*::)*)(?!(?:Some|Ok|Err)\\b)([A-Z][A-Za-z0-9_]*)(?:(::)([a-z_][A-Za-z0-9_]*))?\\s*(\\()",
+      "end": "\\)",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.namespace.rust"
+        },
+        "2": {
+          "name": "entity.name.type.widget.nilk"
+        },
+        "3": {
+          "name": "keyword.operator.namespace.rust"
+        },
+        "4": {
+          "name": "entity.name.function.rust"
+        },
+        "5": {
+          "name": "punctuation.brackets.round.rust"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.round.rust"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#ui-body"
+        }
+      ]
+    },
+    "ui-named-arg": {
+      "match": "\\b([a-z_][A-Za-z0-9_]*)\\s*(:)(?!:)",
+      "captures": {
+        "1": {
+          "name": "variable.parameter.nilk"
+        },
+        "2": {
+          "name": "punctuation.separator.nilk"
+        }
+      }
+    },
+    "ui-expr": {
+      "comment": "{ expr }: plain Rust.",
+      "name": "meta.embedded.expression.nilk",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#rust-braces"
+        },
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "source.rust"
+        }
+      ]
+    },
+    "ui-list": {
+      "begin": "\\[",
+      "end": "\\]",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.brackets.square.rust"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.square.rust"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#ui-body"
+        }
+      ]
+    },
+    "ui-parens": {
+      "begin": "\\(",
+      "end": "\\)",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.brackets.round.rust"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.round.rust"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#ui-body"
+        }
+      ]
+    },
+    "ui-call": {
+      "comment": "A lowercase call (count(), muted()) whose arguments may hold widgets.",
+      "begin": "\\b([a-z_][A-Za-z0-9_]*)\\s*(\\()",
+      "end": "\\)",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.function.rust"
+        },
+        "2": {
+          "name": "punctuation.brackets.round.rust"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.round.rust"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#ui-body"
+        }
+      ]
+    },
+    "ui-control": {
+      "comment": "if/else/for whose { } holds items, not Rust.",
+      "begin": "\\b(if|else|for)\\b",
+      "end": "(?<=\\})",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.rust"
+        }
+      },
+      "patterns": [
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.brackets.curly.rust"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.brackets.curly.rust"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#ui-body"
+            }
+          ]
+        },
+        {
+          "include": "#ui-control"
+        },
+        {
+          "match": "\\bin\\b",
+          "name": "keyword.control.rust"
+        },
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "source.rust"
+        }
+      ]
+    },
+    "rsx-macro": {
+      "name": "meta.macro.nilk.rsx",
+      "begin": "\\b(rsx)(!)\\s*(\\{)",
+      "end": "\\}",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.function.macro.rust"
+        },
+        "2": {
+          "name": "entity.name.function.macro.rust"
+        },
+        "3": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#rsx-nodes"
+        }
+      ]
+    },
+    "rsx-nodes": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#rsx-control"
+        },
+        {
+          "include": "#rsx-close"
+        },
+        {
+          "include": "#rsx-fragment"
+        },
+        {
+          "include": "#rsx-open"
+        },
+        {
+          "include": "#string"
+        },
+        {
+          "include": "#rsx-expr"
+        }
+      ]
+    },
+    "rsx-open": {
+      "name": "meta.tag.nilk",
+      "begin": "(<)\\s*((?:[a-z_][A-Za-z0-9_]*::)*)([A-Z][A-Za-z0-9_]*)",
+      "end": "(/?)(>)",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.tag.begin.nilk"
+        },
+        "2": {
+          "name": "entity.name.namespace.rust"
+        },
+        "3": {
+          "name": "entity.name.tag.nilk"
+        }
+      },
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.tag.end.nilk"
+        },
+        "2": {
+          "name": "punctuation.definition.tag.end.nilk"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#ui-parens"
+        },
+        {
+          "include": "#rsx-attr"
+        },
+        {
+          "include": "#string"
+        },
+        {
+          "include": "#rsx-expr"
+        }
+      ]
+    },
+    "rsx-open-in-expr": {
+      "comment": "A tag inside Rust: not after an identifier or :: (a < b, Vec::<T>).",
+      "name": "meta.tag.nilk",
+      "begin": "(?<![A-Za-z0-9_:<])(<)\\s*((?:[a-z_][A-Za-z0-9_]*::)*)([A-Z][A-Za-z0-9_]*)",
+      "end": "(/?)(>)",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.tag.begin.nilk"
+        },
+        "2": {
+          "name": "entity.name.namespace.rust"
+        },
+        "3": {
+          "name": "entity.name.tag.nilk"
+        }
+      },
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.tag.end.nilk"
+        },
+        "2": {
+          "name": "punctuation.definition.tag.end.nilk"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#ui-parens"
+        },
+        {
+          "include": "#rsx-attr"
+        },
+        {
+          "include": "#string"
+        },
+        {
+          "include": "#rsx-expr"
+        }
+      ]
+    },
+    "rsx-close": {
+      "name": "meta.tag.nilk",
+      "match": "(</)\\s*((?:[a-z_][A-Za-z0-9_]*::)*)([A-Z][A-Za-z0-9_]*)?\\s*(>)",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.tag.begin.nilk"
+        },
+        "2": {
+          "name": "entity.name.namespace.rust"
+        },
+        "3": {
+          "name": "entity.name.tag.nilk"
+        },
+        "4": {
+          "name": "punctuation.definition.tag.end.nilk"
+        }
+      }
+    },
+    "rsx-fragment": {
+      "name": "meta.tag.nilk",
+      "match": "(<)\\s*(>)",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.tag.begin.nilk"
+        },
+        "2": {
+          "name": "punctuation.definition.tag.end.nilk"
+        }
+      }
+    },
+    "rsx-attr": {
+      "match": "\\b([a-z_][A-Za-z0-9_]*)\\b\\s*(=)?",
+      "captures": {
+        "1": {
+          "name": "entity.other.attribute-name.nilk"
+        },
+        "2": {
+          "name": "keyword.operator.assignment.nilk"
+        }
+      }
+    },
+    "rsx-expr": {
+      "comment": "{ expr }: Rust that may hold tags (closures returning elements).",
+      "name": "meta.embedded.expression.nilk",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#rsx-close"
+        },
+        {
+          "include": "#rsx-open-in-expr"
+        },
+        {
+          "include": "#rsx-expr-braces"
+        },
+        {
+          "include": "source.rust"
+        }
+      ]
+    },
+    "rsx-expr-braces": {
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#rsx-close"
+        },
+        {
+          "include": "#rsx-open-in-expr"
+        },
+        {
+          "include": "#rsx-expr-braces"
+        },
+        {
+          "include": "source.rust"
+        }
+      ]
+    },
+    "rsx-control": {
+      "comment": "if/else/for whose { } holds nodes.",
+      "begin": "\\b(if|else|for)\\b",
+      "end": "(?<=\\})",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.rust"
+        }
+      },
+      "patterns": [
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.brackets.curly.rust"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.brackets.curly.rust"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#rsx-nodes"
+            }
+          ]
+        },
+        {
+          "include": "#rsx-control"
+        },
+        {
+          "match": "\\bin\\b",
+          "name": "keyword.control.rust"
+        },
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "source.rust"
+        }
+      ]
+    },
+    "stylesheet-macro": {
+      "name": "meta.macro.nilk.stylesheet",
+      "begin": "\\b(StyleSheet)(!)\\s*(\\{)",
+      "end": "\\}",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.type.macro.rust"
+        },
+        "2": {
+          "name": "entity.name.type.macro.rust"
+        },
+        "3": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#stylesheet-sheet"
+        }
+      ]
+    },
+    "stylesheet-sheet": {
+      "comment": "pub(crate)? name { entry: { prop: value, .. }, .. }",
+      "begin": "(?:\\b(pub)\\b(?:\\s*\\([^)]*\\))?\\s*)?\\b([a-z_][A-Za-z0-9_]*)\\s*(\\{)",
+      "end": "\\}",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.modifier.visibility.rust"
+        },
+        "2": {
+          "name": "variable.other.constant.nilk"
+        },
+        "3": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#stylesheet-entry"
+        }
+      ]
+    },
+    "stylesheet-entry": {
+      "begin": "\\b([a-z_][A-Za-z0-9_]*)\\s*(:)\\s*(\\{)",
+      "end": "\\}",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.type.style.nilk"
+        },
+        "2": {
+          "name": "punctuation.separator.nilk"
+        },
+        "3": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.curly.rust"
+        }
+      },
+      "patterns": [
+        {
+          "match": "\\b([a-z_][A-Za-z0-9_]*)\\s*(:)(?!:)",
+          "captures": {
+            "1": {
+              "name": "support.type.property-name.nilk"
+            },
+            "2": {
+              "name": "punctuation.separator.nilk"
+            }
+          }
+        },
+        {
+          "include": "#rust-braces"
+        },
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "source.rust"
+        }
+      ]
+    },
+    "text-macro": {
+      "name": "meta.macro.nilk.text",
+      "begin": "\\b(text)(!)\\s*(\\()",
+      "end": "\\)",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.function.macro.rust"
+        },
+        "2": {
+          "name": "entity.name.function.macro.rust"
+        },
+        "3": {
+          "name": "punctuation.brackets.round.rust"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.round.rust"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#string"
+        },
+        {
+          "include": "source.rust"
+        }
+      ]
+    }
+  }
+}
