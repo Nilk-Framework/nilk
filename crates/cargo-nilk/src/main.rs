@@ -16,6 +16,7 @@ mod android;
 mod config;
 mod doctor;
 mod files;
+mod hot;
 mod ios;
 mod new;
 mod project;
@@ -71,6 +72,10 @@ enum Cmd {
         /// Don't show the app's log after launching (Android).
         #[arg(long)]
         no_logs: bool,
+        /// Don't watch the sources for hot reload (debug Android builds
+        /// watch by default).
+        #[arg(long)]
+        no_watch: bool,
     },
     /// Check that the tools a build needs are installed.
     Doctor,
@@ -154,6 +159,7 @@ fn run(cmd: Cmd) -> Result<bool> {
                 &BuildOptions {
                     profile: common.profile(),
                     abis,
+                    features: Vec::new(),
                 },
             )?;
             files::step("Finished", apk.display());
@@ -178,27 +184,80 @@ fn run(cmd: Cmd) -> Result<bool> {
             common,
             device,
             no_logs,
+            no_watch,
         } => {
             let project = Project::find(common.app.as_deref())?;
             let sdk = android::Sdk::find()?;
             // Find the device first: no point building if there is none,
             // and only its ABI needs building.
             let device = android::device(&sdk, device.as_deref())?;
-            let apk = android::build(
-                &project,
-                &sdk,
-                &BuildOptions {
-                    profile: common.profile(),
-                    abis: vec![device.abi],
-                },
-            )?;
-            android::install_and_launch(&project, &sdk, &device, &apk, !no_logs)?;
+            let watch = !no_watch && common.profile() == Profile::Debug;
+            let hot = match &project.nilk_dep {
+                Some(dep) if watch => Some(dep),
+                None if watch => {
+                    eprintln!(
+                        "{}: no hot reload: the app doesn't depend on `nilk` directly",
+                        files::paint("1;33", "note")
+                    );
+                    None
+                }
+                _ => None,
+            };
+            // Before building: the server, so a port in use fails early, and
+            // the sources the build compiles.
+            let server = hot.map(|_| hot::Server::start()).transpose()?;
+            let compiled = hot::Snapshot::take(&project);
+            let opts = BuildOptions {
+                profile: common.profile(),
+                abis: vec![device.abi],
+                features: hot
+                    .map(|dep| format!("{dep}/hot-reload"))
+                    .into_iter()
+                    .collect(),
+            };
+            let apk = android::build(&project, &sdk, &opts)?;
+            if server.is_some() {
+                android::reverse(&sdk, &device, nilk_hot::PORT)?;
+            }
+            android::install_and_launch(&project, &sdk, &device, &apk)?;
+            let logcat = if no_logs {
+                None
+            } else {
+                let child = android::logs(&project, &sdk, &device)?;
+                if server.is_none() {
+                    files::step(
+                        "Logs",
+                        "Rust logs, and the app's warnings and errors (Ctrl-C to stop)",
+                    );
+                }
+                Some(child)
+            };
+            match server {
+                Some(server) => hot::Session {
+                    project: &project,
+                    sdk: &sdk,
+                    device: &device,
+                    opts,
+                    server,
+                    compiled,
+                    logcat,
+                }
+                .run()?,
+                None => {
+                    // Ctrl-C (or the app's process ending) stops logcat:
+                    // that's the normal way out, not an error.
+                    if let Some(mut child) = logcat {
+                        let _ = child.wait();
+                    }
+                }
+            }
         }
         Cmd::Run {
             platform: Platform::Ios,
             common,
             device,
             no_logs: _,
+            no_watch: _,
         } => {
             if device.is_some() {
                 bail!(

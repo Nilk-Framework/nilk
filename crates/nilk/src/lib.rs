@@ -97,6 +97,14 @@
 //! # Hooks
 //! See [`use_hook`] for the rules: call hooks unconditionally, at the top
 //! of the component, in the same order on every render.
+//!
+//! # Hot reload
+//! The `hot-reload` feature lets `cargo nilk run` patch `ui!` / `rsx!`
+//! blocks of the running app when you save: literals and the widget tree
+//! change in place and components keep their state. `cargo nilk run`
+//! turns it on in debug builds; don't enable it yourself. Without a patch
+//! every block runs its usual code, and without the feature the macros
+//! expand exactly as before.
 
 pub use nilk_core::*;
 pub use nilk_macros::{StyleSheet, component, rsx, text, ui};
@@ -134,4 +142,26 @@ pub mod __private {
     }
 
     pub use nilk_core::{Set, Unset};
+
+    #[cfg(feature = "hot-reload")]
+    pub use nilk_core::hot;
+
+    /// `hot_block!({ hot } { compiled })`: with the `hot-reload` feature,
+    /// the hot version (which falls back to the compiled code when no patch
+    /// applies); without it, only the compiled code, exactly as written.
+    #[cfg(feature = "hot-reload")]
+    #[macro_export]
+    #[doc(hidden)]
+    macro_rules! __nilk_hot_block {
+        ({ $($hot:tt)* } { $($compiled:tt)* }) => { $($hot)* };
+    }
+
+    #[cfg(not(feature = "hot-reload"))]
+    #[macro_export]
+    #[doc(hidden)]
+    macro_rules! __nilk_hot_block {
+        ({ $($hot:tt)* } { $($compiled:tt)* }) => { $($compiled)* };
+    }
+
+    pub use crate::__nilk_hot_block as hot_block;
 }

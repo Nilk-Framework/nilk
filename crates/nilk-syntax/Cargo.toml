@@ -1,6 +1,6 @@
 [package]
 name = "nilk-syntax"
-description = "The ui! and rsx! syntax tree and parsers, shared by the proc macros and (later) hot reload."
+description = "The ui! and rsx! syntax tree and parsers, and the hot-reload diff, shared by the proc macros and cargo-nilk."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,5 +12,7 @@ readme = "README.md"
 
 [dependencies]
 syn = { workspace = true }
-proc-macro2 = { workspace = true }
+# span-locations: block sites (line/column) for hot reload.
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+nilk-hot = { workspace = true }
 quote = { workspace = true }

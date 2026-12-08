@@ -84,6 +84,20 @@ impl<T> Arena<T> {
         Some(value)
     }
 
+    /// The keys of every value.
+    #[cfg_attr(not(feature = "hot-reload"), allow(dead_code))]
+    pub fn keys(&self) -> Vec<Key> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.value.is_some())
+            .map(|(i, e)| Key {
+                index: i as u32,
+                generation: e.generation,
+            })
+            .collect()
+    }
+
     /// Removes and returns every value.
     pub fn drain(&mut self) -> Vec<T> {
         self.free.clear();

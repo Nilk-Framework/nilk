@@ -78,7 +78,7 @@ const ROADMAP = [
   { done: true, title: "Phase 3: Layout and widgets", body: <>Flutter-style layout, text and decoration, gestures, text fields, images, scroll views and virtualized lists.</> },
   { done: true, title: "React Native style", body: <>The <code>rsx!</code> macro, with <code>View</code>, <code>TextInput</code>, <code>FlatList</code> and <code>StyleSheet!</code>, mapped onto the same widgets.</> },
   { done: true, title: "The cargo nilk CLI", body: <>Create, build and run apps: <code>cargo nilk new</code>, <code>run android</code>, <code>build ios</code> and <code>doctor</code>. The Gradle and Xcode projects are generated for you.</> },
-  { done: false, title: "Phase 4: Hot reload", body: <>Edit a <code>ui!</code> block and see the change on the device without rebuilding.</> },
+  { done: true, title: "Phase 4: Hot reload", body: <>Save a <code>ui!</code> or <code>rsx!</code> edit and the running app updates in place, keeping its state. Android first; colors and styles, and the iOS simulator, next.</> },
 ];
 
 export default function Home() {
@@ -104,7 +104,7 @@ export default function Home() {
           <div className="wrap hero-inner">
             <div className="hero-copy">
               <p className="eyebrow">
-                <span className="dot" aria-hidden="true" /> Early preview · 0.0.3 on crates.io
+                <span className="dot" aria-hidden="true" /> Early preview · 0.0.4 on crates.io
               </p>
               <h1>
                 Native mobile apps,
@@ -211,7 +211,7 @@ export default function Home() {
           <div className="wrap">
             <h2>Where it’s at</h2>
             <p className="sub">
-              Nilk is in early development. An early preview, <a href="https://crates.io/crates/nilk">0.0.3, is on crates.io</a>.
+              Nilk is in early development. An early preview, <a href="https://crates.io/crates/nilk">0.0.4, is on crates.io</a>.
               Start an app with <code>cargo install cargo-nilk</code>, then <code>cargo nilk new my_app</code> and{" "}
               <code>cargo nilk run android</code>. Here’s what’s done and what has been checked.
             </p>

@@ -14,6 +14,7 @@ use quote::{format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{Expr, FnArg, Ident, ItemFn, Pat, PatType, Type};
 
+#[allow(clippy::large_enum_variant)] // see nilk-syntax
 enum PropDefault {
     /// Must be set.
     Required,

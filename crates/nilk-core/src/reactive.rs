@@ -436,6 +436,14 @@ pub(crate) fn process_memos() {
     }
 }
 
+/// Makes `scope` render again on the next flush.
+#[cfg(feature = "hot-reload")]
+pub(crate) fn mark_scope_dirty(scope: ScopeId) {
+    rt(|rt| {
+        rt.dirty_scopes.borrow_mut().insert(scope);
+    });
+}
+
 pub(crate) fn take_dirty_scopes() -> BTreeSet<ScopeId> {
     rt(|rt| std::mem::take(&mut *rt.dirty_scopes.borrow_mut()))
 }

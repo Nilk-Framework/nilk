@@ -267,6 +267,8 @@ impl VirtualDom {
         }
         self.commit(b);
         b.mount_root(root);
+        #[cfg(feature = "hot-reload")]
+        crate::hot::start(b.hot_waker());
         self.flush(b);
     }
 
@@ -352,6 +354,20 @@ impl VirtualDom {
     /// components (parents first), patches the native tree, then runs
     /// effects. Repeats while effects cause more updates.
     pub fn flush(&mut self, b: &mut dyn Backend) {
+        #[cfg(feature = "hot-reload")]
+        if crate::hot::drain() {
+            // New patches: every component renders again, keeping its state.
+            for key in self.scopes.keys() {
+                reactive::mark_scope_dirty(ScopeId(key));
+            }
+            self.flush_rounds(b);
+            crate::hot::report();
+            return;
+        }
+        self.flush_rounds(b);
+    }
+
+    fn flush_rounds(&mut self, b: &mut dyn Backend) {
         self.flush_requested = false;
         for _ in 0..MAX_FLUSH_ROUNDS {
             reactive::process_memos();

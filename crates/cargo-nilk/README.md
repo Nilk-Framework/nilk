@@ -13,7 +13,7 @@ cargo nilk doctor            # says what is missing, and how to install it
 
 | Command | |
 |---|---|
-| `cargo nilk run android` | Builds only the connected device's ABI, installs, launches, and shows the app's log. `--device <serial>` picks one of several devices. |
+| `cargo nilk run android` | Builds only the connected device's ABI, installs, launches, and shows the app's log. Debug builds then watch the sources: edits in `ui!` / `rsx!` blocks hot reload, other edits rebuild (`--no-watch` to skip). `--device <serial>` picks one of several devices. |
 | `cargo nilk build android` | Builds an APK (`--abi arm64-v8a,x86_64,armeabi-v7a,x86`). |
 | `cargo nilk run ios` | macOS: builds for the simulator, installs and launches on the booted one. |
 | `cargo nilk build ios` | macOS: generates an Xcode project to run on an iPhone. |
