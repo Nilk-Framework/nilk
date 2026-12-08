@@ -198,6 +198,12 @@ impl Session<'_> {
                 return false;
             }
         };
+        // Again: the device may have reconnected (unlocking a phone can do
+        // that), which drops its reverse rules, and the app could not
+        // reach us any more.
+        if let Err(e) = android::reverse(self.sdk, self.device, nilk_hot::PORT) {
+            eprintln!("{}: {e:#}", paint("1;33", "warning"));
+        }
         if let Err(e) = android::install_and_launch(self.project, self.sdk, self.device, &apk) {
             eprintln!("{}: {e:#}", paint("1;31", "error"));
             return false;
@@ -299,9 +305,7 @@ impl Session<'_> {
 }
 
 fn message(patches: &BTreeMap<PathBuf, Vec<BlockPatch>>) -> Message {
-    Message {
-        patches: patches.values().flatten().cloned().collect(),
-    }
+    Message::new(patches.values().flatten().cloned().collect())
 }
 
 #[cfg(test)]

@@ -56,12 +56,30 @@ fn Branches() -> Widget {
     }
 }
 
+StyleSheet! {
+    sheet {
+        title: { font_size: 20, color: Colors::BLUE },
+        card: { padding: 8, background_color: Color::new(0xFFEEEEEE) },
+    }
+}
+
+#[component]
+fn Styled() -> Widget {
+    ui! {
+        Column(cross_axis_alignment: CrossAxisAlignment::Start, children: [
+            Text("Title", style: TextStyle::new().font_size(18).color(Colors::RED)),
+            Container(padding: EdgeInsets::all(8), color: Colors::GREY, child: Text("Body")),
+            View(style: sheet.card, children: [Text("Card", style: sheet.title)]),
+        ])
+    }
+}
+
 /// Applies the patches that turn this file into `edited` (as `cargo nilk`
 /// would); `Err` if the edit needs a rebuild.
 fn edit(edited: &str) -> Result<(), String> {
     let patches =
         nilk_syntax::hot::diff_file(file!(), SOURCE, edited).map_err(|e| e.to_string())?;
-    set_patches(Message { patches });
+    set_patches(Message::new(patches));
     Ok(())
 }
 
@@ -217,7 +235,7 @@ fn problems_while_rendering_are_reported() {
     // A patch the compiled code can't take (as from a stale build).
     let broke = break_first_string(&mut patches);
     assert!(broke, "found the string to break");
-    set_patches(Message { patches });
+    set_patches(Message::new(patches));
     app.flush();
     let Some(Reply::Failed(why)) = last_reply() else {
         panic!("expected a failure")
@@ -247,4 +265,108 @@ fn break_first_string(patches: &mut [nilk::__private::hot::BlockPatch]) -> bool 
         false
     }
     patches.iter_mut().any(|p| walk(&mut p.roots))
+}
+
+#[test]
+fn value_edits() {
+    let mut app = TestApp::new(Styled::new());
+    app.log();
+    apply(
+        &mut app,
+        &[
+            (
+                "font_size(18).color(Colors::RED)",
+                "font_size(22).color(Colors::GREEN)",
+            ),
+            ("EdgeInsets::all(8)", "EdgeInsets::symmetric(4, 12)"),
+            ("Colors::GREY", "Color::from_argb(255, 1, 2, 3)"),
+            (
+                "Column(cross_axis_alignment: CrossAxisAlignment::Start,",
+                "Column(cross_axis_alignment: CrossAxisAlignment::Center, \
+                 main_axis_alignment: MainAxisAlignment::End,",
+            ),
+        ],
+    );
+    // Restyled and moved in place: nothing is recreated.
+    assert_eq!(
+        app.log(),
+        [
+            "set_text_layout #3 \"Title\" | style=[color=#FF4CAF50 size=22]",
+            "style #4 background=#FF010203",
+            "frame #3 152.5,527.5 55x27.5",
+            "frame #4 160,555 40x44",
+            "frame #5 4,12 32x20",
+            "frame #6 152,599 56x41",
+        ]
+    );
+}
+
+#[test]
+fn style_sheet_edits() {
+    let mut app = TestApp::new(Styled::new());
+    app.log();
+    apply(
+        &mut app,
+        &[
+            (
+                "title: { font_size: 20, color: Colors::BLUE }",
+                "title: { font_size: 24, color: Colors::RED, font_weight: FontWeight::BOLD }",
+            ),
+            ("Color::new(0xFFEEEEEE)", "Colors::YELLOW"),
+        ],
+    );
+    assert_eq!(
+        app.log(),
+        [
+            "style #6 decoration=color #FFFFEB3B",
+            "set_text_layout #8 \"Card\" | style=[color=#FFF44336 size=24 w700]",
+            "frame #6 0,58.5 64x46",
+            "frame #8 8,8 48x30",
+        ]
+    );
+}
+
+#[test]
+fn value_edits_that_need_a_rebuild() {
+    // A property removed, an entry renamed or added: the sheet's struct
+    // or Rust code changes.
+    assert!(edit(&replace(&[("font_size: 20, ", "")])).is_err());
+    assert!(edit(&replace(&[("card: {", "panel: {")])).is_err());
+    // A user's constant is Rust code.
+    assert!(edit(&replace(&[("color: Colors::GREY", "color: GREY")])).is_err());
+    // An unknown value: the app can't evaluate it, and says so.
+    let mut app = TestApp::new(Styled::new());
+    edit(&replace(&[("Colors::GREY", "Palette::GREY")])).unwrap();
+    app.flush();
+    let Some(Reply::Failed(why)) = last_reply() else {
+        panic!("expected a failure")
+    };
+    assert!(why.contains("Palette::GREY"), "{why}");
+}
+
+#[test]
+fn inserting_a_widget_keeps_its_siblings() {
+    let mut app = TestApp::new(Counter::new());
+    app.press_button("+1");
+    app.log();
+    apply(
+        &mut app,
+        &[(
+            r#"Text("Count: {count}"),"#,
+            r#"Text("Count: {count}"), Text("Hello"),"#,
+        )],
+    );
+    // Only the new text is created; the button (#4) just moves down.
+    assert_eq!(
+        app.log(),
+        [
+            "create #5 Text",
+            "set_text #5 \"Hello\"",
+            "insert #1 <- #5 @1",
+            "frame #5 160,32 40x20",
+            "frame #4 156,64 48x40",
+        ]
+    );
+    app.press_button("+1");
+    assert!(app.tree().contains("Count: 2"), "{}", app.tree());
 }

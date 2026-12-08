@@ -49,11 +49,14 @@ impl Numbering {
         self.take(c);
         for arg in &c.named {
             match &arg.value {
-                ArgValue::Value(Value::Widget(w)) => self.call(w),
                 ArgValue::Children(items) | ArgValue::Child(items) => self.items(items),
-                // Closure bodies are blocks of their own; expressions are
-                // opaque.
-                ArgValue::Value(Value::Closure(_) | Value::Expr(_)) => {}
+                // Values are literals; closure bodies are blocks of their
+                // own; expressions are opaque.
+                v => {
+                    if let Some(w) = nested_widget(v) {
+                        self.call(w);
+                    }
+                }
             }
         }
     }
@@ -99,6 +102,9 @@ pub enum LitValue {
     Int(i64),
     Float(f64),
     Bool(bool),
+    /// A value expression (`Colors::RED`, `TextStyle::new().font_size(20)`):
+    /// see [`value_expr`].
+    Value(nilk_hot::Expr),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -133,8 +139,13 @@ impl LitValue {
 }
 
 /// `Some` if `e` is a literal hot reload can change: a string (maybe with
-/// `{holes}`), an integer, a float or a boolean, maybe negated.
+/// `{holes}`), an integer, a float or a boolean, maybe negated; or a value
+/// expression ([`value_expr`]).
 pub fn literal(e: &Expr) -> Option<LitValue> {
+    plain_literal(e).or_else(|| value_expr(e).map(LitValue::Value))
+}
+
+fn plain_literal(e: &Expr) -> Option<LitValue> {
     match e {
         Expr::Lit(ExprLit { lit, .. }) => match lit {
             syn::Lit::Str(s) => string_parts(s).ok().map(LitValue::Str),
@@ -147,15 +158,134 @@ pub fn literal(e: &Expr) -> Option<LitValue> {
             op: UnOp::Neg(_),
             expr,
             ..
-        }) => match literal(expr)? {
+        }) => match plain_literal(expr)? {
             LitValue::Int(i) => Some(LitValue::Int(-i)),
             LitValue::Float(f) => Some(LitValue::Float(-f)),
             _ => None,
         },
-        Expr::Paren(p) => literal(&p.expr),
-        Expr::Group(g) => literal(&g.expr),
+        Expr::Paren(p) => plain_literal(&p.expr),
+        Expr::Group(g) => plain_literal(&g.expr),
         _ => None,
     }
+}
+
+/// A value expression: data the runtime can evaluate, made of
+///
+/// - paths of two or more segments starting with a type (`Colors::RED`,
+///   `FontWeight::BOLD`, `AlignItems::Center`),
+/// - calls of such paths (`EdgeInsets::symmetric(8, 16)`),
+/// - method calls on values (`TextStyle::new().font_size(20)`),
+/// - arrays (`[Colors::RED, Colors::BLUE]`),
+///
+/// whose arguments are literals (strings without holes) or values. Local
+/// variables, constants of one segment (`INK`), closures and macros are
+/// Rust code. Whether the runtime knows a value is only checked there.
+pub fn value_expr(e: &Expr) -> Option<nilk_hot::Expr> {
+    use nilk_hot::Expr as V;
+    match e {
+        Expr::Path(p) if p.qself.is_none() => type_path(&p.path).map(V::Path),
+        Expr::Call(c) => {
+            let Expr::Path(f) = &*c.func else {
+                return None;
+            };
+            if f.qself.is_some() {
+                return None;
+            }
+            Some(V::Call {
+                path: type_path(&f.path)?,
+                args: c.args.iter().map(value_arg).collect::<Option<_>>()?,
+            })
+        }
+        Expr::MethodCall(m) if m.turbofish.is_none() => Some(V::Method {
+            receiver: Box::new(Lit::Expr(value_expr(&m.receiver)?)),
+            name: m.method.to_string(),
+            args: m.args.iter().map(value_arg).collect::<Option<_>>()?,
+        }),
+        Expr::Array(a) => Some(V::Array(
+            a.elems.iter().map(value_arg).collect::<Option<_>>()?,
+        )),
+        Expr::Paren(p) => value_expr(&p.expr),
+        Expr::Group(g) => value_expr(&g.expr),
+        _ => None,
+    }
+}
+
+/// `Type::NAME` / `module::Type::NAME`: two or more plain segments, one of
+/// them (not the last of a constructor) a type.
+fn type_path(p: &syn::Path) -> Option<String> {
+    let segs: Vec<String> = p
+        .segments
+        .iter()
+        .map(|s| s.arguments.is_none().then(|| s.ident.to_string()))
+        .collect::<Option<_>>()?;
+    let upper = |s: &String| s.starts_with(|c: char| c.is_ascii_uppercase());
+    if segs.len() < 2 || segs[0] == "Self" || !segs[..segs.len() - 1].iter().any(upper) {
+        return None;
+    }
+    Some(segs.join("::"))
+}
+
+/// A call written in widget syntax that is a value: a constructor of one
+/// of [`nilk_hot::VALUE_TYPES`] (`EdgeInsets::all(8)`) whose arguments are
+/// literals or values.
+pub fn value_call(w: &WidgetCall) -> Option<nilk_hot::Expr> {
+    if !w.named.is_empty() {
+        return None;
+    }
+    let path = type_path(&w.name)?;
+    let segs: Vec<&str> = path.split("::").collect();
+    if !nilk_hot::VALUE_TYPES.contains(&segs[segs.len() - 2]) {
+        return None;
+    }
+    let args = w
+        .positional
+        .iter()
+        .map(|v| match v {
+            Value::Expr(e) => value_arg(e),
+            Value::Widget(w) => value_call(w).map(Lit::Expr),
+            Value::Closure(_) => None,
+        })
+        .collect::<Option<_>>()?;
+    Some(nilk_hot::Expr::Call { path, args })
+}
+
+/// The literal (or value) a named argument is, if any.
+pub fn arg_literal(v: &ArgValue) -> Option<LitValue> {
+    match v {
+        ArgValue::Value(Value::Expr(e)) => literal(e),
+        ArgValue::Value(Value::Widget(w)) => value_call(w).map(LitValue::Value),
+        _ => None,
+    }
+}
+
+/// A nested call that is a widget (not a value).
+fn nested_widget(v: &ArgValue) -> Option<&WidgetCall> {
+    match v {
+        ArgValue::Value(Value::Widget(w)) if value_call(w).is_none() => Some(w),
+        _ => None,
+    }
+}
+
+/// An argument of a value expression, as patch data.
+fn value_arg(e: &Expr) -> Option<Lit> {
+    let Some(lit) = plain_literal(e) else {
+        return value_expr(e).map(Lit::Expr);
+    };
+    Some(match lit {
+        LitValue::Str(parts) => Lit::Str(
+            parts
+                .into_iter()
+                .map(|p| match p {
+                    StrPart::Text(t) => Some(Part::Text(t)),
+                    StrPart::Hole { .. } => None,
+                })
+                .collect::<Option<_>>()?,
+        ),
+        LitValue::Int(i) => Lit::Int(i),
+        LitValue::Float(f) => Lit::Float(f),
+        LitValue::Bool(b) => Lit::Bool(b),
+        LitValue::Value(_) => unreachable!("plain literal"),
+    })
 }
 
 /// Splits a string literal into text and `{holes}`, with the same rules as
@@ -295,11 +425,32 @@ fn write_key(ts: TokenStream, out: &mut String) {
     }
 }
 
-/// Whether `tokens[i]` is the group of a `ui!` / `rsx!` invocation.
+/// The kind of block `tokens[i]` is the group of: a `ui!`, `rsx!` or
+/// `StyleSheet!` invocation.
+fn block_macro(tokens: &[TokenTree], i: usize) -> Option<Kind> {
+    if i < 2 || !matches!(&tokens[i - 1], TokenTree::Punct(p) if p.as_char() == '!') {
+        return None;
+    }
+    let TokenTree::Ident(id) = &tokens[i - 2] else {
+        return None;
+    };
+    match id.to_string().as_str() {
+        "ui" => Some(Kind::Ui),
+        "rsx" => Some(Kind::Rsx),
+        "StyleSheet" => Some(Kind::Sheet),
+        _ => None,
+    }
+}
+
 fn is_block_macro(tokens: &[TokenTree], i: usize) -> bool {
-    i >= 2
-        && matches!(&tokens[i - 1], TokenTree::Punct(p) if p.as_char() == '!')
-        && matches!(&tokens[i - 2], TokenTree::Ident(id) if id == "ui" || id == "rsx")
+    block_macro(tokens, i).is_some()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Ui,
+    Rsx,
+    Sheet,
 }
 
 /// The block's site: where its first token is.
@@ -378,6 +529,9 @@ fn pos_info(v: &Value) -> PosInfo {
 }
 
 fn named_info(v: &ArgValue) -> NamedInfo {
+    if let Some(l) = arg_literal(v) {
+        return NamedInfo::Lit(l);
+    }
     match v {
         ArgValue::Value(Value::Expr(e)) => match literal(e) {
             Some(l) => NamedInfo::Lit(l),
@@ -489,9 +643,12 @@ impl<'a> Old<'a> {
         });
         for arg in &c.named {
             match &arg.value {
-                ArgValue::Value(Value::Widget(w)) => self.call(w, n, region),
                 ArgValue::Children(items) | ArgValue::Child(items) => self.items(items, n, region),
-                _ => {}
+                v => {
+                    if let Some(w) = nested_widget(v) {
+                        self.call(w, n, region);
+                    }
+                }
             }
         }
     }
@@ -565,6 +722,11 @@ fn syntax_error(why: String) -> NeedsRebuild {
 type ClosurePairs<'a, 'b> = Vec<(&'a WidgetCall, &'b WidgetCall)>;
 
 struct Differ<'a, 'b> {
+    /// A `StyleSheet!`: entries can gain `Style` properties, not appear.
+    sheet: bool,
+    /// An identity patch (the compiled block against itself, for tests):
+    /// every literal and value is sent.
+    identity: bool,
     old: Old<'a>,
     used_calls: Vec<bool>,
     used: HashMap<u32, ()>,
@@ -577,9 +739,22 @@ fn patch_block<'a, 'b>(
     site: Site,
     old: &'a [WidgetCall],
     new: &'b [WidgetCall],
+    sheet: bool,
+    identity: bool,
 ) -> Result<(BlockPatch, ClosurePairs<'a, 'b>), NeedsRebuild> {
+    if sheet
+        && !old
+            .iter()
+            .map(|c| path_text(&c.name))
+            .eq(new.iter().map(|c| path_text(&c.name)))
+    {
+        // The sheet's struct changes.
+        return rebuild("style sheet entries were added, removed or renamed");
+    }
     let old = Old::new(old);
     let mut d = Differ {
+        sheet,
+        identity,
         used_calls: vec![false; old.calls.len()],
         old,
         used: HashMap::new(),
@@ -601,6 +776,7 @@ fn convert_lit(
         LitValue::Int(i) => Lit::Int(*i),
         LitValue::Float(f) => Lit::Float(*f),
         LitValue::Bool(b) => Lit::Bool(*b),
+        LitValue::Value(v) => Lit::Expr(v.clone()),
         LitValue::Str(parts) => {
             let old_holes = old.map(LitValue::holes).unwrap_or_default();
             let mut out = Vec::new();
@@ -634,6 +810,8 @@ fn lit_compatible(old: &LitValue, new: &LitValue) -> bool {
         (LitValue::Int(_), LitValue::Int(_)) => true,
         (LitValue::Float(_), LitValue::Float(_) | LitValue::Int(_)) => true,
         (LitValue::Bool(_), LitValue::Bool(_)) => true,
+        // Types are checked when the app evaluates the value.
+        (LitValue::Value(_), LitValue::Value(_)) => true,
         _ => false,
     }
 }
@@ -723,7 +901,14 @@ impl<'a, 'b> Differ<'a, 'b> {
             positional.push(match (old_lit, v) {
                 (Some(old_lit), Value::Expr(e)) => {
                     let new_lit = literal(e).expect("matched as a literal");
-                    Some(convert_lit(&new_lit, Some(old_lit), &what)?)
+                    if !self.identity
+                        && matches!(new_lit, LitValue::Value(_))
+                        && new_lit == *old_lit
+                    {
+                        None
+                    } else {
+                        Some(convert_lit(&new_lit, Some(old_lit), &what)?)
+                    }
                 }
                 _ => None,
             });
@@ -732,23 +917,29 @@ impl<'a, 'b> Differ<'a, 'b> {
         for arg in &c.named {
             let arg_name = arg.name.to_string();
             let old_info = old_named.iter().find(|(n, _)| *n == arg_name);
-            match &arg.value {
-                // A compiled expression (not a literal) is kept as it is.
-                ArgValue::Value(Value::Expr(e)) => {
-                    if let Some(l) = literal(e) {
-                        match old_info {
-                            Some((_, Some(old_lit))) => {
-                                let lit = convert_lit(&l, Some(old_lit), &what)?;
-                                named.push((arg_name, Arg::Lit(lit)));
-                            }
-                            Some((_, None)) => unreachable!("matched: compiled arg was a literal"),
-                            None => {
-                                let lit = self.new_lit(&name, &arg_name, &l)?;
-                                named.push((arg_name, Arg::NewLit(lit)));
-                            }
-                        }
+            if let Some(l) = arg_literal(&arg.value) {
+                match old_info {
+                    // An unchanged value is left to the compiled code (it
+                    // may be one the app can't evaluate, like a user's
+                    // `Palette::INK`), except in identity patches, which
+                    // check that the app evaluates it as compiled.
+                    Some((_, Some(old_lit)))
+                        if !self.identity && matches!(l, LitValue::Value(_)) && l == *old_lit => {}
+                    Some((_, Some(old_lit))) => {
+                        let lit = convert_lit(&l, Some(old_lit), &what)?;
+                        named.push((arg_name, Arg::Lit(lit)));
+                    }
+                    Some((_, None)) => unreachable!("matched: compiled arg was a literal"),
+                    None => {
+                        let lit = self.new_lit(&name, &arg_name, &l)?;
+                        named.push((arg_name, Arg::NewLit(lit)));
                     }
                 }
+                continue;
+            }
+            match &arg.value {
+                // A compiled expression (not a literal) is kept as it is.
+                ArgValue::Value(Value::Expr(_)) => {}
                 ArgValue::Value(Value::Closure(nc)) => {
                     let old_arg = old_call
                         .named
@@ -810,7 +1001,8 @@ impl<'a, 'b> Differ<'a, 'b> {
 
     fn new_lit(&self, name: &str, arg: &str, l: &LitValue) -> Result<Lit, NeedsRebuild> {
         let lit = convert_lit(l, None, &|| format!("`{name}(..)`"))?;
-        match builtin(name).and_then(|b| b.lit(arg)) {
+        let target = if self.sheet { "Style" } else { name };
+        match builtin(target).and_then(|b| b.lit(arg)) {
             Some(kind) if kind.accepts(&lit) => Ok(lit),
             Some(_) => rebuild(format!(
                 "`{arg}:` on `{name}(..)` doesn't take {}",
@@ -824,6 +1016,12 @@ impl<'a, 'b> Differ<'a, 'b> {
     /// literals.
     fn fresh(&mut self, c: &'b WidgetCall, region: &Region) -> Result<Node, NeedsRebuild> {
         let name = path_text(&c.name);
+        if self.sheet {
+            return rebuild(format!(
+                "`{}`: a property was removed or is new Rust code",
+                name.replace("::", ".")
+            ));
+        }
         let Some(b) = builtin(&name).filter(|b| !nilk_hot::NOT_CREATABLE.contains(&b.name)) else {
             return rebuild(format!("`{name}(..)` is new or has new Rust code"));
         };
@@ -851,16 +1049,17 @@ impl<'a, 'b> Differ<'a, 'b> {
         let mut named = Vec::new();
         for arg in &c.named {
             let arg_name = arg.name.to_string();
+            if let Some(l) = arg_literal(&arg.value) {
+                named.push((
+                    arg_name.clone(),
+                    Arg::NewLit(self.new_lit(&name, &arg_name, &l)?),
+                ));
+                continue;
+            }
             match &arg.value {
-                ArgValue::Value(Value::Expr(e)) => {
-                    let Some(l) = literal(e) else {
-                        return rebuild(format!(
-                            "`{arg_name}:` on the new `{name}(..)` is Rust code"
-                        ));
-                    };
-                    named.push((
-                        arg_name.clone(),
-                        Arg::NewLit(self.new_lit(&name, &arg_name, &l)?),
+                ArgValue::Value(Value::Expr(_)) => {
+                    return rebuild(format!(
+                        "`{arg_name}:` on the new `{name}(..)` is Rust code"
                     ));
                 }
                 ArgValue::Value(Value::Closure(_)) => {
@@ -977,7 +1176,16 @@ impl<'a, 'b> Differ<'a, 'b> {
 /// The patch for a block compared with itself: every part kept, every
 /// literal as it is. Used by the identity test mode.
 pub fn identity_patch(site: Site, roots: &[WidgetCall]) -> Option<BlockPatch> {
-    patch_block(site, roots, roots).ok().map(|(p, _)| p)
+    patch_block(site, roots, roots, false, true)
+        .ok()
+        .map(|(p, _)| p)
+}
+
+/// [`identity_patch`] for a `StyleSheet!` ([`crate::stylesheet::Sheets::calls`]).
+pub fn identity_sheet_patch(site: Site, entries: &[WidgetCall]) -> Option<BlockPatch> {
+    patch_block(site, entries, entries, true, true)
+        .ok()
+        .map(|(p, _)| p)
 }
 
 // ---------------------------------------------------------------------------
@@ -985,7 +1193,7 @@ pub fn identity_patch(site: Site, roots: &[WidgetCall]) -> Option<BlockPatch> {
 
 /// A `ui!` / `rsx!` invocation found in source.
 struct FoundBlock {
-    rsx: bool,
+    kind: Kind,
     tokens: TokenStream,
     /// The span of the first token inside the braces.
     first: Option<Span>,
@@ -995,10 +1203,9 @@ fn find_blocks(ts: TokenStream, out: &mut Vec<FoundBlock>) {
     let tokens: Vec<TokenTree> = ts.into_iter().collect();
     for (i, tt) in tokens.iter().enumerate() {
         if let TokenTree::Group(g) = tt {
-            if is_block_macro(&tokens, i) {
-                let rsx = matches!(&tokens[i - 2], TokenTree::Ident(id) if id == "rsx");
+            if let Some(kind) = block_macro(&tokens, i) {
                 out.push(FoundBlock {
-                    rsx,
+                    kind,
                     tokens: g.stream(),
                     first: g.stream().into_iter().next().map(|t| t.span()),
                 });
@@ -1015,12 +1222,17 @@ fn outside_blocks(ts: TokenStream) -> String {
     s
 }
 
-fn parse_block(b: &FoundBlock) -> syn::Result<Body> {
-    if b.rsx {
-        syn::parse2::<crate::rsx::RsxBody>(b.tokens.clone())?.into_body()
-    } else {
-        syn::parse2::<Body>(b.tokens.clone())
-    }
+/// The block's root calls (a sheet's entries).
+fn parse_block(b: &FoundBlock) -> syn::Result<Vec<WidgetCall>> {
+    Ok(match b.kind {
+        Kind::Rsx => {
+            syn::parse2::<crate::rsx::RsxBody>(b.tokens.clone())?
+                .into_body()?
+                .widgets
+        }
+        Kind::Ui => syn::parse2::<Body>(b.tokens.clone())?.widgets,
+        Kind::Sheet => syn::parse2::<crate::stylesheet::Sheets>(b.tokens.clone())?.calls(),
+    })
 }
 
 /// The patches that turn the compiled `old` source of `file` into `new`:
@@ -1064,10 +1276,11 @@ pub fn diff_file(file: &str, old: &str, new: &str) -> Result<Vec<BlockPatch>, Ne
         })?;
         diff_blocks(
             site_of(first, file),
-            &old_body.widgets,
-            &new_body.widgets,
+            &old_body,
+            &new_body,
             file,
             &mut patches,
+            o.kind == Kind::Sheet,
         )?;
     }
     Ok(patches)
@@ -1079,8 +1292,9 @@ fn diff_blocks(
     new: &[WidgetCall],
     file: &str,
     out: &mut Vec<BlockPatch>,
+    sheet: bool,
 ) -> Result<(), NeedsRebuild> {
-    let (patch, closures) = patch_block(site, old, new)?;
+    let (patch, closures) = patch_block(site, old, new, sheet, false)?;
     out.push(patch);
     for (o, n) in closures {
         if key(o) == key(n) {
@@ -1092,6 +1306,7 @@ fn diff_blocks(
             std::slice::from_ref(n),
             file,
             out,
+            false,
         )?;
     }
     Ok(())

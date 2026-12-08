@@ -33,6 +33,7 @@
 
 pub mod hot;
 pub mod rsx;
+pub mod stylesheet;
 
 use proc_macro2::Span;
 use syn::parse::{Parse, ParseStream};
