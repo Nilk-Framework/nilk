@@ -481,6 +481,12 @@ pub fn install_and_launch(project: &Project, sdk: &Sdk, device: &Device, apk: &P
             "am",
             "start",
             "-S",
+            // As the launcher starts it: opening the app from the launcher
+            // later brings back this task instead of starting another.
+            "-a",
+            "android.intent.action.MAIN",
+            "-c",
+            "android.intent.category.LAUNCHER",
             "-n",
             &format!("{id}/dev.nilk.NilkActivity"),
         ]),

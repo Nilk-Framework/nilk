@@ -19,6 +19,7 @@ pub mod hot;
 mod interactive;
 mod layout;
 mod layout_widgets;
+mod navigation;
 mod reactive;
 mod rn;
 mod scroll;
@@ -32,7 +33,10 @@ pub use decoration::{
     Border, BorderSide, BoxDecoration, BoxShadow, BoxShape, LinearGradient, Offset,
 };
 pub use guard::{ffi_guard, install_panic_hook};
-pub use hooks::{use_effect, use_hook, use_memo, use_safe_area, use_signal, use_window};
+pub use hooks::{
+    provide_context, use_context, use_effect, use_hook, use_memo, use_safe_area, use_signal,
+    use_window,
+};
 pub use interactive::{
     BoxFit, GestureDetector, Image, InputDecoration, TextField, TextInputAction, TextInputType,
 };
@@ -45,6 +49,7 @@ pub use layout_widgets::{
     Align, AspectRatio, Center, ClipRRect, DecoratedBox, Expanded, Flexible, Opacity, Padding,
     Positioned, SafeArea, Set, SizedBox, Spacer, Stack, Unset, Wrap,
 };
+pub use navigation::{Navigator, NavigatorHandle, use_back_handler, use_navigator};
 pub use reactive::{Memo, ScopeId, Signal, create_effect, on_cleanup, untrack};
 pub use rn::{
     AlignItems, FlatList, FlexDirection, JustifyContent, Sides, Style, TextInput, TextStyleSource,

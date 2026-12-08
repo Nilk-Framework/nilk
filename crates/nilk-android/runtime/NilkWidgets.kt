@@ -118,6 +118,11 @@ object NilkWidgets {
     @JvmStatic
     fun setProp(view: View, name: String, type: Int, s: String?, i: Long, b: Boolean) {
         val unset = type == UNSET
+        if (name == "hidden") {
+            // Invisible views keep their layout and get no touches.
+            view.visibility = if (!unset && b) View.INVISIBLE else View.VISIBLE
+            return
+        }
         when (view) {
             is NilkField -> when (name) {
                 "value" -> view.setValue(if (unset) "" else s!!)

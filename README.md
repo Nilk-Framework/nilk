@@ -72,6 +72,54 @@ instead of crates.io. The examples in this repo each have a `Nilk.toml`:
 `cargo nilk run android --app examples/todo`. Inside the repo, run the CLI
 with `cargo run -p cargo-nilk -- nilk run android --app examples/todo`.
 
+## Navigation
+
+A `Navigator` is a stack of screens. Routes are your own type, usually an
+enum, so a screen can't be pushed with the wrong parameters:
+
+```rust
+#[derive(Clone, PartialEq)]
+enum Route { List, Edit(u32) }
+
+#[component]
+fn App() -> Widget {
+    ui! {
+        Navigator(initial: Route::List, builder: |route: &Route| match route {
+            Route::List => ui! { NoteList() },
+            Route::Edit(id) => ui! { Editor(id: *id) },
+        })
+    }
+}
+
+#[component]
+fn NoteList() -> Widget {
+    let nav = use_navigator::<Route>();
+    ui! { Button(label: "Open", on_pressed: move |_| nav.push(Route::Edit(1))) }
+}
+```
+
+- `use_navigator::<R>()` finds the nearest navigator with routes `R`:
+  `push`, `pop`, `can_pop`, `replace`, `pop_to_root`, `routes`, `current`.
+  Navigators nest (tabs inside a stack, say).
+- Every screen on the stack stays mounted, keeping its state (signals,
+  scroll positions, text fields); only the top one is shown, so going back
+  shows the screen as it was, without rebuilding it.
+- Android's back button and gesture pop the innermost navigator that can
+  pop; with nothing to pop, the app goes to the background as usual.
+  `use_back_handler(|| ..)` lets a screen act first: return `true` to keep
+  it from popping (to ask before discarding a form, say). Handlers of
+  screens that aren't shown don't run.
+- In `rsx!`: `<Navigator initial={Route::List} builder={|route: &Route| ..} />`.
+
+`provide_context(value)` makes a value available to every component below
+(`use_context::<T>()` reads it, or `None`); provide signals for values that
+change. Navigators are found this way.
+
+For now screens switch without an animation (animations come later), and
+iOS has no swipe back: give screens a back button (`nav.pop()`).
+`examples/notes` is a list and an editor, with the notes shared through
+context and a "discard your changes?" back handler.
+
 ## Hot reload
 
 `cargo nilk run android` (debug) keeps running after the launch and

@@ -25,6 +25,28 @@ class NilkActivity : Activity() {
         NilkEvents.inRust {
             nativeStart(this, m.widthPixels / m.density, m.heightPixels / m.density, m.density)
         }
+        if (Build.VERSION.SDK_INT >= 33) {
+            // Apps targeting Android 16 get no onBackPressed: back comes here.
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
+            ) {
+                if (!NilkEvents.inRust { nativeBack() }) {
+                    // What back does on Android 12+ without the app: the
+                    // task goes to the background, the activity (and the
+                    // app's state) stays.
+                    moveTaskToBack(true)
+                }
+            }
+        }
+    }
+
+    /** Back where the callback above isn't used: the navigators first. */
+    @Deprecated("Android 13+ uses the OnBackInvokedCallback above")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        // Not finish(): like Android 12+ does for launcher activities, the
+        // task goes to the background and the app keeps its state.
+        if (!NilkEvents.inRust { nativeBack() }) moveTaskToBack(true)
     }
 
     override fun onDestroy() {
@@ -112,5 +134,6 @@ class NilkActivity : Activity() {
         widthDp: Float, heightDp: Float, density: Float,
         left: Float, top: Float, right: Float, bottom: Float)
     private external fun nativeFlush()
+    private external fun nativeBack(): Boolean
     private external fun nativeStop()
 }

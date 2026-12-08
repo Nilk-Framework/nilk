@@ -719,7 +719,7 @@ impl Text {
     }
 
     /// The style of the whole text (spans of `Text::rich` override it): a
-    /// [`TextStyle`], or a React Native-style [`Style`](crate::Style), whose
+    /// [`TextStyle`](crate::TextStyle), or a React Native-style [`Style`](crate::Style), whose
     /// text properties (colour, size, weight, alignment) apply.
     pub fn style(mut self, style: impl crate::rn::TextStyleSource) -> Self {
         style.apply_to(self.layout());
