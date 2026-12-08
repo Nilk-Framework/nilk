@@ -3,7 +3,7 @@
 //! and launches it with adb.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 
 use anyhow::{Context, Result, bail};
 
@@ -188,6 +188,8 @@ impl Profile {
 pub struct BuildOptions {
     pub profile: Profile,
     pub abis: Vec<Abi>,
+    /// Cargo features to turn on (`nilk/hot-reload`).
+    pub features: Vec<String>,
 }
 
 /// Builds the APK and returns its path.
@@ -201,7 +203,7 @@ pub fn build(project: &Project, sdk: &Sdk, opts: &BuildOptions) -> Result<PathBu
     let jni_libs = out.join("app/src/main/jniLibs");
 
     for &abi in &opts.abis {
-        compile(project, sdk, abi, opts.profile)?;
+        compile(project, sdk, abi, opts)?;
         let so = format!("lib{}.so", project.lib_name);
         let built = project
             .target_dir
@@ -255,7 +257,8 @@ pub fn build(project: &Project, sdk: &Sdk, opts: &BuildOptions) -> Result<PathBu
 }
 
 /// `cargo build --lib` for one ABI, linking with the NDK's clang.
-fn compile(project: &Project, sdk: &Sdk, abi: Abi, profile: Profile) -> Result<()> {
+fn compile(project: &Project, sdk: &Sdk, abi: Abi, opts: &BuildOptions) -> Result<()> {
+    let profile = opts.profile;
     let bin = sdk.toolchain_bin()?;
     let api = project.config.android.min_sdk;
     let ext = if cfg!(windows) { ".cmd" } else { "" };
@@ -289,6 +292,9 @@ fn compile(project: &Project, sdk: &Sdk, abi: Abi, profile: Profile) -> Result<(
         .env("ANDROID_NDK_ROOT", &sdk.ndk);
     if profile == Profile::Release {
         cmd.arg("--release");
+    }
+    if !opts.features.is_empty() {
+        cmd.arg("--features").arg(opts.features.join(","));
     }
     files::run(&mut cmd, "cargo build").map_err(|e| {
         e.context(format!(
@@ -437,22 +443,20 @@ pub fn device(sdk: &Sdk, serial: Option<&str>) -> Result<Device> {
 
 /// Installs `apk` on `device`, launches it, and (if `logs`) shows the app's
 /// log until Ctrl-C.
-pub fn install_and_launch(
-    project: &Project,
-    sdk: &Sdk,
-    device: &Device,
-    apk: &Path,
-    logs: bool,
-) -> Result<()> {
-    let adb = sdk.adb();
-    let id = &project.config.app.id;
-    let adb_s = || {
-        let mut c = Command::new(&adb);
-        c.args(["-s", &device.serial]);
+impl Device {
+    /// `adb -s <serial>`.
+    pub fn adb(&self, sdk: &Sdk) -> Command {
+        let mut c = Command::new(sdk.adb());
+        c.args(["-s", &self.serial]);
         c
-    };
+    }
+}
+
+/// Installs the APK and (re)starts the app.
+pub fn install_and_launch(project: &Project, sdk: &Sdk, device: &Device, apk: &Path) -> Result<()> {
+    let id = &project.config.app.id;
     step("Installing", format!("on {}", device.serial));
-    let out = adb_s().arg("install").arg("-r").arg(apk).output()?;
+    let out = device.adb(sdk).arg("install").arg("-r").arg(apk).output()?;
     let text =
         String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     if !out.status.success() || text.contains("Failure") {
@@ -472,7 +476,7 @@ pub fn install_and_launch(
     }
     step("Launching", id);
     files::output(
-        adb_s().args([
+        device.adb(sdk).args([
             "shell",
             "am",
             "start",
@@ -482,13 +486,17 @@ pub fn install_and_launch(
         ]),
         "adb shell am start",
     )?;
-    if !logs {
-        return Ok(());
-    }
+    Ok(())
+}
+
+/// Starts showing the running app's log: Rust logs, and the app's warnings
+/// and errors.
+pub fn logs(project: &Project, sdk: &Sdk, device: &Device) -> Result<Child> {
+    let id = &project.config.app.id;
     let mut pid = String::new();
     for _ in 0..40 {
         pid = files::output(
-            adb_s().args(["shell", "pidof", "-s", id]),
+            device.adb(sdk).args(["shell", "pidof", "-s", id]),
             "adb shell pidof",
         )
         .unwrap_or_default()
@@ -502,13 +510,10 @@ pub fn install_and_launch(
     if pid.is_empty() {
         bail!("{id} started but is not running: it may have crashed. See `adb logcat`.");
     }
-    step(
-        "Logs",
-        "Rust logs, and the app's warnings and errors (Ctrl-C to stop)",
-    );
     // nilk-android logs under the tag "nilk"; everything else the process
     // logs only from warnings up, which still shows Java crashes.
-    let status = adb_s()
+    device
+        .adb(sdk)
         .args([
             "logcat",
             "-v",
@@ -517,12 +522,18 @@ pub fn install_and_launch(
             "nilk:V",
             "*:W",
         ])
-        .status()
-        .context("could not start adb logcat")?;
-    // Ctrl-C (or the app's process ending) stops logcat: that's the normal
-    // way out, not an error.
-    let _ = status;
-    Ok(())
+        .spawn()
+        .context("could not start adb logcat")
+}
+
+/// Lets the app reach `port` on this computer as its own localhost.
+pub fn reverse(sdk: &Sdk, device: &Device, port: u16) -> Result<()> {
+    let port = format!("tcp:{port}");
+    files::output(
+        device.adb(sdk).args(["reverse", &port, &port]),
+        "adb reverse",
+    )
+    .map(drop)
 }
 
 #[cfg(test)]

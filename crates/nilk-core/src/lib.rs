@@ -13,6 +13,9 @@ mod backend;
 mod decoration;
 mod guard;
 mod hooks;
+#[cfg(feature = "hot-reload")]
+#[doc(hidden)]
+pub mod hot;
 mod interactive;
 mod layout;
 mod layout_widgets;

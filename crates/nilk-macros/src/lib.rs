@@ -3,6 +3,7 @@
 use proc_macro::TokenStream;
 
 mod component;
+mod hot;
 mod stylesheet;
 mod ui;
 
@@ -10,8 +11,9 @@ mod ui;
 /// See the `nilk` crate docs.
 #[proc_macro]
 pub fn ui(input: TokenStream) -> TokenStream {
+    let first = first_span(&input);
     match syn::parse::<nilk_syntax::Body>(input) {
-        Ok(body) => ui::expand(&body).into(),
+        Ok(body) => ui::expand(&body, first).into(),
         Err(err) => err.to_compile_error().into(),
     }
 }
@@ -21,10 +23,19 @@ pub fn ui(input: TokenStream) -> TokenStream {
 /// calls. See the `nilk` crate docs.
 #[proc_macro]
 pub fn rsx(input: TokenStream) -> TokenStream {
+    let first = first_span(&input);
     match syn::parse::<nilk_syntax::rsx::RsxBody>(input).and_then(|b| b.into_body()) {
-        Ok(body) => ui::expand(&body).into(),
+        Ok(body) => ui::expand(&body, first).into(),
         Err(err) => err.to_compile_error().into(),
     }
+}
+
+/// The span of a block's first token: where hot reload finds the block.
+fn first_span(input: &TokenStream) -> Option<proc_macro2::Span> {
+    proc_macro2::TokenStream::from(input.clone())
+        .into_iter()
+        .next()
+        .map(|t| t.span())
 }
 
 /// React Native's `StyleSheet.create`:

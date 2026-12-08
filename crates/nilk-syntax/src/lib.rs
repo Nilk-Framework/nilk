@@ -26,6 +26,12 @@
 //! String literals interpolate like `format!`, plus arbitrary expressions:
 //! `"Count: {count}"`, `"{item.label}"` (see [`split_format`]).
 
+// Syntax trees hold syn nodes inline; their spans carry line and column
+// (for hot reload), which makes some variants large. They are built once
+// per macro call: not worth boxing.
+#![allow(clippy::large_enum_variant)]
+
+pub mod hot;
 pub mod rsx;
 
 use proc_macro2::Span;

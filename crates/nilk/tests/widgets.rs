@@ -203,6 +203,8 @@ fn child_with_equal_props_is_not_rerendered() {
 }
 
 #[test]
+// The messages come from the plain code; hot reload builds add their own.
+#[cfg_attr(feature = "hot-reload", ignore = "checks plain builds")]
 fn compile_errors() {
     let t = trybuild::TestCases::new();
     t.compile_fail("tests/ui/*.rs");

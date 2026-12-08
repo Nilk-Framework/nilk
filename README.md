@@ -7,7 +7,8 @@ real native widgets: UIKit on iOS and Android Views on Android.
 crates/nilk           facade: `use nilk::prelude::*;`
 crates/nilk-core      reactive system, components/hooks, virtual tree, diff, scheduler, Backend trait
 crates/nilk-macros    ui!, rsx!, StyleSheet!, text! and #[component] (code generation)
-crates/nilk-syntax    ui! and rsx! syntax tree + parsers (shared with future hot reload)
+crates/nilk-syntax    ui! and rsx! syntax tree + parsers, and the hot reload diff
+crates/nilk-hot       hot reload patch format, shared by the app and the CLI
 crates/nilk-test      MockBackend that records operations, TestApp harness
 crates/nilk-android   Backend over JNI (jni 0.21)
 crates/nilk-ios       Backend over UIKit (objc2 0.6 / objc2-ui-kit 0.3)
@@ -59,7 +60,7 @@ not rewritten, so Gradle and Xcode stay incremental.
 
 | Command | |
 |---|---|
-| `cargo nilk run android` | Builds only the connected device's ABI, installs, launches, then shows the app's log (`--no-logs` to skip). `--device <serial>` picks one of several. |
+| `cargo nilk run android` | Builds only the connected device's ABI, installs, launches, then shows the app's log (`--no-logs` to skip). Debug builds then watch for edits and [hot reload](#hot-reload) (`--no-watch` to skip). `--device <serial>` picks one of several. |
 | `cargo nilk build android` | Builds an APK for arm64-v8a and x86_64 (`--abi arm64-v8a,x86_64,armeabi-v7a,x86`). |
 | `cargo nilk run ios` | macOS: builds for the simulator, installs and launches on the booted one. |
 | `cargo nilk build ios` | macOS: builds for device and simulator and generates an Xcode project to open (to run on an iPhone). |
@@ -70,6 +71,60 @@ not rewritten, so Gradle and Xcode stay incremental.
 instead of crates.io. The examples in this repo each have a `Nilk.toml`:
 `cargo nilk run android --app examples/todo`. Inside the repo, run the CLI
 with `cargo run -p cargo-nilk -- nilk run android --app examples/todo`.
+
+## Hot reload
+
+`cargo nilk run android` (debug) keeps running after the launch and
+watches the app's `.rs` files. Saving an edit inside a `ui!` or `rsx!`
+block updates the running app in place (about a third of a second on a
+Redmi Note 13, watching included), and every component keeps its state:
+signals, hooks, what's in the lists. Any other edit rebuilds, reinstalls
+and relaunches the app by itself (about 12 s for `examples/todo`), so you
+can just keep saving. A file that doesn't parse (mid-edit) is skipped
+until the next save.
+
+Reloads in place:
+
+- text, number and `true`/`false` literals anywhere in a block, including
+  the text around `{holes}` in strings (`"{left} left"` → `"{left} to
+  go"`);
+- adding, removing, reordering and re-nesting widgets, and adding
+  built-in widgets made of literals (`Text("Hi")`, `Row(spacing: 8,
+  children: [..])`, `SizedBox(height: 12)`, ...);
+- literal arguments added to built-in widgets (`max_lines: 2`,
+  `spacing: 8`);
+- moving existing Rust code around: a handler, `{expr}`, `if` or `for`
+  moves with its widget;
+- the bodies of closures in widget syntax (`item_builder: |i| Text(..)`,
+  `render_item={|t, _| <Text>..</Text>}`) and nested blocks.
+
+Rebuilds: new or changed Rust code (expressions, handlers, a new `{hole}`
+in a string, removing a non-literal argument), anything outside the
+blocks, new or deleted files, and for now enum values, colors,
+`EdgeInsets` and style chains.
+
+How it works: with nilk's `hot-reload` feature (`cargo nilk run` turns it
+on in debug builds; release builds and plain `cargo build` never have
+it), each block is compiled twice: as usual, and as an interpreter of
+patches that evaluates the block's Rust code in place and assembles the
+widget tree a patch describes. The CLI diffs each saved file against the
+source the app was built from, with the same parser the macros use, and
+sends the patches over `adb reverse` (port 47474); the app applies them on
+its next frame and re-renders every component. Without a patch a block
+runs its usual code.
+
+Limits: widgets are matched by position within their parent, as on any
+re-render, so inserting a widget can recreate the ones after it in the
+same parent; their signals are kept, but native state such as a scroll
+position or a text field's cursor is not. Android only for now (the iOS
+simulator is next); only files in the app's own directory are watched;
+the app must depend on `nilk` directly.
+
+Tests: the whole suite also runs with every block going through its patch
+path (`NILK_HOT_IDENTITY=1 cargo test --workspace --features
+nilk/hot-reload`), which must emit exactly the same native operations,
+and `crates/nilk/tests/hot.rs` edits its own source and checks that state
+survives and only what changed is touched.
 
 ## Phase 1 — Bootstrap
 
@@ -334,8 +389,8 @@ both ways, with a test that compares them op for op.
   Their exact output is locked in by trybuild tests in
   `crates/nilk/tests/ui`.
 - The parser lives in `nilk-syntax`, a normal library that builds a
-  syntax tree, so the Phase 4 hot reload can parse the same syntax at
-  runtime. `nilk-macros` only generates code.
+  syntax tree, so hot reload (in `cargo nilk`) parses and diffs exactly
+  the syntax the macros compile. `nilk-macros` only generates code.
 
 **Components** (`#[component]`)
 - `#[component] fn Name(props..) -> Widget` generates a builder named

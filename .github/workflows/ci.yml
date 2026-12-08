@@ -30,9 +30,19 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      # Hot reload: every ui!/rsx! block also renders through its patch
+      # path (an identity patch), which must build exactly the same.
+      - name: Clippy (hot reload)
+        run: cargo clippy --workspace --all-targets --features nilk/hot-reload -- -D warnings
+      - name: Test (hot reload)
+        run: cargo test --workspace --features nilk/hot-reload
+        env:
+          NILK_HOT_IDENTITY: 1
       # Type-check the platform backends through the example apps.
       - name: Clippy (Android)
         run: cargo clippy --target aarch64-linux-android -p nilk-hello -p nilk-counter -p nilk-login -p nilk-feed -p nilk-todo -- -D warnings
+      - name: Clippy (Android, hot reload)
+        run: cargo clippy --target aarch64-linux-android -p nilk-todo --features nilk/hot-reload -- -D warnings
       # --no-default-features turns off oslog, whose build script needs the iOS SDK.
       - name: Clippy (iOS)
         run: cargo clippy --target aarch64-apple-ios -p nilk-hello -p nilk-counter -p nilk-login -p nilk-feed -p nilk-todo --no-default-features -- -D warnings

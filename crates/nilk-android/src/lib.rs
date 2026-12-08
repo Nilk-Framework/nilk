@@ -950,6 +950,23 @@ impl Backend for AndroidBackend<'_, '_> {
             Ok(())
         });
     }
+
+    fn hot_waker(&self) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
+        let vm = self.env.get_java_vm().ok()?;
+        let activity = self.activity.clone();
+        // `requestFlush` posts to the main looper: safe from any thread.
+        Some(std::sync::Arc::new(move || {
+            let Ok(mut env) = vm.attach_current_thread_permanently() else {
+                return;
+            };
+            if env
+                .call_method(activity.as_obj(), "requestFlush", "()V", &[])
+                .is_err()
+            {
+                let _ = env.exception_clear();
+            }
+        }))
+    }
 }
 
 /// Unwraps a JNI result. On error, logs and clears any pending Java

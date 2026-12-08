@@ -25,6 +25,9 @@ pub struct Project {
     pub android_runtime: Option<PathBuf>,
     /// `runtime/` of the `nilk-ios` crate the app depends on.
     pub ios_runtime: Option<PathBuf>,
+    /// The name the app uses for its `nilk` dependency (for
+    /// `--features <it>/hot-reload`), if it has one.
+    pub nilk_dep: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -38,6 +41,15 @@ struct Package {
     name: String,
     manifest_path: PathBuf,
     targets: Vec<Target>,
+    #[serde(default)]
+    dependencies: Vec<Dependency>,
+}
+
+#[derive(Deserialize)]
+struct Dependency {
+    name: String,
+    rename: Option<String>,
+    kind: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -123,7 +135,13 @@ impl Project {
                 .map(|p| p.manifest_path.parent().unwrap().join("runtime"))
                 .find(|d| d.is_dir())
         };
+        let nilk_dep = package
+            .dependencies
+            .iter()
+            .find(|d| d.name == "nilk" && d.kind.is_none())
+            .map(|d| d.rename.clone().unwrap_or_else(|| d.name.clone()));
         Ok(Project {
+            nilk_dep,
             package: package.name.clone(),
             lib_name: lib.name.replace('-', "_"),
             crate_types: lib.crate_types.clone(),
@@ -203,6 +221,7 @@ mod tests {
             target_dir: PathBuf::new(),
             android_runtime: None,
             ios_runtime: None,
+            nilk_dep: None,
         }
     }
 
