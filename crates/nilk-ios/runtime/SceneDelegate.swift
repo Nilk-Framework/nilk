@@ -10,6 +10,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         options connectionOptions: UIScene.ConnectionOptions
     ) {
         guard let windowScene = scene as? UIWindowScene else { return }
+        // Before Rust starts: plugins may be called during the first render.
+        NilkPlugins.install()
         nilk_start(Unmanaged.passUnretained(windowScene).toOpaque())
     }
 

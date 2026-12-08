@@ -2,6 +2,8 @@
 // nilk_ios::export_app! in each example (examples/<app>/src/lib.rs).
 #pragma once
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -18,6 +20,24 @@ void nilk_stop(void);
 /// The scene's activation state changed: 0 active (foreground, receiving
 /// input), 1 inactive, 2 background. Main thread only.
 void nilk_app_state(int32_t state);
+
+/// Delivers a plugin call to Swift, from any thread: `args` (CBOR, `len`
+/// bytes) is only valid during the call. `id` 0 expects no reply.
+typedef void (*NilkPluginInvoke)(const char *_Nullable channel,
+                                 const char *_Nullable method, uint64_t id,
+                                 const uint8_t *_Nullable args, size_t len);
+
+/// Registers the function Rust calls plugins with.
+void nilk_plugins_init(NilkPluginInvoke _Nonnull invoke);
+
+/// Answers plugin call `id`: its result as CBOR, or (`ok` false) a CBOR
+/// array [code, message]. Any thread.
+void nilk_plugin_reply(uint64_t id, bool ok, const uint8_t *_Nullable payload,
+                       size_t len);
+
+/// Sends event `event` of `channel`, its value as CBOR. Any thread.
+void nilk_plugin_emit(const char *_Nonnull channel, const char *_Nonnull event,
+                      const uint8_t *_Nullable payload, size_t len);
 
 #ifdef __cplusplus
 }

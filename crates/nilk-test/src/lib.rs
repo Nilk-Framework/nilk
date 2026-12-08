@@ -1,6 +1,10 @@
 //! Test support: a [`MockBackend`] that records every operation and checks
 //! it against a model of the native tree, and a [`TestApp`] harness.
 
+mod mock;
+
+pub use mock::MockPlatform;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 

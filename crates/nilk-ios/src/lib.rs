@@ -9,6 +9,7 @@
 //! | `scene(_:willConnectTo:)` → `nilk_start(scene)` | [`start`]     |
 //! | `sceneDidDisconnect(_:)` → `nilk_stop()`        | [`stop`]      |
 //! | `sceneDidBecomeActive(_:)` and the other three activation callbacks → `nilk_app_state(n)` | [`app_state`] |
+//! | `NilkPlugins.install()` → `nilk_plugins_init(f)`; plugins → `nilk_plugin_reply`, `nilk_plugin_emit` | [`plugins_init`], [`plugin_reply`], [`plugin_emit`] |
 //!
 //! Memory warnings reach the root view controller's
 //! `didReceiveMemoryWarning`, in Rust.
@@ -115,6 +116,44 @@ macro_rules! export_app {
         #[unsafe(no_mangle)]
         pub extern "C" fn nilk_app_state(state: i32) {
             $crate::app_state(state);
+        }
+
+        /// Called by `NilkPlugins.install()` (Swift).
+        // SAFETY: (no_mangle) unique C symbol, declared in nilk.h with a
+        // matching signature.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn nilk_plugins_init(invoke: $crate::PluginInvoke) {
+            $crate::plugins_init(invoke);
+        }
+
+        /// Called by Swift plugins (any thread) to answer a call.
+        // SAFETY: (no_mangle) unique C symbol, declared in nilk.h with a
+        // matching signature.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn nilk_plugin_reply(
+            id: u64,
+            ok: bool,
+            payload: *const u8,
+            len: usize,
+        ) {
+            // SAFETY: Swift passes `len` readable bytes at `payload`, valid
+            // for the call.
+            unsafe { $crate::plugin_reply(id, ok, payload, len) }
+        }
+
+        /// Called by Swift plugins (any thread) to send an event.
+        // SAFETY: (no_mangle) unique C symbol, declared in nilk.h with a
+        // matching signature.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn nilk_plugin_emit(
+            channel: *const ::core::ffi::c_char,
+            event: *const ::core::ffi::c_char,
+            payload: *const u8,
+            len: usize,
+        ) {
+            // SAFETY: Swift passes NUL-terminated strings and `len`
+            // readable bytes at `payload`, valid for the call.
+            unsafe { $crate::plugin_emit(channel, event, payload, len) }
         }
     };
 }
@@ -461,6 +500,125 @@ pub fn app_state(state: i32) {
             dom.set_app_state(b, state);
             dom.flush(b);
         });
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Plugins
+
+/// `NilkPluginInvoke` in nilk.h: delivers a call to Swift.
+pub type PluginInvoke = extern "C" fn(
+    channel: *const std::ffi::c_char,
+    method: *const std::ffi::c_char,
+    id: u64,
+    args: *const u8,
+    len: usize,
+);
+
+struct IosNative(PluginInvoke);
+
+impl nilk_core::plugin::Native for IosNative {
+    fn call(
+        &self,
+        hub: &std::sync::Arc<nilk_core::plugin::Hub>,
+        request: nilk_core::plugin::Request,
+    ) {
+        let (Ok(channel), Ok(method)) = (
+            std::ffi::CString::new(request.channel),
+            std::ffi::CString::new(request.method),
+        ) else {
+            hub.reply(
+                request.id,
+                Err(nilk_core::plugin::PluginError::new(
+                    "encode",
+                    "NUL in a channel or method name",
+                )),
+            );
+            return;
+        };
+        (self.0)(
+            channel.as_ptr(),
+            method.as_ptr(),
+            request.id,
+            request.args.as_ptr(),
+            request.args.len(),
+        );
+    }
+}
+
+/// Implementation of `nilk_plugins_init(invoke)`.
+#[doc(hidden)]
+pub fn plugins_init(invoke: PluginInvoke) {
+    nilk_core::plugin::set_global_hub(Some(nilk_core::plugin::Hub::new(IosNative(invoke))));
+}
+
+/// Copies `len` bytes at `ptr` (none if null).
+///
+/// # Safety
+/// `ptr` is null or points to `len` readable bytes.
+unsafe fn bytes(ptr: *const u8, len: usize) -> Vec<u8> {
+    if ptr.is_null() || len == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: the caller guarantees `len` readable bytes at `ptr`.
+        unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec()
+    }
+}
+
+/// Implementation of `nilk_plugin_reply`.
+///
+/// # Safety
+/// `payload` is null or points to `len` readable bytes.
+#[doc(hidden)]
+pub unsafe fn plugin_reply(id: u64, ok: bool, payload: *const u8, len: usize) {
+    // SAFETY: forwarded from the caller.
+    let data = unsafe { bytes(payload, len) };
+    nilk_core::ffi_guard("nilk_plugin_reply", (), || {
+        let Some(hub) = nilk_core::plugin::global_hub() else {
+            return;
+        };
+        let result = if ok {
+            Ok(data)
+        } else {
+            let (code, message): (String, String) = nilk_core::plugin::decode(&data)
+                .unwrap_or_else(|e| ("exception".into(), format!("unreadable error: {e}")));
+            Err(nilk_core::plugin::PluginError::new(code, message))
+        };
+        hub.reply(id, result);
+    });
+}
+
+/// Implementation of `nilk_plugin_emit`.
+///
+/// # Safety
+/// `channel` and `event` are NUL-terminated; `payload` is null or points to
+/// `len` readable bytes.
+#[doc(hidden)]
+pub unsafe fn plugin_emit(
+    channel: *const std::ffi::c_char,
+    event: *const std::ffi::c_char,
+    payload: *const u8,
+    len: usize,
+) {
+    if channel.is_null() || event.is_null() {
+        return;
+    }
+    // SAFETY: forwarded from the caller.
+    let (channel, event, data) = unsafe {
+        (
+            std::ffi::CStr::from_ptr(channel)
+                .to_string_lossy()
+                .into_owned(),
+            std::ffi::CStr::from_ptr(event)
+                .to_string_lossy()
+                .into_owned(),
+            bytes(payload, len),
+        )
+    };
+    nilk_core::ffi_guard("nilk_plugin_emit", (), || {
+        if let Some(hub) = nilk_core::plugin::global_hub() {
+            hub.emit(&channel, &event, data);
+        }
     });
 }
 

@@ -38,21 +38,7 @@ pub fn create(opts: &NewOptions) -> Result<()> {
         bail!("{} already exists and is not empty", dir.display());
     }
 
-    let dep = |name: &str| match &opts.nilk_path {
-        Some(root) => {
-            let path = root.join("crates").join(name);
-            format!(
-                "{{ path = \"{}\" }}",
-                files::quoted_str(&path.to_string_lossy())
-            )
-        }
-        None => format!("\"{}\"", env!("CARGO_PKG_VERSION")),
-    };
-    if let Some(root) = &opts.nilk_path
-        && !root.join("crates/nilk/Cargo.toml").is_file()
-    {
-        bail!("{} is not a Nilk checkout (no crates/nilk)", root.display());
-    }
+    let dep = nilk_dep(opts.nilk_path.as_deref())?;
     let (nilk, test, android, ios) = (
         dep("nilk"),
         dep("nilk-test"),
@@ -109,6 +95,88 @@ pub fn create(opts: &NewOptions) -> Result<()> {
     Ok(())
 }
 
+/// The dependency on Nilk crate `name`: the version of this cargo-nilk, or
+/// a path into a local checkout.
+fn nilk_dep(nilk_path: Option<&Path>) -> Result<impl Fn(&str) -> String + '_> {
+    if let Some(root) = nilk_path
+        && !root.join("crates/nilk/Cargo.toml").is_file()
+    {
+        bail!("{} is not a Nilk checkout (no crates/nilk)", root.display());
+    }
+    Ok(move |name: &str| match nilk_path {
+        Some(root) => {
+            let path = root.join("crates").join(name);
+            format!(
+                "{{ path = \"{}\" }}",
+                files::quoted_str(&path.to_string_lossy())
+            )
+        }
+        None => format!("\"{}\"", env!("CARGO_PKG_VERSION")),
+    })
+}
+
+/// `cargo nilk plugin new`: a plugin crate with a working example method,
+/// struct result and event on both platforms, and mock tests.
+pub fn create_plugin(path: &Path, nilk_path: Option<&Path>) -> Result<()> {
+    let crate_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("the path has no directory name")?
+        .to_string();
+    check_crate_name(&crate_name)?;
+    if path.exists() && std::fs::read_dir(path)?.next().is_some() {
+        bail!("{} already exists and is not empty", path.display());
+    }
+    let dep = nilk_dep(nilk_path)?;
+    let (nilk, test) = (dep("nilk"), dep("nilk-test"));
+    let lib_name = crate_name.replace('-', "_");
+    let mut class = display_name(&crate_name).replace(' ', "");
+    if !class.ends_with("Plugin") {
+        class.push_str("Plugin");
+    }
+    let kotlin_package = format!("com.example.{lib_name}");
+    let vars = [
+        ("crate_name", crate_name.as_str()),
+        ("lib_name", lib_name.as_str()),
+        ("channel", lib_name.as_str()),
+        ("class", class.as_str()),
+        ("kotlin_package", kotlin_package.as_str()),
+        ("nilk_dep", nilk.as_str()),
+        ("nilk_test_dep", test.as_str()),
+    ];
+    let write =
+        |rel: &str, template: &str| files::write(&path.join(rel), files::render(template, &vars));
+    write(
+        "Cargo.toml",
+        include_str!("../templates/plugin/Cargo.toml.tmpl"),
+    )?;
+    write("src/lib.rs", include_str!("../templates/plugin/lib.rs"))?;
+    write(
+        &format!("android/{class}.kt"),
+        include_str!("../templates/plugin/Plugin.kt"),
+    )?;
+    write(
+        &format!("ios/{class}.swift"),
+        include_str!("../templates/plugin/Plugin.swift"),
+    )?;
+    write(
+        "tests/plugin.rs",
+        include_str!("../templates/plugin/test.rs"),
+    )?;
+    write("README.md", include_str!("../templates/plugin/README.md"))?;
+    write(".gitignore", include_str!("../templates/plugin/gitignore"))?;
+    files::step(
+        "Created",
+        format!("plugin {crate_name} in {}", path.display()),
+    );
+    eprintln!(
+        "\nNext:\n  cd {}\n  cargo test                 # against a mock native side\n\n\
+         Then add it to an app's [dependencies]: `cargo nilk run` builds its native code in.",
+        display_path(path)
+    );
+    Ok(())
+}
+
 /// Cargo's rules, narrowed to what is also a valid Rust identifier once
 /// `-` becomes `_`.
 fn check_crate_name(name: &str) -> Result<()> {
@@ -159,6 +227,30 @@ mod tests {
         for bad in ["MyApp", "2app", "my app", "my.app", ""] {
             assert!(check_crate_name(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn creates_a_plugin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("nilk-battery");
+        create_plugin(&path, None).unwrap();
+        let cargo = std::fs::read_to_string(path.join("Cargo.toml")).unwrap();
+        let cargo: toml::Table = toml::from_str(&cargo).unwrap();
+        let plugin = &cargo["package"]["metadata"]["nilk"]["plugin"];
+        assert_eq!(
+            plugin["android"]["class"].as_str(),
+            Some("com.example.nilk_battery.NilkBatteryPlugin")
+        );
+        assert_eq!(plugin["ios"]["class"].as_str(), Some("NilkBatteryPlugin"));
+        let kt = std::fs::read_to_string(path.join("android/NilkBatteryPlugin.kt")).unwrap();
+        assert!(kt.contains("package com.example.nilk_battery"));
+        assert!(kt.contains("override val channel = \"nilk_battery\""));
+        assert!(path.join("ios/NilkBatteryPlugin.swift").is_file());
+        let lib = std::fs::read_to_string(path.join("src/lib.rs")).unwrap();
+        assert!(lib.contains("Channel::new(\"nilk_battery\")"));
+        let test = std::fs::read_to_string(path.join("tests/plugin.rs")).unwrap();
+        assert!(test.contains("nilk_battery::greet"));
+        assert!(create_plugin(&path, None).is_err());
     }
 
     #[test]

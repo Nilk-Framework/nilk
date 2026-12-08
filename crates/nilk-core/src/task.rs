@@ -27,8 +27,14 @@ use crate::reactive::{self, ScopeId, Signal, create_effect, on_cleanup, untrack}
 /// Wakes the UI thread (asks the platform to flush) from any thread.
 pub(crate) type Waker = Arc<dyn Fn() + Send + Sync>;
 
-type Output = Option<Box<dyn Any + Send>>;
-type Then = Box<dyn FnOnce(Box<dyn Any>)>;
+/// What a task sends to the UI thread.
+enum Msg {
+    /// A result (the only one of `spawn_then`, one of many of `spawn_each`).
+    Item(Box<dyn Any + Send>),
+    /// The task finished, was cancelled or panicked.
+    Done,
+}
+type Then = Rc<RefCell<dyn FnMut(Box<dyn Any>)>>;
 
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -47,7 +53,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 
 /// Results waiting for one UI thread. Shared with the pool.
 struct MainQueue {
-    items: Mutex<Vec<(u64, Output)>>,
+    items: Mutex<Vec<(u64, Msg)>>,
     waker: Mutex<Option<Waker>>,
     woken: AtomicBool,
     in_flight: Mutex<usize>,
@@ -55,11 +61,11 @@ struct MainQueue {
 }
 
 impl MainQueue {
-    fn push(&self, id: u64, output: Output) {
+    fn push(&self, id: u64, msg: Msg) {
         self.items
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push((id, output));
+            .push((id, msg));
         if !self.woken.swap(true, Ordering::AcqRel) {
             let waker = self.waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if let Some(waker) = waker {
@@ -77,25 +83,51 @@ impl MainQueue {
     }
 }
 
-/// Posts the task's result, or `None` if it was dropped without finishing
-/// (cancelled or panicked), then marks it finished.
+/// Posts the task's result (if it has one: not when it was cancelled or
+/// panicked), then `Done`, and marks it finished.
 struct Completion {
     queue: Arc<MainQueue>,
     id: u64,
-    output: Option<Output>,
+    output: Option<Box<dyn Any + Send>>,
 }
 
 impl Drop for Completion {
     fn drop(&mut self) {
-        self.queue.push(self.id, self.output.take().unwrap_or(None));
+        if let Some(output) = self.output.take() {
+            self.queue.push(self.id, Msg::Item(output));
+        }
+        self.queue.push(self.id, Msg::Done);
         self.queue.finished();
+    }
+}
+
+/// Sends results from a task started with [`spawn_each`] to the UI thread.
+pub struct Emitter<T> {
+    queue: Arc<MainQueue>,
+    id: u64,
+    _item: std::marker::PhantomData<fn(T)>,
+}
+
+impl<T: Send + 'static> Emitter<T> {
+    /// Hands `item` to the task's `each` closure, on the UI thread.
+    pub fn emit(&self, item: T) {
+        self.queue.push(self.id, Msg::Item(Box::new(item)));
     }
 }
 
 struct Pending {
     owner: Option<ScopeId>,
     then: Then,
-    abort: tokio::task::AbortHandle,
+    /// Stops the task: aborts its future, or unsubscribes a sink.
+    stop: Option<Box<dyn FnOnce()>>,
+}
+
+impl Pending {
+    fn stop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            stop();
+        }
+    }
 }
 
 thread_local! {
@@ -131,20 +163,26 @@ pub(crate) fn drain() -> bool {
         if items.is_empty() {
             return any;
         }
-        for (id, output) in items {
-            let Some(pending) = PENDING.with_borrow_mut(|p| p.remove(&id)) else {
-                continue; // cancelled
-            };
-            forget_owned(pending.owner, id);
-            let Some(value) = output else {
-                continue; // panicked
-            };
-            any = true;
-            let then = pending.then;
-            let run = move || untrack(|| then(value as Box<dyn Any>));
-            match pending.owner {
-                Some(owner) => reactive::with_owner(owner, run),
-                None => run(),
+        for (id, msg) in items {
+            match msg {
+                Msg::Done => {
+                    if let Some(p) = PENDING.with_borrow_mut(|p| p.remove(&id)) {
+                        forget_owned(p.owner, id);
+                    }
+                }
+                Msg::Item(value) => {
+                    let found =
+                        PENDING.with_borrow(|p| p.get(&id).map(|p| (p.owner, p.then.clone())));
+                    let Some((owner, then)) = found else {
+                        continue; // cancelled
+                    };
+                    any = true;
+                    let run = move || untrack(|| (then.borrow_mut())(value as Box<dyn Any>));
+                    match owner {
+                        Some(owner) => reactive::with_owner(owner, run),
+                        None => run(),
+                    }
+                }
             }
         }
     }
@@ -193,8 +231,8 @@ pub fn in_flight() -> usize {
 /// Cancels every task (when the `VirtualDom` is dropped).
 pub(crate) fn reset() {
     let pending = PENDING.with_borrow_mut(std::mem::take);
-    for p in pending.values() {
-        p.abort.abort();
+    for mut p in pending.into_values() {
+        p.stop();
     }
     OWNED.with_borrow_mut(BTreeMap::clear);
     QUEUE.with(|q| q.items.lock().unwrap_or_else(|e| e.into_inner()).clear());
@@ -208,8 +246,8 @@ impl TaskHandle {
     /// Cancels the task: its future is dropped at its next `.await`, and its
     /// result is never applied. Does nothing once it finished.
     pub fn cancel(self) {
-        if let Some(p) = PENDING.with_borrow_mut(|p| p.remove(&self.0)) {
-            p.abort.abort();
+        if let Some(mut p) = PENDING.with_borrow_mut(|p| p.remove(&self.0)) {
+            p.stop();
             forget_owned(p.owner, self.0);
         }
     }
@@ -220,44 +258,34 @@ impl TaskHandle {
     }
 }
 
-/// Runs `future` on the background pool, then calls `then` with its output
-/// on this (the UI) thread, during the next flush. `then` may change
-/// signals.
-///
-/// Called while a component renders, or from its handlers or effects, the
-/// task is cancelled when that component unmounts.
-pub fn spawn_then<T, F>(future: F, then: impl FnOnce(T) + 'static) -> TaskHandle
+/// Starts the future `make` returns on the pool, with `then` receiving
+/// what it sends on the UI thread; registers it with its owner.
+fn spawn_inner<F>(make: impl FnOnce(&Arc<MainQueue>, u64) -> F, then: Then) -> TaskHandle
 where
-    F: Future<Output = T> + Send + 'static,
-    T: Send + 'static,
+    F: Future<Output = Option<Box<dyn Any + Send>>> + Send + 'static,
 {
     let id = NEXT_ID.with(|n| n.replace(n.get() + 1));
     let queue = QUEUE.with(Arc::clone);
     *queue.in_flight.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    let future = crate::plugin::scoped(make(&queue, id));
     let mut completion = Completion {
         queue,
         id,
         output: None,
     };
     let join = runtime().spawn(async move {
-        let value = future.await;
-        completion.output = Some(Some(Box::new(value)));
+        completion.output = future.await;
         drop(completion);
     });
+    let abort = join.abort_handle();
+    register(id, then, Some(Box::new(move || abort.abort())));
+    TaskHandle(id)
+}
+
+/// Records a task (or sink) and ties it to the current owner.
+fn register(id: u64, then: Then, stop: Option<Box<dyn FnOnce()>>) {
     let owner = reactive::current_owner();
-    let then: Then = Box::new(move |value| {
-        then(*value.downcast::<T>().expect("task output type"));
-    });
-    PENDING.with_borrow_mut(|p| {
-        p.insert(
-            id,
-            Pending {
-                owner,
-                then,
-                abort: join.abort_handle(),
-            },
-        )
-    });
+    PENDING.with_borrow_mut(|p| p.insert(id, Pending { owner, then, stop }));
     if let Some(owner) = owner {
         let first = OWNED.with_borrow_mut(|o| {
             let first = !o.contains_key(&owner);
@@ -275,7 +303,101 @@ where
             });
         }
     }
-    TaskHandle(id)
+}
+
+/// Where another thread delivers items for a UI-thread callback, without a
+/// task on the pool (plugin events).
+#[derive(Clone)]
+pub(crate) struct Sink {
+    queue: Arc<MainQueue>,
+    id: u64,
+}
+
+impl Sink {
+    pub(crate) fn push<T: Send + 'static>(&self, item: T) {
+        self.queue.push(self.id, Msg::Item(Box::new(item)));
+    }
+}
+
+/// A sink whose items reach `each`, owned like a task: its handle cancels
+/// it. Call [`set_stop`] to learn when it is cancelled.
+pub(crate) fn sink<T: 'static>(mut each: impl FnMut(T) + 'static) -> (TaskHandle, Sink) {
+    let id = NEXT_ID.with(|n| n.replace(n.get() + 1));
+    let then: Then = Rc::new(RefCell::new(move |value: Box<dyn Any>| {
+        each(*value.downcast::<T>().expect("sink item type"));
+    }));
+    register(id, then, None);
+    let queue = QUEUE.with(Arc::clone);
+    (TaskHandle(id), Sink { queue, id })
+}
+
+/// Runs `stop` when `task` is cancelled (at once if it already was).
+pub(crate) fn set_stop(task: TaskHandle, stop: impl FnOnce() + 'static) {
+    let missing = PENDING.with_borrow_mut(|p| match p.get_mut(&task.0) {
+        Some(p) => {
+            p.stop = Some(Box::new(stop));
+            None
+        }
+        None => Some(stop),
+    });
+    if let Some(stop) = missing {
+        stop();
+    }
+}
+
+/// Runs `future` on the background pool, then calls `then` with its output
+/// on this (the UI) thread, during the next flush. `then` may change
+/// signals.
+///
+/// Called while a component renders, or from its handlers or effects, the
+/// task is cancelled when that component unmounts.
+pub fn spawn_then<T, F>(future: F, then: impl FnOnce(T) + 'static) -> TaskHandle
+where
+    F: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    let mut then = Some(then);
+    let then: Then = Rc::new(RefCell::new(move |value: Box<dyn Any>| {
+        if let Some(then) = then.take() {
+            then(*value.downcast::<T>().expect("task output type"));
+        }
+    }));
+    spawn_inner(
+        |_, _| async move { Some(Box::new(future.await) as Box<dyn Any + Send>) },
+        then,
+    )
+}
+
+/// Runs the future `make` returns on the background pool; each item it
+/// sends with [`Emitter::emit`] reaches `each` on the UI thread, in order.
+/// For streams of results (events, progress). Owned like
+/// [`spawn_then`]: cancelling the task stops it, and items not yet
+/// applied are dropped.
+pub fn spawn_each<T, F>(
+    make: impl FnOnce(Emitter<T>) -> F,
+    mut each: impl FnMut(T) + 'static,
+) -> TaskHandle
+where
+    F: Future<Output = ()> + Send + 'static,
+    T: Send + 'static,
+{
+    let then: Then = Rc::new(RefCell::new(move |value: Box<dyn Any>| {
+        each(*value.downcast::<T>().expect("task item type"));
+    }));
+    spawn_inner(
+        |queue, id| {
+            let future = make(Emitter {
+                queue: queue.clone(),
+                id,
+                _item: std::marker::PhantomData,
+            });
+            async move {
+                future.await;
+                None
+            }
+        },
+        then,
+    )
 }
 
 /// Runs `future` on the background pool. See [`spawn_then`].

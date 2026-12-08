@@ -180,6 +180,33 @@ macro_rules! export_app {
         }
 
         // SAFETY: (no_mangle) unique JNI symbol; matches the static
+        // `NilkPlugins.nativeReply(id: Long, ok: Boolean, payload: ByteArray)`.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_nilk_NilkPlugins_nativeReply<'local>(
+            env: $crate::jni::JNIEnv<'local>,
+            _class: $crate::jni::objects::JClass<'local>,
+            id: $crate::jni::sys::jlong,
+            ok: $crate::jni::sys::jboolean,
+            payload: $crate::jni::objects::JByteArray<'local>,
+        ) {
+            $crate::plugin_reply(env, id, ok, payload);
+        }
+
+        // SAFETY: (no_mangle) unique JNI symbol; matches the static
+        // `NilkPlugins.nativeEmit(channel: String, event: String, payload:
+        // ByteArray)`.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_nilk_NilkPlugins_nativeEmit<'local>(
+            env: $crate::jni::JNIEnv<'local>,
+            _class: $crate::jni::objects::JClass<'local>,
+            channel: $crate::jni::objects::JString<'local>,
+            event: $crate::jni::objects::JString<'local>,
+            payload: $crate::jni::objects::JByteArray<'local>,
+        ) {
+            $crate::plugin_emit(env, channel, event, payload);
+        }
+
+        // SAFETY: (no_mangle) unique JNI symbol; matches the static
         // `NilkEvents.nativeEvent(node: Long, kind: Int, a: Float, b: Float,
         // c: Float, d: Float, text: String?)`.
         #[unsafe(no_mangle)]
@@ -290,6 +317,7 @@ pub fn start(
         // (and its VirtualDom) first.
         STATE.with_borrow_mut(|s| *s = None);
 
+        install_plugin_hub(&mut env);
         let activity = env.new_global_ref(&activity);
         let activity = check(&mut env, activity, "new_global_ref(activity)");
         STATE.with_borrow_mut(|s| {
@@ -445,6 +473,135 @@ pub fn restore_state(mut env: JNIEnv<'_>, saved: jni::objects::JByteArray<'_>) {
                 let _ = env.exception_clear();
             }
         }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Plugins
+
+/// Calls `NilkPlugins.invoke` (Kotlin), which runs the plugin on the main
+/// thread.
+struct AndroidNative {
+    vm: jni::JavaVM,
+    /// `dev.nilk.NilkPlugins`, looked up on the main thread: other threads
+    /// can't find app classes by name.
+    class: GlobalRef,
+}
+
+impl nilk_core::plugin::Native for AndroidNative {
+    fn call(
+        &self,
+        hub: &std::sync::Arc<nilk_core::plugin::Hub>,
+        request: nilk_core::plugin::Request,
+    ) {
+        let fail = |message: String| {
+            log::error!(
+                "plugin call {}.{}: {message}",
+                request.channel,
+                request.method
+            );
+            if request.id != 0 {
+                hub.reply(
+                    request.id,
+                    Err(nilk_core::plugin::PluginError::new("exception", message)),
+                );
+            }
+        };
+        let mut env = match self.vm.attach_current_thread_permanently() {
+            Ok(env) => env,
+            Err(e) => return fail(e.to_string()),
+        };
+        let result = (|| -> jni::errors::Result<()> {
+            let channel = env.new_string(&request.channel)?;
+            let method = env.new_string(&request.method)?;
+            let args = env.byte_array_from_slice(&request.args)?;
+            env.call_static_method(
+                &self.class,
+                "invoke",
+                "(Ljava/lang/String;Ljava/lang/String;J[B)V",
+                &[
+                    (&channel).into(),
+                    (&method).into(),
+                    jni::objects::JValue::Long(request.id as i64),
+                    (&args).into(),
+                ],
+            )?;
+            env.delete_local_ref(channel)?;
+            env.delete_local_ref(method)?;
+            env.delete_local_ref(args)?;
+            Ok(())
+        })();
+        if let Err(e) = result {
+            let _ = env.exception_describe();
+            let _ = env.exception_clear();
+            fail(e.to_string());
+        }
+    }
+}
+
+/// Sets up the plugin hub, once per process.
+fn install_plugin_hub(env: &mut JNIEnv<'_>) {
+    if nilk_core::plugin::global_hub().is_some() {
+        return;
+    }
+    let setup = (|| -> jni::errors::Result<AndroidNative> {
+        let class = env.find_class("dev/nilk/NilkPlugins")?;
+        Ok(AndroidNative {
+            vm: env.get_java_vm()?,
+            class: env.new_global_ref(class)?,
+        })
+    })();
+    match setup {
+        Ok(native) => nilk_core::plugin::set_global_hub(Some(nilk_core::plugin::Hub::new(native))),
+        Err(e) => {
+            let _ = env.exception_clear();
+            log::error!("plugins are unavailable: {e}");
+        }
+    }
+}
+
+/// Implementation of `NilkPlugins.nativeReply(id, ok, payload)`: any
+/// thread.
+#[doc(hidden)]
+pub fn plugin_reply(
+    env: JNIEnv<'_>,
+    id: jlong,
+    ok: jni::sys::jboolean,
+    payload: jni::objects::JByteArray<'_>,
+) {
+    nilk_core::ffi_guard("nativeReply", (), || {
+        let Some(hub) = nilk_core::plugin::global_hub() else {
+            return;
+        };
+        let bytes = env.convert_byte_array(&payload).unwrap_or_default();
+        let result = if ok != 0 {
+            Ok(bytes)
+        } else {
+            let (code, message): (String, String) = nilk_core::plugin::decode(&bytes)
+                .unwrap_or_else(|e| ("exception".into(), format!("unreadable error: {e}")));
+            Err(nilk_core::plugin::PluginError::new(code, message))
+        };
+        hub.reply(id as u64, result);
+    });
+}
+
+/// Implementation of `NilkPlugins.nativeEmit(channel, event, payload)`:
+/// any thread.
+#[doc(hidden)]
+pub fn plugin_emit(
+    mut env: JNIEnv<'_>,
+    channel: JString<'_>,
+    event: JString<'_>,
+    payload: jni::objects::JByteArray<'_>,
+) {
+    nilk_core::ffi_guard("nativeEmit", (), || {
+        let Some(hub) = nilk_core::plugin::global_hub() else {
+            return;
+        };
+        let channel: String = env.get_string(&channel).map(Into::into).unwrap_or_default();
+        let event: String = env.get_string(&event).map(Into::into).unwrap_or_default();
+        let bytes = env.convert_byte_array(&payload).unwrap_or_default();
+        hub.emit(&channel, &event, bytes);
     });
 }
 

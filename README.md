@@ -194,6 +194,87 @@ fn Compose() -> Widget {
 - Tests: `TestApp::set_app_state`, `memory_warning`, `save_state` and
   `TestApp::restored(App::new(), &saved)`.
 
+## Plugins
+
+A plugin is a crate with a Rust API and the native code behind it, in
+Kotlin and Swift. Add one to an app's `[dependencies]` and `cargo nilk`
+builds its native code into the app, with nothing to set up by hand.
+
+```sh
+cargo nilk plugin new nilk-battery   # a working plugin, with mock tests
+```
+
+The Rust side calls native methods through a `Channel` and gets typed
+results; arguments and results are any serde types:
+
+```rust
+use nilk::plugin::{Channel, PluginError};
+
+const CHANNEL: Channel = Channel::new("nilk_battery");
+
+pub async fn level() -> Result<f64, PluginError> {
+    CHANNEL.call("level", &()).await
+}
+
+/// Calls `f` with each new level until the task is cancelled (or the
+/// component that started it unmounts).
+pub fn on_change(f: impl FnMut(f64) + 'static) -> nilk::TaskHandle {
+    CHANNEL.listen("change", f)
+}
+```
+
+```kotlin
+class NilkBatteryPlugin : NilkPlugin {
+    override val channel = "nilk_battery"
+    override fun onCall(call: NilkCall) {
+        when (call.method) {
+            "level" -> call.success(readLevel())
+            else -> call.error("unimplemented", call.method)
+        }
+    }
+}
+```
+
+- `call` returns a future: use it in `use_resource`, `spawn_then` or any
+  task. Errors are a `PluginError { code, message }`: from native code
+  (`call.error(code, message)`), or `unimplemented`, `decode` (the result
+  wasn't the expected type) and `no_platform` (no native side, in tests).
+- Events: native code sends them with `host.emit(channel, event, value)`;
+  Rust receives them with `listen` (on the UI thread) or `events` (an
+  async stream). The plugin's `onListen` and `onCancel` say when Rust
+  starts and stops listening.
+- Values cross as CBOR. In Kotlin they are `Map`, `List`, `String`,
+  `Long`, `Double`, `Boolean`, `ByteArray` and `null`; in Swift
+  `[String: Any?]`, `[Any?]`, `String`, `Int64`, `Double`, `Bool`, `Data`
+  and `nil`. A Rust struct is a map of its fields, a tuple a list.
+- Native code runs on the main thread, and has the current activity
+  (`host.activity`) or the view controller to present from
+  (`host.viewController`). Android plugins also get activity results and
+  permission results.
+- The crate's `Cargo.toml` tells `cargo nilk` what to build in:
+
+  ```toml
+  [package.metadata.nilk.plugin.android]
+  class = "com.example.nilk_battery.NilkBatteryPlugin"  # sources in android/
+  dependencies = ["androidx.core:core-ktx:1.13.1"]      # Gradle
+  permissions = ["android.permission.BATTERY_STATS"]
+
+  [package.metadata.nilk.plugin.ios]
+  class = "NilkBatteryPlugin"                           # sources in ios/
+  frameworks = ["CoreHaptics"]
+  info = { NSCameraUsageDescription = "Takes photos" }  # Info.plist
+  ```
+
+- Tests run against a mock of the native side:
+
+  ```rust
+  let native = nilk_test::MockPlatform::install();
+  native.on("nilk_battery", "level", |()| Ok(0.8));
+  native.emit("nilk_battery", "change", &0.7);
+  ```
+
+  `native.calls()`, `args()` and `listening()` show what the app did.
+
 ## Hot reload
 
 `cargo nilk run android` (debug) keeps running after the launch and

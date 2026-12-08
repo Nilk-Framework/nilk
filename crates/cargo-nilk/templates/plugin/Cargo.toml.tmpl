@@ -1,0 +1,26 @@
+[package]
+name = "{{crate_name}}"
+version = "0.1.0"
+edition = "2024"
+description = "A Nilk plugin"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+nilk = {{nilk_dep}}
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+nilk-test = {{nilk_test_dep}}
+
+# How `cargo nilk` builds the native code into apps that use this crate.
+[package.metadata.nilk.plugin.android]
+# Implements dev.nilk.NilkPlugin; its sources are in android/.
+class = "{{kotlin_package}}.{{class}}"
+# dependencies = ["androidx.core:core-ktx:1.13.1"]
+# permissions = ["android.permission.VIBRATE"]
+
+[package.metadata.nilk.plugin.ios]
+# Conforms to NilkPlugin; its sources are in ios/.
+class = "{{class}}"
+# frameworks = ["CoreHaptics"]
+# info = { NSCameraUsageDescription = "Why the app uses the camera" }

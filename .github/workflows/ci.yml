@@ -70,6 +70,37 @@ jobs:
           cd "$RUNNER_TEMP/ci_app"
           cargo test
           cargo run -q --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p cargo-nilk -- nilk build android --abi x86_64
+      - name: Plugin from the template, in an app
+        run: |
+          cargo run -q -p cargo-nilk -- nilk plugin new "$RUNNER_TEMP/ci_plugin" --nilk-path .
+          (cd "$RUNNER_TEMP/ci_plugin" && cargo test)
+          cd "$RUNNER_TEMP/ci_app"
+          perl -0pi -e 's/\[dependencies\]\n/[dependencies]\nci_plugin = { path = "..\/ci_plugin" }\n/' Cargo.toml
+          cargo run -q --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p cargo-nilk -- nilk build android --abi x86_64
+
+  ios:
+    name: iOS (cargo nilk build, Swift compiled for the simulator)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+      - run: brew install xcodegen
+      - name: An app with a plugin from the template
+        run: |
+          cargo run -q -p cargo-nilk -- nilk plugin new "$RUNNER_TEMP/ci_plugin" --nilk-path .
+          cargo run -q -p cargo-nilk -- nilk new "$RUNNER_TEMP/ci_app" --nilk-path .
+          cd "$RUNNER_TEMP/ci_app"
+          perl -0pi -e 's/\[dependencies\]\n/[dependencies]\nci_plugin = { path = "..\/ci_plugin" }\n/' Cargo.toml
+          cargo run -q --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p cargo-nilk -- nilk build ios
+      - name: Compile the Xcode project (Swift runtime and plugin)
+        run: |
+          cd "$RUNNER_TEMP/ci_app/target/nilk/ci_app/ios"
+          xcodebuild -project CiApp.xcodeproj -scheme CiApp -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO -quiet build
 
   site:
     name: Site (build)
