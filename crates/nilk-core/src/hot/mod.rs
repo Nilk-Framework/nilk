@@ -13,6 +13,12 @@
 //!    slots, plus new built-in widgets made of literals, then converted to
 //!    the block's result.
 //!
+//! Value expressions in a block (`Colors::RED`, `EdgeInsets::all(8)`,
+//! `TextStyle::new().font_size(20)`) are patch data too: [`value`]
+//! evaluates the patch's version with the registry in `values`.
+//! `StyleSheet!` statics are [`Sheet`]s, made again after each change of
+//! patches.
+//!
 //! Patches arrive over TCP from `cargo nilk` (through `adb reverse` on
 //! Android), on a background thread; the UI thread picks them up in
 //! [`crate::VirtualDom::flush`] and re-renders every component.
@@ -29,6 +35,8 @@ pub use nilk_hot::{Arg, BlockPatch, Call, Lit, Message, Node, Part, Reply, Site}
 use crate::text::UiNode;
 use crate::widget::Widget;
 
+mod values;
+
 // ---------------------------------------------------------------------------
 // Patch registry
 
@@ -39,13 +47,17 @@ pub struct Prepared {
     calls: HashMap<u32, Call>,
     /// Compiled `{expr}` / `if` / `for` indices the patch uses.
     used: std::collections::HashSet<u32>,
+    /// The block's identity patch (test mode): its values must evaluate to
+    /// what the compiled code makes.
+    identity: bool,
 }
 
 impl Prepared {
-    fn new(patch: BlockPatch) -> Prepared {
+    fn new(patch: BlockPatch, identity: bool) -> Prepared {
         let mut p = Prepared {
             calls: HashMap::new(),
             used: Default::default(),
+            identity,
             patch,
         };
         let roots = p.patch.roots.clone();
@@ -102,11 +114,17 @@ mod tls {
         pub(super) static ERRORS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
         /// The reply to the last patches applied on this thread.
         pub(super) static LAST_REPLY: RefCell<Option<Reply>> = const { RefCell::new(None) };
+        /// Bumped whenever new patches take effect (style sheets
+        /// re-evaluate).
+        pub(super) static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        /// Style sheets made on this thread: by the address of their
+        /// static, the generation they were made in and their value.
+        pub(super) static SHEETS: RefCell<HashMap<usize, (u64, &'static dyn Any)>> = RefCell::new(HashMap::new());
         /// Identity patches, by the address of their JSON (test mode).
         pub(super) static IDENTITY: RefCell<Vec<(usize, Option<Rc<Prepared>>)>> = const { RefCell::new(Vec::new()) };
     }
 }
-use tls::{ERRORS, IDENTITY, LAST_REPLY, LOCAL_PENDING, PATCHES};
+use tls::{ERRORS, GENERATION, IDENTITY, LAST_REPLY, LOCAL_PENDING, PATCHES, SHEETS};
 
 /// From the network thread.
 static PENDING: Mutex<Option<Message>> = Mutex::new(None);
@@ -126,10 +144,24 @@ pub(crate) fn drain() -> bool {
     let Some(message) = message else {
         return false;
     };
+    if message.version != nilk_hot::PROTOCOL {
+        // Keep the patches in effect; the reply makes `cargo nilk` rebuild.
+        ERRORS.with_borrow_mut(|e| {
+            e.clear();
+            e.push(format!(
+                "this app speaks hot reload protocol {}, cargo nilk sent {}: \
+                 use matching versions of nilk and cargo-nilk",
+                nilk_hot::PROTOCOL,
+                message.version
+            ));
+        });
+        return true;
+    }
+    GENERATION.set(GENERATION.get() + 1);
     let prepared = message
         .patches
         .into_iter()
-        .map(|p| Rc::new(Prepared::new(p)))
+        .map(|p| Rc::new(Prepared::new(p, false)))
         .collect();
     PATCHES.with_borrow_mut(|p| *p = prepared);
     ERRORS.with_borrow_mut(Vec::clear);
@@ -181,7 +213,7 @@ pub fn lookup(file: &str, line: u32, column: u32, identity: &'static str) -> Opt
         }
         let p = serde_json::from_str::<BlockPatch>(identity)
             .ok()
-            .map(|p| Rc::new(Prepared::new(p)));
+            .map(|p| Rc::new(Prepared::new(p, true)));
         cache.push((key, p.clone()));
         p
     })
@@ -222,6 +254,11 @@ impl CallPatch {
             Arg::Lit(l) if n == name => Some(l),
             _ => None,
         })
+    }
+
+    /// Whether this is an identity patch (test mode).
+    pub fn identity(&self) -> bool {
+        self.patch.identity
     }
 }
 
@@ -368,6 +405,96 @@ pub fn lit<T: FromLit>(orig: T, v: Option<&Lit>) -> T {
             ));
             orig
         }),
+    }
+}
+
+/// `orig` (a value expression, like `Colors::RED`), or the patch's value
+/// `v` for it, evaluated.
+pub fn value<T: 'static>(orig: T, v: Option<&Lit>, identity: bool) -> T {
+    let Some(v) = v else {
+        return orig;
+    };
+    let fail = |msg: String| {
+        if identity {
+            panic!("hot reload identity check: {msg}");
+        }
+        error(msg);
+    };
+    match values::eval(v) {
+        Ok(new) => match new.downcast::<T>() {
+            Ok(new) => {
+                if identity && values::equal(&orig, &*new) == Some(false) {
+                    fail(format!(
+                        "{v:?} evaluates differently from the compiled code"
+                    ));
+                }
+                *new
+            }
+            Err(new) => {
+                fail(format!(
+                    "a {} can't replace a {}",
+                    values::type_name((*new).type_id()).unwrap_or("value"),
+                    short_type::<T>()
+                ));
+                orig
+            }
+        },
+        // A user's constant or type, as compiled.
+        Err(values::EvalError::Unknown(_)) if identity => orig,
+        Err(e) => {
+            fail(e.to_string());
+            orig
+        }
+    }
+}
+
+/// Sets the literals and values a patch adds to a compiled call (only
+/// style sheets use this: blocks add them in phase 2).
+pub fn extra<B: HotBuilder>(mut b: B, c: &CallPatch) -> B {
+    for (name, arg) in &c.call().named {
+        if let Arg::NewLit(lit) = arg {
+            b = match b.set_lit(name, lit) {
+                Ok(b) => b,
+                Err((b, e)) => {
+                    error(format!("`{}`: {e}", c.call().name));
+                    b
+                }
+            };
+        }
+    }
+    b
+}
+
+/// A `StyleSheet!` static in a hot build: evaluated again (and leaked: this
+/// is a development build) after each change of patches. Like patches, per
+/// thread.
+pub struct Sheet<T: 'static> {
+    make: fn() -> T,
+}
+
+impl<T: 'static> Sheet<T> {
+    pub const fn new(make: fn() -> T) -> Sheet<T> {
+        Sheet { make }
+    }
+}
+
+impl<T: 'static> std::ops::Deref for Sheet<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        let key = std::ptr::from_ref(self) as usize;
+        let generation = GENERATION.get();
+        let cached = SHEETS.with_borrow(|s| match s.get(&key) {
+            Some((g, t)) if *g == generation => t.downcast_ref::<T>(),
+            _ => None,
+        });
+        if let Some(t) = cached {
+            return t;
+        }
+        // Made outside the borrow: making a sheet may read another.
+        let t: &'static T = Box::leak(Box::new((self.make)()));
+        SHEETS.with_borrow_mut(|s| s.insert(key, (generation, t)));
+        t
     }
 }
 
@@ -805,8 +932,8 @@ mod builtins {
     use super::*;
     use crate::*;
 
-    fn conv<T: FromLit>(name: &str, lit: &Lit) -> Result<T, String> {
-        T::from_lit(lit).ok_or_else(|| format!("`{name}` doesn't take {}", lit.kind_name()))
+    fn conv<T: values::HotArg>(name: &str, lit: &Lit) -> Result<T, String> {
+        values::arg(name, lit)
     }
 
     /// `HotBuilder` for a built-in: its literal setters (name: Rust type of
@@ -841,19 +968,79 @@ mod builtins {
 
     hot_builder!(Text {
         max_lines: u32,
-        soft_wrap: bool
+        soft_wrap: bool,
+        style: TextStyle,
+        text_align: TextAlign,
+        overflow: TextOverflow,
     });
     hot_builder!(Button {
         label: String,
         enabled: bool
     });
-    hot_builder!(Column { spacing: f32 } widgets: children many);
-    hot_builder!(Row { spacing: f32 } widgets: children many);
-    hot_builder!(Stack {} widgets: children many);
-    hot_builder!(Wrap { spacing: f32, run_spacing: f32 } widgets: children many);
+    hot_builder!(Column {
+        spacing: f32,
+        main_axis_alignment: MainAxisAlignment,
+        cross_axis_alignment: CrossAxisAlignment,
+        main_axis_size: MainAxisSize,
+    } widgets: children many);
+    hot_builder!(Row {
+        spacing: f32,
+        main_axis_alignment: MainAxisAlignment,
+        cross_axis_alignment: CrossAxisAlignment,
+        main_axis_size: MainAxisSize,
+    } widgets: children many);
+    hot_builder!(Stack { alignment: Alignment, fit: StackFit } widgets: children many);
+    hot_builder!(Wrap {
+        spacing: f32,
+        run_spacing: f32,
+        direction: Axis,
+        alignment: WrapAlignment,
+        run_alignment: WrapAlignment,
+        cross_axis_alignment: WrapCrossAlignment,
+    } widgets: children many);
     hot_builder!(Fragment {} widgets: children many);
-    hot_builder!(View {} widgets: children many);
-    hot_builder!(Container { width: f32, height: f32 } widgets: child single);
+    hot_builder!(View { style: Style } widgets: children many);
+    hot_builder!(Container {
+        width: f32,
+        height: f32,
+        color: Color,
+        padding: EdgeInsets,
+        margin: EdgeInsets,
+        decoration: BoxDecoration,
+        alignment: Alignment,
+    } widgets: child single);
+    hot_builder!(Style {
+        flex_direction: FlexDirection,
+        justify_content: JustifyContent,
+        align_items: AlignItems,
+        gap: f32,
+        padding: f32,
+        padding_horizontal: f32,
+        padding_vertical: f32,
+        padding_left: f32,
+        padding_top: f32,
+        padding_right: f32,
+        padding_bottom: f32,
+        margin: f32,
+        margin_horizontal: f32,
+        margin_vertical: f32,
+        margin_left: f32,
+        margin_top: f32,
+        margin_right: f32,
+        margin_bottom: f32,
+        width: f32,
+        height: f32,
+        flex: f32,
+        background_color: Color,
+        border_radius: f32,
+        border_width: f32,
+        border_color: Color,
+        opacity: f32,
+        color: Color,
+        font_size: f32,
+        font_weight: FontWeight,
+        text_align: TextAlign,
+    });
     hot_builder!(SizedBox { width: f32, height: f32 } widgets: child single);
     hot_builder!(Center {} widgets: child single);
     hot_builder!(Expanded { flex: f32 } widgets: child single);
@@ -979,6 +1166,52 @@ mod builtins {
                 LitKind::Str => Lit::Str(vec![Part::Text("x".into())]),
                 LitKind::Bool => Lit::Bool(true),
                 LitKind::Count => Lit::Int(3),
+                LitKind::Value(ty) => {
+                    let path = |p: &str| Lit::Expr(nilk_hot::Expr::Path(p.into()));
+                    let call = |p: &str, args: Vec<Lit>| {
+                        Lit::Expr(nilk_hot::Expr::Call {
+                            path: p.into(),
+                            args,
+                        })
+                    };
+                    let method = |recv: Lit, name: &str, args: Vec<Lit>| {
+                        Lit::Expr(nilk_hot::Expr::Method {
+                            receiver: Box::new(recv),
+                            name: name.into(),
+                            args,
+                        })
+                    };
+                    match ty {
+                        "Color" => path("Colors::RED"),
+                        "EdgeInsets" => call("EdgeInsets::all", vec![Lit::Int(2)]),
+                        "TextStyle" => method(
+                            call("TextStyle::new", vec![]),
+                            "font_size",
+                            vec![Lit::Int(3)],
+                        ),
+                        "BoxDecoration" => method(
+                            call("BoxDecoration::new", vec![]),
+                            "color",
+                            vec![path("Colors::RED")],
+                        ),
+                        "Style" => method(call("Style::new", vec![]), "gap", vec![Lit::Int(2)]),
+                        "Alignment" => path("Alignment::CENTER"),
+                        "FontWeight" => path("FontWeight::BOLD"),
+                        "MainAxisAlignment" | "JustifyContent" | "WrapAlignment" => {
+                            path(&format!("{ty}::End"))
+                        }
+                        "CrossAxisAlignment" | "AlignItems" | "WrapCrossAlignment" => {
+                            path(&format!("{ty}::Center"))
+                        }
+                        "MainAxisSize" => path("MainAxisSize::Min"),
+                        "StackFit" => path("StackFit::Expand"),
+                        "Axis" => path("Axis::Vertical"),
+                        "TextAlign" => path("TextAlign::Center"),
+                        "TextOverflow" => path("TextOverflow::Ellipsis"),
+                        "FlexDirection" => path("FlexDirection::Row"),
+                        other => panic!("no sample for {other}"),
+                    }
+                }
             }
         }
 
@@ -987,6 +1220,17 @@ mod builtins {
         fn builtins_table_matches_the_runtime() {
             for b in BUILTINS {
                 let positional: Vec<_> = b.positional.iter().map(|k| Some(sample(*k))).collect();
+                if b.name == "Style" {
+                    // Not a widget: style sheets set its properties.
+                    let mut style = Style::new();
+                    for (name, kind) in b.lits {
+                        style = style
+                            .set_lit(name, &sample(*kind))
+                            .unwrap_or_else(|(_, e)| panic!("Style.{name}: {e}"));
+                    }
+                    assert!(style.set_lit("nope", &Lit::Bool(true)).is_err());
+                    continue;
+                }
                 let mut s = if NOT_CREATABLE.contains(&b.name) {
                     match b.name {
                         "ListView" => slot(ListView::builder()),

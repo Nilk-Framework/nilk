@@ -107,7 +107,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cargo-nilk"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -396,7 +396,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "nilk"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "log",
  "nilk-core",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-android"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "android_logger",
  "jni",
@@ -418,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-core"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "log",
  "nilk-hot",
@@ -428,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-counter"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-feed"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-hello"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -457,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-hot"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -465,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-ios"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "dispatch2",
  "log",
@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-login"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -491,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-macros"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "nilk-hot",
  "nilk-syntax",
@@ -503,7 +503,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-syntax"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "nilk-hot",
  "proc-macro2",
@@ -513,14 +513,14 @@ dependencies = [
 
 [[package]]
 name = "nilk-test"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "nilk-core",
 ]
 
 [[package]]
 name = "nilk-todo"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "nilk",
  "nilk-android",

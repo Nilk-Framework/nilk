@@ -75,8 +75,8 @@ with `cargo run -p cargo-nilk -- nilk run android --app examples/todo`.
 ## Hot reload
 
 `cargo nilk run android` (debug) keeps running after the launch and
-watches the app's `.rs` files. Saving an edit inside a `ui!` or `rsx!`
-block updates the running app in place (about a third of a second on a
+watches the app's `.rs` files. Saving an edit inside a `ui!`, `rsx!` or
+`StyleSheet!` block updates the running app in place (about a third of a second on a
 Redmi Note 13, watching included), and every component keeps its state:
 signals, hooks, what's in the lists. Any other edit rebuilds, reinstalls
 and relaunches the app by itself (about 12 s for `examples/todo`), so you
@@ -91,17 +91,24 @@ Reloads in place:
 - adding, removing, reordering and re-nesting widgets, and adding
   built-in widgets made of literals (`Text("Hi")`, `Row(spacing: 8,
   children: [..])`, `SizedBox(height: 12)`, ...);
-- literal arguments added to built-in widgets (`max_lines: 2`,
-  `spacing: 8`);
+- values: colors, enum values, `EdgeInsets`, `TextStyle` and the other
+  style types, including their builder chains (`Colors::RED` →
+  `Color::hex("#4F46E5")`, `CrossAxisAlignment::Start` → `..::Center`,
+  `EdgeInsets::all(8)` → `EdgeInsets::symmetric(8, 16)`,
+  `TextStyle::new().font_size(18)` → `...font_size(20).color(..)`);
+- literal and value arguments added to built-in widgets (`max_lines: 2`,
+  `main_axis_alignment: MainAxisAlignment::End`);
+- `StyleSheet!` property values, and properties added to an entry;
 - moving existing Rust code around: a handler, `{expr}`, `if` or `for`
   moves with its widget;
 - the bodies of closures in widget syntax (`item_builder: |i| Text(..)`,
   `render_item={|t, _| <Text>..</Text>}`) and nested blocks.
 
 Rebuilds: new or changed Rust code (expressions, handlers, a new `{hole}`
-in a string, removing a non-literal argument), anything outside the
-blocks, new or deleted files, and for now enum values, colors,
-`EdgeInsets` and style chains.
+in a string, removing a non-literal argument, your own constants like
+`INK` or `Palette::INK`), adding, removing or renaming `StyleSheet!`
+entries and removing their properties, anything outside the blocks, and
+new or deleted files.
 
 How it works: with nilk's `hot-reload` feature (`cargo nilk run` turns it
 on in debug builds; release builds and plain `cargo build` never have
@@ -113,10 +120,14 @@ sends the patches over `adb reverse` (port 47474); the app applies them on
 its next frame and re-renders every component. Without a patch a block
 runs its usual code.
 
-Limits: widgets are matched by position within their parent, as on any
-re-render, so inserting a widget can recreate the ones after it in the
-same parent; their signals are kept, but native state such as a scroll
-position or a text field's cursor is not. Android only for now (the iOS
+Widgets without keys are matched by their common prefix and suffix within
+their parent, so inserting or removing one leaves its siblings alone (on
+any re-render, not only hot reloads).
+
+Limits: replacing a widget by one of another kind recreates it; its
+signals are kept, but native state such as a scroll position or a text
+field's cursor is not. `nilk` and `cargo-nilk` must be the same version
+(the app says so, and the CLI rebuilds). Android only for now (the iOS
 simulator is next); only files in the app's own directory are watched;
 the app must depend on `nilk` directly.
 

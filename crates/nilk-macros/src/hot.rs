@@ -15,7 +15,9 @@
 //! the slots. See `nilk_core::hot`.
 
 use nilk_hot::Site;
-use nilk_syntax::hot::{LitValue, Numbering, StrPart, first_span, identity_patch, literal};
+use nilk_syntax::hot::{
+    LitValue, Numbering, StrPart, first_span, identity_patch, literal, value_call,
+};
 use nilk_syntax::{ArgValue, Else, Item, Value, WidgetCall};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
@@ -111,6 +113,10 @@ impl Phase1<'_> {
                 }
                 ArgValue::Value(v @ Value::Closure(_)) => {
                     let v = HOT.value(v);
+                    chain.push(quote_spanned!(method.span()=> let __b = __b.#method(#v);));
+                }
+                ArgValue::Value(v @ Value::Widget(w)) if value_call(w).is_some() => {
+                    let v = value(HOT.value(v), quote!(__c.named(#name)));
                     chain.push(quote_spanned!(method.span()=> let __b = __b.#method(#v);));
                 }
                 ArgValue::Value(Value::Widget(w)) => {
@@ -268,7 +274,19 @@ fn lit_or_expr(e: &syn::Expr, v: TokenStream) -> TokenStream {
                 ::nilk::__private::hot::string(#v, &[#(#holes),*], &[#(#orig),*])
             }
         }
+        Some(LitValue::Value(_)) => {
+            let e = expr(e);
+            value(e, v)
+        }
         Some(_) => quote_spanned!(e.span()=> ::nilk::__private::hot::lit(#e, #v)),
         None => expr(e),
+    }
+}
+
+/// A value expression (`Colors::RED`) as compiled, or the patch's value
+/// `v` for it. `__c` is the call's patch.
+pub(crate) fn value(compiled: TokenStream, v: TokenStream) -> TokenStream {
+    quote! {
+        ::nilk::__private::hot::value(#compiled, #v, __c.identity())
     }
 }

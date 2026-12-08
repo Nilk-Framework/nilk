@@ -9,15 +9,43 @@
 //! A patch describes the new block in terms of the old one. Everything that
 //! is Rust code (expressions, closures, `if` conditions, `for` loops) must
 //! come from the compiled block: it is referred to by its index in a
-//! pre-order walk of the old block. Literals (strings, numbers, booleans)
-//! and the widget structure are data.
+//! pre-order walk of the old block. Literals (strings, numbers, booleans),
+//! values made of Nilk's style types (`Colors::RED`,
+//! `TextStyle::new().font_size(20)`, see [`Expr`]) and the widget structure
+//! are data.
+//!
+//! A `StyleSheet!` is a block too: one root call per entry, named
+//! `sheet::entry`, whose named arguments are the entry's properties.
 
 use serde::{Deserialize, Serialize};
 
+/// The version of this format. An app built with another one answers
+/// [`Reply::Failed`] (and `cargo nilk` rebuilds it).
+pub const PROTOCOL: u32 = 2;
+
 /// Sent to the app; replaces every patch it holds.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Message {
+    /// [`PROTOCOL`] of the sender (absent before version 2).
+    #[serde(default)]
+    pub version: u32,
     pub patches: Vec<BlockPatch>,
+}
+
+impl Message {
+    pub fn new(patches: Vec<BlockPatch>) -> Message {
+        Message {
+            version: PROTOCOL,
+            patches,
+        }
+    }
+}
+
+impl Default for Message {
+    /// No patches: every block runs its compiled code.
+    fn default() -> Message {
+        Message::new(Vec::new())
+    }
 }
 
 /// Sent back by the app.
@@ -120,6 +148,26 @@ pub enum Lit {
     Int(i64),
     Float(f64),
     Bool(bool),
+    /// A value of one of Nilk's style types, evaluated by the runtime.
+    Expr(Expr),
+}
+
+/// A value expression: constants, constructors and builder methods of
+/// Nilk's style types, with literal arguments. Anything else is Rust code.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Expr {
+    /// `Colors::RED`, `FontWeight::BOLD`, `AlignItems::Center`.
+    Path(String),
+    /// `EdgeInsets::symmetric(8, 16)`, `TextStyle::new()`.
+    Call { path: String, args: Vec<Lit> },
+    /// `<receiver>.font_size(20)`.
+    Method {
+        receiver: Box<Lit>,
+        name: String,
+        args: Vec<Lit>,
+    },
+    /// `[Colors::RED, Colors::BLUE]`.
+    Array(Vec<Lit>),
 }
 
 /// A piece of a string literal.
@@ -138,6 +186,7 @@ impl Lit {
             Lit::Int(_) => "an integer",
             Lit::Float(_) => "a number",
             Lit::Bool(_) => "a boolean",
+            Lit::Expr(_) => "a value",
         }
     }
 }
@@ -154,6 +203,9 @@ pub enum LitKind {
     Count,
     /// `f32`: an integer or a number.
     Float,
+    /// A value of this type (`Color`, `TextStyle`, ...), checked when the
+    /// runtime evaluates it.
+    Value(&'static str),
 }
 
 impl LitKind {
@@ -163,6 +215,7 @@ impl LitKind {
             (LitKind::Str, Lit::Str(parts)) => parts.iter().all(|p| matches!(p, Part::Text(_))),
             (LitKind::Bool, Lit::Bool(_)) => true,
             (LitKind::Count, Lit::Int(n)) => *n >= 0,
+            (LitKind::Value(_), Lit::Expr(_)) => true,
             _ => false,
         }
     }
@@ -202,7 +255,29 @@ pub fn builtin(name: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|b| b.name == short)
 }
 
-use LitKind::{Bool, Count, Dp, Str};
+/// The types whose constructors are values rather than widgets: in a
+/// block, `padding: EdgeInsets::all(8)` is a value like `Colors::RED`, so
+/// it can become `EdgeInsets::symmetric(8, 16)`. Kept in sync with the
+/// runtime by a test in `nilk-core`.
+pub const VALUE_TYPES: &[&str] = &[
+    "Color",
+    "TextStyle",
+    "EdgeInsets",
+    "BorderRadius",
+    "Border",
+    "BorderSide",
+    "BoxShadow",
+    "LinearGradient",
+    "BoxDecoration",
+    "Alignment",
+    "Offset",
+    "Style",
+];
+
+use LitKind::{Bool, Count, Dp, Str, Value};
+
+const COLOR: LitKind = Value("Color");
+const EDGE_INSETS: LitKind = Value("EdgeInsets");
 
 const CHILD: Option<(&str, bool)> = Some(("child", false));
 const CHILDREN: Option<(&str, bool)> = Some(("children", true));
@@ -212,7 +287,13 @@ pub const BUILTINS: &[Builtin] = &[
     Builtin {
         name: "Text",
         positional: &[Str],
-        lits: &[("max_lines", Count), ("soft_wrap", Bool)],
+        lits: &[
+            ("max_lines", Count),
+            ("soft_wrap", Bool),
+            ("style", Value("TextStyle")),
+            ("text_align", Value("TextAlign")),
+            ("overflow", Value("TextOverflow")),
+        ],
         widgets: None,
     },
     Builtin {
@@ -224,25 +305,45 @@ pub const BUILTINS: &[Builtin] = &[
     Builtin {
         name: "Column",
         positional: &[],
-        lits: &[("spacing", Dp)],
+        lits: &[
+            ("spacing", Dp),
+            ("main_axis_alignment", Value("MainAxisAlignment")),
+            ("cross_axis_alignment", Value("CrossAxisAlignment")),
+            ("main_axis_size", Value("MainAxisSize")),
+        ],
         widgets: CHILDREN,
     },
     Builtin {
         name: "Row",
         positional: &[],
-        lits: &[("spacing", Dp)],
+        lits: &[
+            ("spacing", Dp),
+            ("main_axis_alignment", Value("MainAxisAlignment")),
+            ("cross_axis_alignment", Value("CrossAxisAlignment")),
+            ("main_axis_size", Value("MainAxisSize")),
+        ],
         widgets: CHILDREN,
     },
     Builtin {
         name: "Stack",
         positional: &[],
-        lits: &[],
+        lits: &[
+            ("alignment", Value("Alignment")),
+            ("fit", Value("StackFit")),
+        ],
         widgets: CHILDREN,
     },
     Builtin {
         name: "Wrap",
         positional: &[],
-        lits: &[("spacing", Dp), ("run_spacing", Dp)],
+        lits: &[
+            ("spacing", Dp),
+            ("run_spacing", Dp),
+            ("direction", Value("Axis")),
+            ("alignment", Value("WrapAlignment")),
+            ("run_alignment", Value("WrapAlignment")),
+            ("cross_axis_alignment", Value("WrapCrossAlignment")),
+        ],
         widgets: CHILDREN,
     },
     Builtin {
@@ -254,13 +355,21 @@ pub const BUILTINS: &[Builtin] = &[
     Builtin {
         name: "View",
         positional: &[],
-        lits: &[],
+        lits: &[("style", Value("Style"))],
         widgets: CHILDREN,
     },
     Builtin {
         name: "Container",
         positional: &[],
-        lits: &[("width", Dp), ("height", Dp)],
+        lits: &[
+            ("width", Dp),
+            ("height", Dp),
+            ("color", COLOR),
+            ("padding", EDGE_INSETS),
+            ("margin", EDGE_INSETS),
+            ("decoration", Value("BoxDecoration")),
+            ("alignment", Value("Alignment")),
+        ],
         widgets: CHILD,
     },
     Builtin {
@@ -394,10 +503,49 @@ pub const BUILTINS: &[Builtin] = &[
         ],
         widgets: None,
     },
+    // Not a widget: the properties a `StyleSheet!` entry can gain at
+    // runtime (`Style`'s setters).
+    Builtin {
+        name: "Style",
+        positional: &[],
+        lits: &[
+            ("flex_direction", Value("FlexDirection")),
+            ("justify_content", Value("JustifyContent")),
+            ("align_items", Value("AlignItems")),
+            ("gap", Dp),
+            ("padding", Dp),
+            ("padding_horizontal", Dp),
+            ("padding_vertical", Dp),
+            ("padding_left", Dp),
+            ("padding_top", Dp),
+            ("padding_right", Dp),
+            ("padding_bottom", Dp),
+            ("margin", Dp),
+            ("margin_horizontal", Dp),
+            ("margin_vertical", Dp),
+            ("margin_left", Dp),
+            ("margin_top", Dp),
+            ("margin_right", Dp),
+            ("margin_bottom", Dp),
+            ("width", Dp),
+            ("height", Dp),
+            ("flex", Dp),
+            ("background_color", COLOR),
+            ("border_radius", Dp),
+            ("border_width", Dp),
+            ("border_color", COLOR),
+            ("opacity", LitKind::Float),
+            ("color", COLOR),
+            ("font_size", Dp),
+            ("font_weight", Value("FontWeight")),
+            ("text_align", Value("TextAlign")),
+        ],
+        widgets: None,
+    },
 ];
 
 /// Built-ins that can't be created from literals alone.
-pub const NOT_CREATABLE: &[&str] = &["ListView", "FlatList"];
+pub const NOT_CREATABLE: &[&str] = &["ListView", "FlatList", "Style"];
 
 /// The device-side port the app connects to (forwarded with `adb reverse`).
 pub const PORT: u16 = 47474;
@@ -443,6 +591,7 @@ mod tests {
     #[test]
     fn round_trips_as_json() {
         let m = Message {
+            version: PROTOCOL,
             patches: vec![BlockPatch {
                 site: Site {
                     file: "a.rs".into(),

@@ -1293,7 +1293,10 @@ impl VirtualDom {
         }
     }
 
-    /// Children without keys are matched by position.
+    /// Children without keys: the common prefix and suffix of children of
+    /// the same kind are patched in place, then the rest is matched by
+    /// position. Inserting or removing a child leaves the ones after it
+    /// alone (lists of the same length are matched by position, as before).
     fn diff_unkeyed(
         &mut self,
         b: &mut dyn Backend,
@@ -1303,17 +1306,42 @@ impl VirtualDom {
         parent: NodeId,
         after: Option<NodeId>,
     ) {
-        let common = old.len().min(new.len());
-        for i in 0..common {
-            let anchor = self.first_node_in(&old[i + 1..]).or(after);
+        let mut start = 0;
+        let (mut old_end, mut new_end) = (old.len(), new.len());
+        while start < old_end && start < new_end && same_kind(&old[start], &new[start]) {
+            let anchor = self.first_node_in(&old[start + 1..]).or(after);
+            self.diff(b, &old[start], &new[start], scope, parent, anchor);
+            start += 1;
+        }
+        while old_end > start && new_end > start && same_kind(&old[old_end - 1], &new[new_end - 1])
+        {
+            let anchor = self.first_node_in(&new[new_end..]).or(after);
+            self.diff(
+                b,
+                &old[old_end - 1],
+                &new[new_end - 1],
+                scope,
+                parent,
+                anchor,
+            );
+            old_end -= 1;
+            new_end -= 1;
+        }
+
+        // Native node after the middle section.
+        let tail_anchor = self.first_node_in(&new[new_end..]).or(after);
+        let common = (old_end - start).min(new_end - start);
+        for k in 0..common {
+            let i = start + k;
+            let anchor = self.first_node_in(&old[i + 1..old_end]).or(tail_anchor);
             self.diff(b, &old[i], &new[i], scope, parent, anchor);
         }
-        for o in &old[common..] {
+        for o in &old[start + common..old_end] {
             self.remove(b, o, parent);
         }
-        for n in &new[common..] {
+        for n in &new[start + common..new_end] {
             for native in self.create(b, n, scope, parent) {
-                self.insert(parent, native, after);
+                self.insert(parent, native, tail_anchor);
             }
         }
     }
@@ -1404,6 +1432,19 @@ impl VirtualDom {
             }
             anchor = self.first_node(&new[j]).or(anchor);
         }
+    }
+}
+
+/// Whether `diff` patches `old` into `new` (rather than replacing it).
+fn same_kind(old: &Widget, new: &Widget) -> bool {
+    match (old, new) {
+        (Widget::Empty, Widget::Empty) => true,
+        (Widget::Element(o), Widget::Element(n)) => o.tag == n.tag && o.key == n.key,
+        (Widget::Fragment(o), Widget::Fragment(n)) => o.key == n.key,
+        (Widget::Component(o), Widget::Component(n)) => {
+            o.key == n.key && o.component.fn_id() == n.component.fn_id()
+        }
+        _ => false,
     }
 }
 
