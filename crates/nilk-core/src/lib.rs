@@ -24,6 +24,7 @@ mod reactive;
 mod rn;
 mod scroll;
 mod style;
+pub mod task;
 mod text;
 mod vdom;
 mod widget;
@@ -57,6 +58,9 @@ pub use rn::{
 };
 pub use scroll::{ListView, ScrollController, SingleChildScrollView, use_scroll_controller};
 pub use style::{BorderRadius, Color, Colors, StyleProp};
+pub use task::{
+    Resource, ResourceState, TaskHandle, UseFuture, spawn, spawn_then, use_future, use_resource,
+};
 pub use text::{
     FontStyle, FontWeight, TextAlign, TextDecoration, TextLayout, TextOverflow, TextRun, TextSpan,
     TextStyle, TextWidthBasis, UiNode,

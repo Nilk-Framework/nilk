@@ -978,7 +978,7 @@ impl Backend for AndroidBackend<'_, '_> {
         });
     }
 
-    fn hot_waker(&self) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
+    fn waker(&self) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
         let vm = self.env.get_java_vm().ok()?;
         let activity = self.activity.clone();
         // `requestFlush` posts to the main looper: safe from any thread.

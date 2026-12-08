@@ -646,6 +646,27 @@ impl TestApp {
         panic!("scrolling did not settle");
     }
 
+    /// Waits for the async tasks the app started (`spawn`, `use_future`,
+    /// `use_resource`) to finish, applies their results and flushes,
+    /// repeating while results start more tasks. Panics after 5 seconds.
+    pub fn settle(&mut self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            nilk_core::task::wait_idle(left);
+            self.flush();
+            if nilk_core::task::in_flight() == 0
+                && !nilk_core::task::wait_idle(std::time::Duration::ZERO)
+            {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "tasks did not finish within 5 seconds"
+            );
+        }
+    }
+
     /// Delivers an event to `node` and flushes; panics without a handler.
     pub fn send(&mut self, node: NodeId, event: Event) {
         let kind = event.kind();

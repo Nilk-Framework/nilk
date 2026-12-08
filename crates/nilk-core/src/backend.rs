@@ -138,9 +138,15 @@ pub trait Backend {
     /// loop. Called at most once per batch of updates.
     fn request_flush(&mut self);
     /// A function that asks the platform, from any thread, to call
-    /// `VirtualDom::flush` soon. Used by hot reload (feature `hot-reload`
-    /// of `nilk`), which only runs where this returns `Some`.
-    fn hot_waker(&self) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
+    /// `VirtualDom::flush` soon. Async tasks use it to deliver their
+    /// results (without it, results wait for the next flush), and hot
+    /// reload (feature `hot-reload` of `nilk`) only runs where this
+    /// returns `Some`.
+    fn waker(&self) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
         None
+    }
+    /// The same as [`waker`](Backend::waker), its former name.
+    fn hot_waker(&self) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
+        self.waker()
     }
 }
