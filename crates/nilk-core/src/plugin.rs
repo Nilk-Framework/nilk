@@ -82,6 +82,53 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, PluginError> {
     ciborium::from_reader(bytes).map_err(|e| PluginError::new(PluginError::DECODE, e.to_string()))
 }
 
+/// Bytes that cross to native code as one CBOR byte string (a `ByteArray`
+/// in Kotlin, `Data` in Swift), where a `Vec<u8>` would be a list of
+/// numbers.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+pub struct Bytes(pub Vec<u8>);
+
+impl fmt::Debug for Bytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Bytes({} bytes)", self.0.len())
+    }
+}
+
+impl Serialize for Bytes {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bytes(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Bytes {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Bytes;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("bytes")
+            }
+            fn visit_bytes<E>(self, v: &[u8]) -> Result<Bytes, E> {
+                Ok(Bytes(v.to_vec()))
+            }
+            fn visit_byte_buf<E>(self, v: Vec<u8>) -> Result<Bytes, E> {
+                Ok(Bytes(v))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Bytes, A::Error> {
+                let mut out = Vec::new();
+                while let Some(b) = seq.next_element::<u8>()? {
+                    out.push(b);
+                }
+                Ok(Bytes(out))
+            }
+        }
+        d.deserialize_bytes(V)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The native side
 
@@ -270,6 +317,22 @@ pub struct Channel {
     name: &'static str,
 }
 
+/// The result of a [`Channel::call`], once it arrives: a future that owns
+/// everything it needs (it may outlive the arguments), to run in a task.
+#[must_use = "a call does nothing until it is awaited"]
+pub struct Call<R>(BoxFuture<Result<R, PluginError>>);
+
+impl<R> Future for Call<R> {
+    type Output = Result<R, PluginError>;
+
+    fn poll(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        self.0.as_mut().poll(cx)
+    }
+}
+
 /// Removes the pending call if its future is dropped first.
 struct PendingCall {
     hub: Arc<Hub>,
@@ -295,29 +358,38 @@ impl Channel {
         self.name
     }
 
-    /// Calls `method` with `args` and waits for the native result. Use it
+    /// Calls `method` with `args`, now, and returns the native result as a
+    /// future. Calls reach native code in the order they are made. Use it
     /// in a task (`spawn_then`, `use_resource`, ..). Fails with code
     /// `unimplemented` if the platform has no such plugin or method, and
     /// `no_platform` where there is no native side at all (in tests
     /// without a mock).
-    pub fn call<A, R>(
-        &self,
-        method: &str,
-        args: &A,
-    ) -> impl Future<Output = Result<R, PluginError>> + Send + 'static + use<A, R>
+    pub fn call<A, R>(&self, method: &str, args: &A) -> Call<R>
     where
         A: Serialize + ?Sized,
         R: DeserializeOwned + Send + 'static,
     {
-        let hub = current_hub();
-        let args = encode(args);
-        let channel = self.name;
-        let method = method.to_owned();
-        async move {
-            let hub = hub.ok_or_else(|| {
+        Call(Box::pin(self.call_encoded(method, encode(args))))
+    }
+
+    fn call_encoded<R>(
+        &self,
+        method: &str,
+        args: Result<Vec<u8>, PluginError>,
+    ) -> impl Future<Output = Result<R, PluginError>> + Send + 'static + use<R>
+    where
+        R: DeserializeOwned + Send + 'static,
+    {
+        // Sent now, on the caller's thread, so calls reach native code in
+        // the order they were made, whenever their tasks run.
+        let sent = (|| {
+            let hub = current_hub().ok_or_else(|| {
                 PluginError::new(
                     PluginError::NO_PLATFORM,
-                    format!("no native side to call {channel}.{method} (mock it in tests)"),
+                    format!(
+                        "no native side to call {}.{method} (mock it in tests)",
+                        self.name
+                    ),
                 )
             })?;
             let args = args?;
@@ -327,16 +399,20 @@ impl Channel {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(id, tx);
-            let _pending = PendingCall {
+            let pending = PendingCall {
                 hub: hub.clone(),
                 id,
             };
             hub.call(Request {
-                channel: channel.to_owned(),
-                method,
+                channel: self.name.to_owned(),
+                method: method.to_owned(),
                 id,
                 args,
             });
+            Ok((pending, rx))
+        })();
+        async move {
+            let (_pending, rx) = sent?;
             let bytes = rx
                 .await
                 .map_err(|_| PluginError::new(PluginError::CANCELLED, "the call was dropped"))??;
@@ -421,5 +497,21 @@ impl<T: DeserializeOwned> EventStream<T> {
         let (_, rx) = self.sub.as_mut()?;
         let bytes = rx.recv().await?;
         Some(decode(&bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bytes_are_a_cbor_byte_string() {
+        let encoded = encode(&Bytes(vec![1, 2, 3])).unwrap();
+        // Major type 2 (byte string), length 3.
+        assert_eq!(encoded, [0x43, 1, 2, 3]);
+        assert_eq!(decode::<Bytes>(&encoded).unwrap(), Bytes(vec![1, 2, 3]));
+        // A list of numbers decodes too.
+        let list = encode(&vec![4u8, 5]).unwrap();
+        assert_eq!(decode::<Bytes>(&list).unwrap(), Bytes(vec![4, 5]));
     }
 }

@@ -195,3 +195,29 @@ fn event_streams_and_spawn_each() {
     // The stream was dropped with its task: no longer listening.
     assert!(!native.listening("test.store", "count"));
 }
+
+#[test]
+fn calls_reach_native_code_in_the_order_they_are_made() {
+    let native = MockPlatform::install();
+    native.on("test.store", "put", |_: u32| Ok(()));
+    let mut app = TestApp::with(|| {
+        ui! {
+            Button(label: "go", on_pressed: |_| {
+                // Made here, in order, then awaited each in its own task:
+                // the tasks may run in any order.
+                for n in 0..50u32 {
+                    let call = STORE.call::<_, ()>("put", &n);
+                    spawn(async move {
+                        let _ = call.await;
+                    });
+                }
+            })
+        }
+    });
+    app.press_button("go");
+    app.settle();
+    assert_eq!(
+        native.args::<u32>("test.store", "put"),
+        (0..50).collect::<Vec<_>>()
+    );
+}

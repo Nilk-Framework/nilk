@@ -1,0 +1,23 @@
+[package]
+name = "nilk-http"
+description = "An HTTP client for Nilk apps: async requests on the task pool, JSON, rustls TLS."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+keywords = ["mobile", "http", "android", "ios", "nilk"]
+categories = ["gui", "web-programming::http-client"]
+readme = "README.md"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+nilk.workspace = true
+nilk-test.workspace = true
+serde = { workspace = true, features = ["derive"] }

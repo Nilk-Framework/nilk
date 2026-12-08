@@ -1,0 +1,36 @@
+[package]
+name = "nilk-plugins-demo"
+description = "The first-party plugins in one screen: storage, http, device info, clipboard, haptics, links and sharing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "nilk_plugins_demo"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+nilk.workspace = true
+nilk-storage.workspace = true
+nilk-http.workspace = true
+nilk-device-info.workspace = true
+nilk-clipboard.workspace = true
+nilk-haptics.workspace = true
+nilk-url-launcher.workspace = true
+nilk-share.workspace = true
+
+[dev-dependencies]
+nilk-test.workspace = true
+serde = { workspace = true, features = ["derive"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+nilk-android.workspace = true
+
+[target.'cfg(target_os = "ios")'.dependencies]
+nilk-ios = { workspace = true, default-features = false }
+
+[features]
+default = ["oslog"]
+oslog = ["nilk-ios/oslog"]

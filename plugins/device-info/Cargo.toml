@@ -1,0 +1,24 @@
+[package]
+name = "nilk-device-info"
+description = "The device's model, maker and OS version, for Nilk apps."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+keywords = ["mobile", "android", "ios", "nilk", "plugin"]
+categories = ["gui"]
+readme = "README.md"
+
+[dependencies]
+nilk.workspace = true
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+nilk-test.workspace = true
+
+[package.metadata.nilk.plugin.android]
+class = "dev.nilk.plugins.deviceinfo.DeviceInfoPlugin"
+
+[package.metadata.nilk.plugin.ios]
+class = "NilkDeviceInfoPlugin"

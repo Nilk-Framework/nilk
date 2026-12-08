@@ -83,6 +83,7 @@ const ROADMAP = [
   { done: true, title: "Async", body: <>Tasks on a background pool with results applied on the UI thread: <code>use_resource</code>, <code>use_future</code> and <code>spawn</code>, cancelled when their component unmounts.</> },
   { done: true, title: "Lifecycle", body: <>Foreground and background, memory warnings, and state that survives Android recreating the app: <code>use_app_state</code>, <code>use_memory_warning</code>, <code>use_saved_signal</code>.</> },
   { done: true, title: "Plugins", body: <>Typed calls and events between Rust and Kotlin or Swift. <code>cargo nilk plugin new</code> makes one; apps that depend on it get its native code built in, with nothing to set up.</> },
+  { done: true, title: "First plugins", body: <>Storage, HTTP, device info, clipboard, haptics, opening links and sharing, as <code>nilk-*</code> crates.</> },
 ];
 
 export default function Home() {
@@ -108,7 +109,7 @@ export default function Home() {
           <div className="wrap hero-inner">
             <div className="hero-copy">
               <p className="eyebrow">
-                <span className="dot" aria-hidden="true" /> Early preview · 0.0.9 on crates.io
+                <span className="dot" aria-hidden="true" /> Early preview · 0.0.10 on crates.io
               </p>
               <h1>
                 Native mobile apps,
@@ -215,7 +216,7 @@ export default function Home() {
           <div className="wrap">
             <h2>Where it’s at</h2>
             <p className="sub">
-              Nilk is in early development. An early preview, <a href="https://crates.io/crates/nilk">0.0.9, is on crates.io</a>.
+              Nilk is in early development. An early preview, <a href="https://crates.io/crates/nilk">0.0.10, is on crates.io</a>.
               Start an app with <code>cargo install cargo-nilk</code>, then <code>cargo nilk new my_app</code> and{" "}
               <code>cargo nilk run android</code>. Here’s what’s done and what has been checked.
             </p>
