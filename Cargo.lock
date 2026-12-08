@@ -107,7 +107,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cargo-nilk"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "anyhow",
  "clap",
@@ -140,6 +140,33 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "ciborium"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42e69ffd6f0917f5c029256a24d0161db17cea3997d185db0d35926308770f0e"
+dependencies = [
+ "ciborium-io",
+ "ciborium-ll",
+ "serde",
+]
+
+[[package]]
+name = "ciborium-io"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05afea1e0a06c9be33d539b876f1ce3692f4afea2cb41f740e7743225ed1c757"
+
+[[package]]
+name = "ciborium-ll"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57663b653d948a338bfb3eeba9bb2fd5fcfaecb9e199e87e1eda4d9e8b240fd9"
+dependencies = [
+ "ciborium-io",
+ "half",
+]
 
 [[package]]
 name = "clap"
@@ -196,6 +223,12 @@ dependencies = [
  "bytes",
  "memchr",
 ]
+
+[[package]]
+name = "crunchy"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "dashmap"
@@ -276,6 +309,17 @@ name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
+name = "half"
+version = "2.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
+dependencies = [
+ "cfg-if",
+ "crunchy",
+ "zerocopy",
+]
 
 [[package]]
 name = "hashbrown"
@@ -407,19 +451,20 @@ dependencies = [
 
 [[package]]
 name = "nilk"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "log",
  "nilk-core",
  "nilk-macros",
  "nilk-syntax",
  "nilk-test",
+ "serde",
  "trybuild",
 ]
 
 [[package]]
 name = "nilk-android"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "android_logger",
  "jni",
@@ -429,10 +474,12 @@ dependencies = [
 
 [[package]]
 name = "nilk-core"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
+ "ciborium",
  "log",
  "nilk-hot",
+ "serde",
  "serde_json",
  "taffy",
  "tokio",
@@ -440,7 +487,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-counter"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -450,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-feed"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -460,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-hello"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -469,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-hot"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -477,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-ios"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "dispatch2",
  "log",
@@ -493,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-login"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -503,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-macros"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "nilk-hot",
  "nilk-syntax",
@@ -515,7 +562,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-notes"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -525,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-syntax"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "nilk-hot",
  "proc-macro2",
@@ -535,14 +582,14 @@ dependencies = [
 
 [[package]]
 name = "nilk-test"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "nilk-core",
 ]
 
 [[package]]
 name = "nilk-todo"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -1278,6 +1325,26 @@ name = "winnow"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
+
+[[package]]
+name = "zerocopy"
+version = "0.8.66"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cba8a86aee14fc8cc6c208af60854b3d4ab7185a9a369a12c648faa2716ff42a"
+dependencies = [
+ "zerocopy-derive",
+]
+
+[[package]]
+name = "zerocopy-derive"
+version = "0.8.66"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f89bca3b96ceb3cfcb4572790402f977442270d252b9a8504ebc258760c55f94"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "zmij"

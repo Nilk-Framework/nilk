@@ -14,6 +14,8 @@ readme = "README.md"
 log.workspace = true
 taffy.workspace = true
 tokio.workspace = true
+serde.workspace = true
+ciborium.workspace = true
 nilk-hot = { workspace = true, optional = true }
 serde_json = { version = "1", optional = true }
 

@@ -19,6 +19,7 @@ pub mod hot;
 mod interactive;
 mod layout;
 mod layout_widgets;
+mod lifecycle;
 mod navigation;
 mod reactive;
 mod rn;
@@ -50,6 +51,7 @@ pub use layout_widgets::{
     Align, AspectRatio, Center, ClipRRect, DecoratedBox, Expanded, Flexible, Opacity, Padding,
     Positioned, SafeArea, Set, SizedBox, Spacer, Stack, Unset, Wrap,
 };
+pub use lifecycle::{AppState, use_app_state, use_memory_warning, use_saved_signal};
 pub use navigation::{Navigator, NavigatorHandle, use_back_handler, use_navigator};
 pub use reactive::{Memo, ScopeId, Signal, create_effect, on_cleanup, untrack};
 pub use rn::{

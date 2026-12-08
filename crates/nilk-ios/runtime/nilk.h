@@ -2,6 +2,8 @@
 // nilk_ios::export_app! in each example (examples/<app>/src/lib.rs).
 #pragma once
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -12,6 +14,10 @@ void nilk_start(void *_Nonnull scene);
 
 /// Releases everything Rust created for the scene. Main thread only.
 void nilk_stop(void);
+
+/// The scene's activation state changed: 0 active (foreground, receiving
+/// input), 1 inactive, 2 background. Main thread only.
+void nilk_app_state(int32_t state);
 
 #ifdef __cplusplus
 }

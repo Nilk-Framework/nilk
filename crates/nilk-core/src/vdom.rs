@@ -192,6 +192,7 @@ impl VirtualDom {
         });
         let window_signal = Signal::new(WindowMetrics::default());
         hooks::set_window_signal(Some(window_signal));
+        crate::lifecycle::set_app_state_signal(Some(Signal::new(crate::AppState::Active)));
         let mut scopes = Arena::default();
         let root_scope = ScopeId(scopes.insert_with(|key| Scope {
             parent: None,
@@ -274,7 +275,9 @@ impl VirtualDom {
         crate::task::set_waker(waker.clone());
         #[cfg(feature = "hot-reload")]
         crate::hot::start(waker);
-        self.flush(b);
+        // Not `flush`: mounting the whole app may take longer than a frame,
+        // and that is no reason to warn.
+        self.flush_inner(b);
     }
 
     /// The window the app is shown in, as last reported by the platform.
@@ -352,6 +355,35 @@ impl VirtualDom {
         let handled = reactive::untrack(crate::navigation::back);
         self.schedule(b);
         handled
+    }
+
+    /// Tells the app whether it is in the foreground
+    /// ([`use_app_state`](crate::use_app_state)).
+    pub fn set_app_state(&mut self, b: &mut dyn Backend, state: crate::AppState) {
+        if crate::lifecycle::set_app_state(state) {
+            self.schedule(b);
+        }
+    }
+
+    /// Runs the app's [`use_memory_warning`](crate::use_memory_warning)
+    /// handlers: the system is low on memory.
+    pub fn memory_warning(&mut self, b: &mut dyn Backend) {
+        crate::lifecycle::memory_warning();
+        self.schedule(b);
+    }
+
+    /// The app's [`use_saved_signal`](crate::use_saved_signal) values,
+    /// encoded, for the platform to keep while it may stop the app (in
+    /// Android's saved instance state).
+    pub fn save_state(&self) -> Vec<u8> {
+        crate::lifecycle::save()
+    }
+
+    /// Restores values from [`save_state`](Self::save_state). Call it
+    /// before [`rebuild`](Self::rebuild), so the components that mount read
+    /// them.
+    pub fn restore_state(&mut self, saved: &[u8]) {
+        crate::lifecycle::restore(saved);
     }
 
     /// Calls `request_flush` once if there is pending work and no flush is
@@ -1496,6 +1528,7 @@ impl Drop for VirtualDom {
         hooks::reset_contexts();
         hooks::set_window_signal(None);
         crate::task::reset();
+        crate::lifecycle::reset();
         reactive::reset();
         let _ = ACTIVE.try_with(|a| a.set(false));
     }

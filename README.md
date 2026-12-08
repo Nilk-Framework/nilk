@@ -162,6 +162,38 @@ fn Profile(id: u32) -> Widget {
 - In tests, `TestApp::settle()` waits for the running tasks and applies
   their results.
 
+## Lifecycle
+
+```rust
+#[component]
+fn Compose() -> Widget {
+    // Survives Android stopping the app in the background.
+    let draft = use_saved_signal("compose.draft", String::new);
+    let state = use_app_state();
+    use_memory_warning(|| clear_thumbnail_cache());
+    ui! { TextField(value: draft(), on_changed: move |t: String| draft.set(t)) }
+}
+```
+
+- `use_app_state()` is `AppState::Active`, `Inactive` (a system dialog or
+  the app switcher is over the app) or `Background`. Components and
+  effects that read it run again when it changes.
+- `use_memory_warning(|| ..)` runs when the system is low on memory
+  (Android's `onTrimMemory`, iOS's `didReceiveMemoryWarning`): drop
+  caches.
+- Android may destroy the activity (some configuration changes, "Don't
+  keep activities") or stop the whole process while the app is in the
+  background, then recreate it when the user comes back. A
+  `use_saved_signal("key", init)` keeps its value through that: it is
+  saved with serde (as CBOR) in the activity's saved state, and restored
+  when the component mounts again. Everything else starts afresh. The
+  value's type needs `Serialize` and `Deserialize` (add `serde` with
+  `derive` to your crate). Keep it small, such as text being typed or a
+  selected tab: Android limits saved state to a few hundred KB.
+- Restoring the navigation stack comes with native navigation.
+- Tests: `TestApp::set_app_state`, `memory_warning`, `save_state` and
+  `TestApp::restored(App::new(), &saved)`.
+
 ## Hot reload
 
 `cargo nilk run android` (debug) keeps running after the launch and
