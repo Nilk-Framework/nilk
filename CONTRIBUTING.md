@@ -83,6 +83,7 @@ pnpm dev      # http://localhost:3000
 | `plugins/` | First-party plugins (Rust API, Kotlin side, Swift side, tests) |
 | `examples/` | Example apps; `examples/plugins` uses every first-party plugin |
 | `site/` | The website and docs |
+| `editors/vscode` | The VS Code extension: highlighting for `ui!`, `rsx!` and `StyleSheet!`, and snippets. Update its grammar and tests when macro syntax changes (`npm test`) |
 
 Every API works in three forms: builders, `ui!` and `rsx!`. A new widget or
 hook needs all three, with a test or a docs example for each.
