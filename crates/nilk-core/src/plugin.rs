@@ -125,7 +125,9 @@ impl<'de> serde::Deserialize<'de> for Bytes {
                 Ok(Bytes(out))
             }
         }
-        d.deserialize_bytes(V)
+        // Not deserialize_bytes: ciborium reads only byte strings that fit
+        // its 4 KiB scratch buffer that way.
+        d.deserialize_byte_buf(V)
     }
 }
 
@@ -513,5 +515,14 @@ mod tests {
         // A list of numbers decodes too.
         let list = encode(&vec![4u8, 5]).unwrap();
         assert_eq!(decode::<Bytes>(&list).unwrap(), Bytes(vec![4, 5]));
+        // A photo's worth, inside a struct.
+        #[derive(Serialize, serde::Deserialize, PartialEq, Debug)]
+        struct Image {
+            bytes: Bytes,
+        }
+        let big = Image {
+            bytes: Bytes((0..3_000_000).map(|i| i as u8).collect()),
+        };
+        assert_eq!(decode::<Image>(&encode(&big).unwrap()).unwrap(), big);
     }
 }

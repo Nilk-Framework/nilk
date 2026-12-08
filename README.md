@@ -46,10 +46,12 @@ build = 1                    # versionCode / CFBundleVersion
 
 [android]
 min_sdk = 24
+permissions = []             # <uses-permission>s, like "android.permission.CAMERA"
 
 [ios]
 deployment_target = "15.0"
 team_id = ""                 # for running on an iPhone
+info = {}                    # Info.plist entries, like NSCameraUsageDescription
 ```
 
 There are no Gradle or Xcode files to maintain. Each build generates them
@@ -215,6 +217,10 @@ First-party plugins (in `plugins/`; `examples/plugins` uses them all):
 | `nilk-haptics` | Impacts, selection ticks, success / warning / error |
 | `nilk-url-launcher` | Open links in the browser or the app that handles them |
 | `nilk-share` | The system share sheet, for text and links |
+| `nilk-permissions` | Check and request the camera, microphone, photos, location, notifications |
+| `nilk-secure-storage` | Secrets: encrypted with an Android Keystore key, or in the iOS Keychain |
+| `nilk-image-picker` | Pick photos or take one with the camera, as upright, scaled JPEGs |
+| `nilk-notifications` | Local notifications, now or scheduled, and their taps |
 
 The Rust side calls native methods through a `Channel` and gets typed
 results; arguments and results are any serde types:
@@ -263,8 +269,9 @@ class NilkBatteryPlugin : NilkPlugin {
   and `nil`. A Rust struct is a map of its fields, a tuple a list.
 - Native code runs on the main thread, and has the current activity
   (`host.activity`) or the view controller to present from
-  (`host.viewController`). Android plugins also get activity results and
-  permission results.
+  (`host.viewController`). Android plugins also get activity results,
+  permission results and the activity's intents (`onNewIntent`: the launch
+  intent, then notification taps and links).
 - The crate's `Cargo.toml` tells `cargo nilk` what to build in:
 
   ```toml
@@ -272,12 +279,18 @@ class NilkBatteryPlugin : NilkPlugin {
   class = "com.example.nilk_battery.NilkBatteryPlugin"  # sources in android/
   dependencies = ["androidx.core:core-ktx:1.13.1"]      # Gradle
   permissions = ["android.permission.BATTERY_STATS"]
+  application = ['<receiver android:name="com.example.nilk_battery.Low" />']  # in <application>
 
   [package.metadata.nilk.plugin.ios]
   class = "NilkBatteryPlugin"                           # sources in ios/
   frameworks = ["CoreHaptics"]
   info = { NSCameraUsageDescription = "Takes photos" }  # Info.plist
   ```
+
+  Each Info.plist entry, the plugins' and the app's (`[ios] info` in
+  `Nilk.toml`), defines a Swift flag `NILK_INFO_<key>`: code that App Store
+  review only allows with a purpose string can be built only when there is
+  one (`#if NILK_INFO_NSCameraUsageDescription`).
 
 - Tests run against a mock of the native side:
 

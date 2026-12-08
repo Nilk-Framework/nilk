@@ -1,0 +1,29 @@
+[package]
+name = "nilk-image-picker"
+description = "Pick photos from the library or take one with the camera, from Nilk apps."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+keywords = ["mobile", "android", "ios", "nilk", "camera"]
+categories = ["gui"]
+readme = "README.md"
+
+[dependencies]
+nilk.workspace = true
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+nilk-test.workspace = true
+
+[package.metadata.nilk.plugin.android]
+class = "dev.nilk.plugins.imagepicker.ImagePickerPlugin"
+# Where the camera app writes the photo it takes.
+application = [
+    '<provider android:name="dev.nilk.plugins.imagepicker.CaptureProvider" android:authorities="${applicationId}.nilk.image_picker" android:exported="false" android:grantUriPermissions="true" />',
+]
+
+[package.metadata.nilk.plugin.ios]
+class = "NilkImagePickerPlugin"
+frameworks = ["PhotosUI"]

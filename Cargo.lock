@@ -948,6 +948,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nilk-image-picker"
+version = "0.0.10"
+dependencies = [
+ "nilk",
+ "nilk-test",
+ "serde",
+]
+
+[[package]]
 name = "nilk-ios"
 version = "0.0.10"
 dependencies = [
@@ -996,6 +1005,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "nilk-notifications"
+version = "0.0.10"
+dependencies = [
+ "nilk",
+ "nilk-test",
+ "serde",
+]
+
+[[package]]
+name = "nilk-permissions"
+version = "0.0.10"
+dependencies = [
+ "nilk",
+ "nilk-test",
+ "serde",
+]
+
+[[package]]
 name = "nilk-plugins-demo"
 version = "0.0.10"
 dependencies = [
@@ -1005,11 +1032,24 @@ dependencies = [
  "nilk-device-info",
  "nilk-haptics",
  "nilk-http",
+ "nilk-image-picker",
  "nilk-ios",
+ "nilk-notifications",
+ "nilk-permissions",
+ "nilk-secure-storage",
  "nilk-share",
  "nilk-storage",
  "nilk-test",
  "nilk-url-launcher",
+ "serde",
+]
+
+[[package]]
+name = "nilk-secure-storage"
+version = "0.0.10"
+dependencies = [
+ "nilk",
+ "nilk-test",
  "serde",
 ]
 

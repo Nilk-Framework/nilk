@@ -37,6 +37,10 @@ pub struct App {
 pub struct Android {
     #[serde(default = "default_min_sdk")]
     pub min_sdk: u32,
+    /// `<uses-permission>`s the app needs, beside its plugins' ones, like
+    /// "android.permission.CAMERA".
+    #[serde(default)]
+    pub permissions: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,6 +50,10 @@ pub struct Ios {
     pub deployment_target: String,
     #[serde(default)]
     pub team_id: String,
+    /// Info.plist entries, like `NSCameraUsageDescription`; they win over
+    /// the plugins' ones.
+    #[serde(default)]
+    pub info: std::collections::BTreeMap<String, String>,
 }
 
 fn default_version() -> String {
@@ -67,6 +75,7 @@ impl Default for Android {
     fn default() -> Self {
         Android {
             min_sdk: default_min_sdk(),
+            permissions: Vec::new(),
         }
     }
 }
@@ -76,6 +85,7 @@ impl Default for Ios {
         Ios {
             deployment_target: default_deployment_target(),
             team_id: String::new(),
+            info: Default::default(),
         }
     }
 }
@@ -155,5 +165,17 @@ mod tests {
         assert!(err.contains("versoin"), "{err}");
         let low = "[app]\nname = \"Hi\"\nid = \"a.b\"\n[android]\nmin_sdk = 21\n";
         assert!(Config::parse(low).is_err());
+    }
+
+    #[test]
+    fn app_permissions_and_info() {
+        let c = Config::parse(
+            "[app]\nname = \"Hi\"\nid = \"a.b\"\n\
+             [android]\npermissions = [\"android.permission.CAMERA\"]\n\
+             [ios]\ninfo = { NSCameraUsageDescription = \"Scans notes\" }\n",
+        )
+        .unwrap();
+        assert_eq!(c.android.permissions, ["android.permission.CAMERA"]);
+        assert_eq!(c.ios.info["NSCameraUsageDescription"], "Scans notes");
     }
 }

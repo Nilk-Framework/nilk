@@ -18,6 +18,8 @@ nilk-test = {{nilk_test_dep}}
 class = "{{kotlin_package}}.{{class}}"
 # dependencies = ["androidx.core:core-ktx:1.13.1"]
 # permissions = ["android.permission.VIBRATE"]
+# Elements inside the manifest's <application>:
+# application = ['<receiver android:name="{{kotlin_package}}.Receiver" android:exported="false" />']
 
 [package.metadata.nilk.plugin.ios]
 # Conforms to NilkPlugin; its sources are in ios/.

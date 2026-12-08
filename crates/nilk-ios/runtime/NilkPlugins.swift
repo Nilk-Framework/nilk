@@ -95,14 +95,19 @@ enum NilkPlugins {
     private static var plugins: [String: NilkPlugin] = [:]
     static let host = NilkPluginHost()
 
+    /// Creates the plugins, once. Called by the app delegate as launch
+    /// finishes.
+    static func load() {
+        guard plugins.isEmpty else { return }
+        for plugin in NilkGeneratedPlugins.create() {
+            plugins[plugin.channel] = plugin
+            plugin.attach(host)
+        }
+    }
+
     /// Called by the scene delegate before Rust starts.
     static func install() {
-        if plugins.isEmpty {
-            for plugin in NilkGeneratedPlugins.create() {
-                plugins[plugin.channel] = plugin
-                plugin.attach(host)
-            }
-        }
+        load()
         nilk_plugins_init(invokeFromRust)
     }
 

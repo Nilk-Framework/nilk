@@ -22,6 +22,10 @@ members = [
     "plugins/clipboard",
     "plugins/haptics",
     "plugins/url-launcher",
+    "plugins/permissions",
+    "plugins/secure-storage",
+    "plugins/image-picker",
+    "plugins/notifications",
     "plugins/share",
     "plugins/http",
 ]
@@ -50,6 +54,10 @@ nilk-device-info = { path = "plugins/device-info", version = "0.0.10" }
 nilk-clipboard = { path = "plugins/clipboard", version = "0.0.10" }
 nilk-haptics = { path = "plugins/haptics", version = "0.0.10" }
 nilk-url-launcher = { path = "plugins/url-launcher", version = "0.0.10" }
+nilk-permissions = { path = "plugins/permissions", version = "0.0.10" }
+nilk-secure-storage = { path = "plugins/secure-storage", version = "0.0.10" }
+nilk-image-picker = { path = "plugins/image-picker", version = "0.0.10" }
+nilk-notifications = { path = "plugins/notifications", version = "0.0.10" }
 nilk-share = { path = "plugins/share", version = "0.0.10" }
 
 log = "0.4.35"

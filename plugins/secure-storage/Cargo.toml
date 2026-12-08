@@ -1,0 +1,25 @@
+[package]
+name = "nilk-secure-storage"
+description = "Storage for secrets in Nilk apps: the Android Keystore and the iOS Keychain."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+keywords = ["mobile", "android", "ios", "nilk", "plugin"]
+categories = ["gui"]
+readme = "README.md"
+
+[dependencies]
+nilk.workspace = true
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+nilk-test.workspace = true
+
+[package.metadata.nilk.plugin.android]
+class = "dev.nilk.plugins.securestorage.SecureStoragePlugin"
+
+[package.metadata.nilk.plugin.ios]
+class = "NilkSecureStoragePlugin"
+frameworks = ["Security"]

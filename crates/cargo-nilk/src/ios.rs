@@ -104,10 +104,11 @@ fn generate(project: &Project, runtime: &Path, out: &Path) -> Result<()> {
     let name = project.project_name();
     let build_number = app.build.to_string();
     let sources = out.join("Sources");
-    let (frameworks, info) = crate::plugins::ios(&project.plugins, &sources)?;
+    let parts = crate::plugins::ios(&project.plugins, &ios.info, &sources)?;
     let vars = [
-        ("frameworks", frameworks.as_str()),
-        ("info", info.as_str()),
+        ("frameworks", parts.frameworks.as_str()),
+        ("info", parts.info.as_str()),
+        ("conditions", parts.conditions.as_str()),
         ("project", name.as_str()),
         ("app_id", app.id.as_str()),
         (

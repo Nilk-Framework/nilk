@@ -35,6 +35,7 @@ fn shows_what_the_plugins_answer() {
     native.on("nilk.clipboard", "get_text", |()| Ok(Some("hi")));
     native.on("nilk.haptics", "impact", |_: String| Ok(()));
     native.on("nilk.url_launcher", "launch", |_: String| Ok(true));
+    native.on("nilk.permissions", "request", |_: String| Ok("limited"));
 
     let mut app = TestApp::new(App::new());
     app.settle();
@@ -45,9 +46,15 @@ fn shows_what_the_plugins_answer() {
     app.press_button("Paste");
     app.press_button("Heavy");
     app.press_button("Open nilk.dev");
+    app.press_button("Location");
     app.settle();
     let tree = app.tree();
     assert!(tree.contains("Clipboard: hi"), "{tree}");
     assert!(tree.contains("Link: opened"), "{tree}");
+    assert!(tree.contains("Permissions: Location: Limited"), "{tree}");
+    assert_eq!(
+        native.args::<String>("nilk.permissions", "request"),
+        ["location"]
+    );
     assert_eq!(native.args::<String>("nilk.haptics", "impact"), ["heavy"]);
 }

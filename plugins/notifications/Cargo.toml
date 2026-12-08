@@ -1,0 +1,34 @@
+[package]
+name = "nilk-notifications"
+description = "Local notifications, now or scheduled, and their taps, from Nilk apps."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+keywords = ["mobile", "android", "ios", "nilk", "notifications"]
+categories = ["gui"]
+readme = "README.md"
+
+[dependencies]
+nilk.workspace = true
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+nilk-test.workspace = true
+
+[package.metadata.nilk.plugin.android]
+class = "dev.nilk.plugins.notifications.NotificationsPlugin"
+permissions = [
+    "android.permission.POST_NOTIFICATIONS",
+    # Scheduled notifications are set again after a restart.
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+]
+application = [
+    '<receiver android:name="dev.nilk.plugins.notifications.AlarmReceiver" android:exported="false" />',
+    '<receiver android:name="dev.nilk.plugins.notifications.BootReceiver" android:exported="true"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter></receiver>',
+]
+
+[package.metadata.nilk.plugin.ios]
+class = "NilkNotificationsPlugin"
+frameworks = ["UserNotifications"]

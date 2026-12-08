@@ -1,3 +1,18 @@
 [app]
 name = "Nilk plugins"
 id = "dev.nilk.plugins"
+
+# For nilk-permissions: what the app may ask for.
+[android]
+permissions = [
+    "android.permission.CAMERA",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.READ_MEDIA_IMAGES",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.POST_NOTIFICATIONS",
+]
+
+[ios]
+info = { NSCameraUsageDescription = "Shows how Nilk asks for the camera", NSMicrophoneUsageDescription = "Shows how Nilk asks for the microphone", NSPhotoLibraryUsageDescription = "Shows how Nilk asks for photos", NSLocationWhenInUseUsageDescription = "Shows how Nilk asks for the location" }

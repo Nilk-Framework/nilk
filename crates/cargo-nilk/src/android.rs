@@ -368,12 +368,13 @@ fn generate(project: &Project, sdk: &Sdk, runtime: &Path, out: &Path) -> Result<
     let app_name = files::kotlin_str(&app.name);
     let version = files::kotlin_str(&app.version);
     let java = out.join("app/src/main/java");
-    let (dependencies, permissions) = plugins::android(&project.plugins, &java)?;
+    let parts = plugins::android(&project.plugins, &project.config.android.permissions, &java)?;
     let mut vars = vars.to_vec();
     vars.push(("app_name", app_name.as_str()));
     vars.push(("version", version.as_str()));
-    vars.push(("dependencies", dependencies.as_str()));
-    vars.push(("permissions", permissions.as_str()));
+    vars.push(("dependencies", parts.dependencies.as_str()));
+    vars.push(("permissions", parts.permissions.as_str()));
+    vars.push(("application", parts.application.as_str()));
 
     for (path, bytes) in ANDROID_TEMPLATES {
         let dest = out.join(path);

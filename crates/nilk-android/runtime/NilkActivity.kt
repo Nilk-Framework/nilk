@@ -21,6 +21,8 @@ class NilkActivity : Activity() {
         System.loadLibrary(libraryName())
         // Before Rust starts: plugins may be called during the first render.
         NilkPlugins.attach(this)
+        // The launch intent, once: a recreated activity gets it again.
+        if (savedInstanceState == null) NilkPlugins.onNewIntent(intent)
         // A first guess at the window size; the root view reports the real
         // one from its first measure pass, before anything is drawn.
         val m = resources.displayMetrics
@@ -96,6 +98,12 @@ class NilkActivity : Activity() {
     override fun onLowMemory() {
         super.onLowMemory()
         NilkEvents.inRust { nativeMemoryWarning() }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        NilkPlugins.onNewIntent(intent)
     }
 
     @Deprecated("Deprecated in Java")
