@@ -1,0 +1,34 @@
+# Device info
+
+`nilk-device-info` reports the device's model, maker and operating system.
+
+```toml
+[dependencies]
+nilk-device-info = "0.0.11"
+```
+
+```rust
+#[component]
+fn About() -> Widget {
+    let info = use_resource((), |()| nilk_device_info::get());
+    match info.state() {
+        ResourceState::Ready(d) => ui! {
+            Text("{d.manufacturer} {d.model}, {d.os} {d.os_version}")
+        },
+        _ => ui! { Text("…") },
+    }
+}
+```
+
+`get()` returns a `DeviceInfo`:
+
+| Field | |
+|---|---|
+| `os` | `"android"` or `"ios"`. |
+| `os_version` | Like `"14"` or `"18.2"`. |
+| `sdk_int` | Android's API level (`Build.VERSION.SDK_INT`). `None` on iOS. |
+| `model` | Like `"Pixel 8"`. On iOS the hardware identifier, like `"iPhone16,1"`. |
+| `manufacturer` | Like `"Google"`. `"Apple"` on iOS. |
+| `is_physical_device` | `false` on an emulator or simulator. |
+
+Channel `nilk.device_info`.

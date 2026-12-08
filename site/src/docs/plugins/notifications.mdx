@@ -1,0 +1,78 @@
+# Notifications
+
+`nilk-notifications` shows local notifications, now or at a set time, and
+tells the app when the user taps one.
+
+```toml
+[dependencies]
+nilk-notifications = "0.0.11"
+nilk-permissions = "0.0.11"
+```
+
+```rust
+use std::time::Duration;
+use nilk_notifications::Notification;
+use nilk_permissions::Permission;
+
+async fn remind() -> Result<(), nilk::plugin::PluginError> {
+    nilk_permissions::request(Permission::Notifications).await?;
+    let reminder = Notification::new(1, "Water the plants", "It's been a week")
+        .payload("plants");
+    nilk_notifications::schedule_in(&reminder, Duration::from_secs(3600)).await
+}
+
+#[component]
+fn App() -> Widget {
+    let mut opened = use_signal(|| None::<String>);
+    // Started while rendering, so it stops when App unmounts.
+    use_hook(|| nilk_notifications::on_tap(move |tap| opened.set(tap.payload)));
+    ui! {
+        Column(children: [
+            Button(label: "Remind me in an hour", on_pressed: move |_| {
+                spawn_then(remind(), |r| {
+                    if let Err(e) = r {
+                        nilk::log::warn!("couldn't schedule: {e}");
+                    }
+                });
+            }),
+            if let Some(p) = opened() { Text("Opened from the {p} reminder") },
+        ])
+    }
+}
+```
+
+| Function | |
+|---|---|
+| `show(&notification)` | Shows it now. |
+| `schedule_at(&notification, time)` | Shows it at a `SystemTime` (now, if that has passed). |
+| `schedule_in(&notification, duration)` | Shows it once a `Duration` has passed. |
+| `cancel(id)` | Removes a notification, scheduled or shown. |
+| `cancel_all()` | Removes all the app's notifications. |
+| `pending()` | The ids of the scheduled notifications not shown yet. |
+| `on_tap(\|tap\| ..)` | Calls the closure on the UI thread with each tap. Returns a `TaskHandle`. |
+| `taps()` | The taps as an async stream. |
+
+`Notification::new(id, title, body)` makes a notification. Showing or
+scheduling one with the id of another replaces it. `.payload(text)` sets
+text the app gets back in the `Tap` (`tap.id`, `tap.payload`), such as the
+id of what the notification is about.
+
+The tap that launched the app is delivered too, once something listens:
+start `on_tap` in a component that mounts at launch.
+
+## Permission
+
+The app must be allowed to notify first, with
+`nilk_permissions::request(Permission::Notifications)`. Without it, `show`
+and the schedule functions fail with the code `not_allowed`. On Android,
+the plugin declares `POST_NOTIFICATIONS` itself.
+
+## Android
+
+- Scheduled notifications can come a few minutes late: the system batches
+  alarms to save battery. (Exact alarms need a permission the user grants
+  in the settings.)
+- Scheduled notifications are set again after the phone restarts.
+- Some Android skins, Xiaomi's MIUI for one, don't start an app that isn't
+  running for its alarm unless the user allows it to autostart. On those
+  phones a scheduled notification may not appear while the app is closed.

@@ -1,0 +1,276 @@
+# Widgets
+
+These are the widgets that show something or take input. Layout widgets
+are on the [Layout](/docs/layout) page, and colours, text styles and
+decorations on [Styling](/docs/styling).
+
+Each widget has a builder and a `ui!` form, and both emit the same native
+operations. A required argument comes first, without a name:
+`Text("Hi")`, `Image::network(url, height: 200)`.
+
+## Text
+
+```rust
+#[component]
+fn Headline(title: String, unread: u32) -> Widget {
+    ui! {
+        Column(spacing: 4, children: [
+            Text(
+                "{title}",
+                style: TextStyle::new().font_size(20).font_weight(FontWeight::BOLD),
+                max_lines: 2,
+                overflow: TextOverflow::Ellipsis,
+            ),
+            Text::rich(TextSpan::new().text("You have ").children([
+                TextSpan::new()
+                    .text(format!("{unread} new"))
+                    .style(TextStyle::new().font_weight(FontWeight::BOLD)),
+                TextSpan::new().text(" messages"),
+            ])),
+        ])
+    }
+}
+```
+
+- In `ui!`, a string argument is formatted like `format!`, so
+  `Text("Hi {name}")` interpolates. In builders, use `text!("Hi {name}")`
+  or `Text::new(string)`.
+- Other arguments: `text_align` (`TextAlign::Left`, `Right`, `Center`,
+  `Justify`, `Start`, `End`), `soft_wrap`, and `text_width_basis`.
+- Text is measured by the platform's own text engine (`StaticLayout` on
+  Android, `sizeThatFits:` on iOS).
+
+## Button
+
+```rust
+#[component]
+fn SaveButton(valid: bool) -> Widget {
+    ui! {
+        Button(
+            label: "Save",
+            on_pressed: valid.then(|| EventHandler::new(|_: PressEvent| nilk::log::info!("saved"))),
+        )
+    }
+}
+```
+
+`Button` is the platform's own button. It takes `label`, `on_pressed` (or
+`on_press`, the React Native name) and `enabled`.
+
+Every `on_*` argument in Nilk takes a closure, an `EventHandler`, or an
+`Option<EventHandler>`. `EventHandler::new(closure)` turns a closure into
+one. `None` removes the handler. On a `Button`, no handler
+also disables it, as in Flutter.
+
+## GestureDetector
+
+`GestureDetector` makes any widget respond to touches:
+
+```rust
+#[component]
+fn Draggable() -> Widget {
+    let mut x = use_signal(|| 0.0f32);
+    let mut taps = use_signal(|| 0);
+    ui! {
+        GestureDetector(
+            on_tap: move |_| taps += 1,
+            on_pan_update: move |d: DragEvent| x += d.delta.dx,
+            child: Padding(
+                padding: EdgeInsets::only(x(), 0, 0, 0),
+                child: Text("Tapped {taps} times"),
+            ),
+        )
+    }
+}
+```
+
+| Handler | Receives |
+|---|---|
+| `on_tap`, `on_double_tap`, `on_long_press` | `TapEvent`, with `local_position` |
+| `on_pan_start`, `on_pan_update`, `on_pan_end` | `DragEvent`, with `local_position`, `delta` (the movement since the last update) and `velocity` (set on end) |
+
+A `GestureDetector` takes every touch in its bounds that its children don't
+handle, like Flutter's `HitTestBehavior.opaque`. Once a pan starts it keeps
+the touch from any scroll view around it. Nested detectors don't compete:
+there is no gesture arena beyond that.
+
+## TextField
+
+`TextField` is **controlled**: it shows `value`, and what the user types
+arrives in `on_changed`. Keep the text in a signal.
+
+```rust
+#[component]
+fn Login() -> Widget {
+    let mut email = use_signal(String::new);
+    let mut password = use_signal(String::new);
+    ui! {
+        Column(spacing: 12, children: [
+            TextField(
+                value: email(),
+                on_changed: move |s| email.set(s),
+                decoration: InputDecoration::new().hint_text("Email"),
+                keyboard_type: TextInputType::EmailAddress,
+                text_input_action: TextInputAction::Next,
+            ),
+            TextField(
+                value: password(),
+                on_changed: move |s| password.set(s),
+                on_submitted: move |_| nilk::log::info!("sign in"),
+                decoration: InputDecoration::new().hint_text("Password"),
+                obscure_text: true,
+            ),
+        ])
+    }
+}
+```
+
+- `keyboard_type`: `TextInputType::Text`, `Multiline`, `Number`, `Phone`,
+  `EmailAddress` and others.
+- `text_input_action`: the return key, `TextInputAction::Done`, `Go`,
+  `Next`, `Search`, `Send` or `Newline`. `on_submitted` fires when it is
+  pressed.
+- Also `max_lines` and `enabled`.
+- Nilk never echoes the text the field just reported back to it, so the
+  cursor and the keyboard's composing state stay put. If you change the
+  value (to upper-case it, say), the field gets the new value. If you
+  ignore an edit, the field goes back to your value.
+
+Not supported yet: a `TextEditingController`, a focus API, and
+`InputDecoration` styling beyond `hint_text`. On iOS, `max_lines` is
+ignored (a `UITextField` has one line) and `TextInputAction::Next` doesn't
+move the focus.
+
+## Image
+
+```rust
+#[component]
+fn Cover(url: String) -> Widget {
+    ui! {
+        Column(children: [
+            Image::asset("logo.png", width: 96),
+            Image::network(
+                url,
+                height: 200,
+                fit: BoxFit::Cover,
+                placeholder: Center(child: Text("Loading…")),
+                error_builder: |e| Text(e),
+            ),
+        ])
+    }
+}
+```
+
+- `Image::asset("logo.png")` reads `assets/logo.png` in your app's folder.
+  The build packages that folder into the APK and the iOS bundle.
+- `Image::network(url)` loads off the UI thread through a memory cache and
+  a disk cache.
+- `fit`: `BoxFit::Fill`, `Contain`, `Cover`, `FitWidth`, `FitHeight` or
+  `None`.
+- Until it loads, an image has no natural size. Give it a `width` or
+  `height` (or both) so the layout doesn't jump. Once loaded it is one
+  logical pixel per image pixel, as in Flutter, scaled down to fit.
+- `placeholder` is shown until the image loads, and `error_builder` if it
+  fails, both over the image's box.
+
+On Android, images are decoded at no more than the view's size. On iOS
+they are decoded at full size, and asset images have no `@2x` variants.
+
+## Scrolling
+
+Content taller than the screen goes in a `SingleChildScrollView` or a
+`ListView`. Both scroll natively, with the platform's physics and scroll
+bars.
+
+### SingleChildScrollView
+
+One child, laid out at its full size and scrolled. Use it for forms and
+other content of known length; it scrolls a focused text field into view.
+
+```rust
+#[component]
+fn Form() -> Widget {
+    let scroll = use_scroll_controller();
+    ui! {
+        SingleChildScrollView(
+            controller: scroll.clone(),
+            padding: EdgeInsets::all(24),
+            child: Column(spacing: 12, children: [
+                for i in 0..20 { Text("Field {i}") },
+                Button(label: "Back to top", on_pressed: move |_| scroll.animate_to(0.0)),
+            ]),
+        )
+    }
+}
+```
+
+It takes `scroll_direction` (`Axis::Vertical` by default), `padding` and
+`controller`.
+
+### ListView
+
+`ListView` builds only the items near the screen, so it handles long
+lists. Give it `item_count` and an `item_builder`:
+
+```rust
+#[component]
+fn Feed() -> Widget {
+    let mut posts = use_signal(|| (0..50).collect::<Vec<u32>>());
+    ui! {
+        ListView::separated(
+            item_count: posts.with(|p| p.len()),
+            item_builder: move |i| Padding(
+                padding: EdgeInsets::all(16),
+                child: Text(format!("Post {}", posts.with(|p| p[i]))),
+            ),
+            separator_builder: |_| SizedBox(height: 1),
+            on_end_reached: move |_| posts.update(|p| {
+                let n = p.len() as u32;
+                p.extend(n..n + 50);
+            }),
+        )
+    }
+}
+```
+
+- `ListView::builder(..)` has no separators; `ListView::separated(..)`
+  adds `separator_builder`. `ListView::new().children(..)` (or
+  `ListView(children: [..])`) takes a fixed list.
+- `on_end_reached` fires once per item count when the end comes within
+  `end_reached_threshold` of the screen: load the next page there.
+- `item_extent` fixes the height of every item, which is fastest.
+  Otherwise items are measured as they are built, and estimated before
+  that (`estimated_item_extent` sets the first estimate).
+- `cache_extent` (250 by default) is how far past the screen items are
+  built. Also `scroll_direction`, `padding` and `controller`.
+
+Rows are **recycled**: an item that scrolls in reuses the native views of
+one that scrolled out. State kept inside an item belongs to its row, so
+keep per-item state in your app (in a signal indexed by item) rather than
+in the item's component. There is no `reverse` and no sticky headers yet.
+
+### ScrollController
+
+`use_scroll_controller()` returns a `ScrollController` for either kind of
+scroll view. It lives as long as the component, so there is nothing to
+dispose.
+
+| | |
+|---|---|
+| `offset()` | The scroll position. Reactive. |
+| `max_scroll_extent()` | How far it can scroll. Reactive. |
+| `has_clients()` | Whether it is attached to a scroll view. |
+| `jump_to(offset)` | Scrolls at once. |
+| `animate_to(offset)` | Scrolls with the platform's animation. |
+
+## The keyboard
+
+The software keyboard isn't part of the window metrics yet, so it can cover
+fields near the bottom of the screen. Put forms in a
+`SingleChildScrollView`, which scrolls the focused field into view.
+
+## React Native names
+
+The `rsx!` syntax adds React Native-style widgets: `View`, `TextInput` and
+`FlatList`. They are the same native widgets under other names, and are
+covered in [Coming from React Native](/docs/from-react-native).

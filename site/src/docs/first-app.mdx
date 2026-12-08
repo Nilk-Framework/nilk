@@ -1,0 +1,122 @@
+# Your first app
+
+## Create it
+
+```sh
+cargo nilk new my_app
+cd my_app
+```
+
+`cargo nilk new` makes a working counter app with a test. Options:
+`--name "My App"` (shown under the icon), `--id com.example.my_app` (the
+Android application id and iOS bundle id).
+
+```
+my_app/
+├── Cargo.toml      # an ordinary library crate
+├── Nilk.toml       # how the app is packaged: name, id, version, platforms
+├── src/lib.rs      # the app
+└── tests/app.rs    # a test that runs the app on the mock backend
+```
+
+There are no Gradle or Xcode files to keep up: every build generates them
+into `target/nilk/`.
+
+## The code
+
+```rust
+use nilk::prelude::*;
+
+#[component]
+pub fn App() -> Widget {
+    let mut count = use_signal(|| 0);
+    ui! {
+        SafeArea(child: Center(child: Column(spacing: 12, children: [
+            Text("Count: {count}", style: TextStyle::new().font_size(24)),
+            Button(label: "+1", on_pressed: move |_| count += 1),
+        ])))
+    }
+}
+
+#[cfg(target_os = "android")]
+nilk_android::export_app!(App);
+
+#[cfg(target_os = "ios")]
+nilk_ios::export_app!(App);
+```
+
+- `#[component]` turns a function into a component: a widget with its own
+  state. See [Components](/docs/components).
+- `use_signal` creates state. Pressing the button changes `count`, and only
+  the text that reads it updates. See [State and hooks](/docs/state).
+- `ui!` describes the screen in Flutter style. The same UI can be written
+  with plain builders or in React Native style: see
+  [Three ways to write UI](/docs/syntaxes).
+- `export_app!` creates the entry points Android and iOS call to start the
+  app.
+
+The crate builds as a `cdylib` (loaded by the Android app), a `staticlib`
+(linked into the iOS app) and an `rlib` (for tests). `nilk-android` and
+`nilk-ios` are only dependencies on their own platform.
+
+## Run it on Android
+
+Connect a phone with USB debugging on (or start an emulator), then:
+
+```sh
+cargo nilk run android
+```
+
+This builds the Rust library for the phone's ABI, generates and builds the
+Android project, installs the app, launches it and shows its log. A debug
+build then watches your files: save an edit to the `ui!` block and the
+running app updates in place, keeping its state (see
+[Hot reload](/docs/hot-reload)).
+
+Write to that log with `nilk::log::info!(..)` and the other `log`
+macros: `nilk` re-exports the `log` crate.
+
+First time on a phone? See [Platforms and devices](/docs/platforms) for
+USB debugging, and the extra settings Xiaomi phones need.
+
+## Run it on iOS
+
+On a Mac, with a simulator booted (`open -a Simulator`):
+
+```sh
+cargo nilk run ios
+```
+
+For an iPhone, set your team id in `Nilk.toml`, then
+`cargo nilk build ios` and open the Xcode project it prints.
+
+## Test it on your computer
+
+```sh
+cargo test
+```
+
+The test runs the app on Nilk's mock backend: no device or emulator.
+
+```rust
+use my_app::App;
+use nilk_test::TestApp;
+
+#[test]
+fn counts_presses() {
+    let mut app = TestApp::new(App::new());
+    assert!(app.tree().contains("Count: 0"));
+    app.press_button("+1");
+    assert!(app.tree().contains("Count: 1"));
+}
+```
+
+See [Testing](/docs/testing) for what else `TestApp` does.
+
+## Next
+
+- [Three ways to write UI](/docs/syntaxes): builders, `ui!` and `rsx!`.
+- [Layout](/docs/layout) and [Widgets](/docs/widgets): what screens are
+  made of.
+- [CLI and Nilk.toml](/docs/cli): release builds, other devices, app
+  settings.

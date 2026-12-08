@@ -1,0 +1,81 @@
+# Installation
+
+Nilk apps are ordinary Rust crates. Building them for a phone needs the
+platform's tools as well: the Android SDK and NDK for Android, Xcode for
+iOS. `cargo nilk doctor` checks all of it and says how to install what's
+missing.
+
+## The CLI
+
+```sh
+cargo install cargo-nilk
+cargo nilk doctor
+```
+
+`cargo-nilk` adds `cargo nilk` to Cargo: it creates apps, builds them,
+installs them on a device and hot-reloads them. See
+[CLI and Nilk.toml](/docs/cli) for every command.
+
+## Rust
+
+Nilk needs Rust **1.100** or newer (edition 2024). Install it with
+[rustup](https://rustup.rs), then add the targets for the platforms you
+build for:
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android   # Android phones, emulators
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim       # iPhones, Apple-silicon simulators
+```
+
+`cargo nilk doctor` lists any target that's missing, with the command to
+add it.
+
+## Android
+
+Builds work on Linux, macOS and Windows. You need:
+
+- **JDK 17 or newer.** `JAVA_HOME` is used if it is set, else `java` on the
+  `PATH`.
+- **The Android SDK**, with platform `android-36`. Nilk finds it through
+  `ANDROID_HOME`, or in the default place (`~/Android/Sdk` on Linux,
+  `~/Library/Android/sdk` on macOS). Android Studio installs it, or use the
+  command-line tools' `sdkmanager`.
+- **An NDK**, for example:
+
+  ```sh
+  sdkmanager "ndk;27.1.12297006"
+  ```
+
+  The newest installed NDK is used, or the one in `ANDROID_NDK_HOME`.
+  `cargo nilk` links with it directly; you don't need `cargo-ndk`.
+
+You don't need Gradle: each generated project has the Gradle wrapper.
+
+## iOS
+
+iOS builds need a Mac with Apple silicon:
+
+- **Xcode 16 or later**, with its command-line tools
+  (`xcode-select --install`).
+- **XcodeGen**, which turns the generated project spec into an Xcode
+  project:
+
+  ```sh
+  brew install xcodegen
+  ```
+
+- For a real iPhone, an Apple developer team id in `Nilk.toml` (see
+  [CLI and Nilk.toml](/docs/cli)). The simulator doesn't need one.
+
+Only the `aarch64-apple-ios-sim` simulator target is built, so simulators
+on Intel Macs aren't supported.
+
+## Check everything
+
+```sh
+cargo nilk doctor
+```
+
+It checks the Rust targets, the Android SDK, NDK and `adb`, the JDK, and on
+macOS Xcode and XcodeGen. Each problem comes with the command that fixes
+it. Next: [Your first app](/docs/first-app).

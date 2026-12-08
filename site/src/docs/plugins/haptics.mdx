@@ -1,0 +1,41 @@
+# Haptics
+
+`nilk-haptics` gives haptic feedback: taps, selection ticks, and success,
+warning and error patterns.
+
+```toml
+[dependencies]
+nilk-haptics = "0.0.11"
+```
+
+```rust
+use nilk_haptics::{Impact, Notification};
+
+#[component]
+fn LikeButton() -> Widget {
+    let mut liked = use_signal(|| false);
+    ui! {
+        Button(label: if liked() { "Liked" } else { "Like" }, on_pressed: move |_| {
+            liked.set(!liked());
+            nilk_haptics::impact(Impact::Light);
+        })
+    }
+}
+
+fn saved() {
+    nilk_haptics::notification(Notification::Success);
+}
+```
+
+| Function | |
+|---|---|
+| `impact(Impact::Light \| Medium \| Heavy)` | A tap, as when something snaps into place. |
+| `selection()` | A light tick, as when a picker moves to the next value. |
+| `notification(Notification::Success \| Warning \| Error)` | A pattern saying something succeeded, needs attention, or failed. |
+
+Unlike other plugins, these don't return futures: call them from event
+handlers and they return at once. Failures are logged, since haptics are
+optional.
+
+On Android they use the system's haptic feedback, which the user can turn
+off in the settings. On iOS they use the feedback generators.

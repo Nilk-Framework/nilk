@@ -1,0 +1,190 @@
+# Coming from React Native
+
+Nilk's `rsx!` macro is JSX-like markup, with React Native's core
+components and `StyleSheet!`. Components are functions, state is hooks,
+and a re-render updates only what changed. The differences: it's Rust, the
+views are the platform's own with no JavaScript bridge, and layout follows
+Flutter's rules rather than Yoga's.
+
+```rust
+#[component]
+fn Counter() -> Widget {
+    let mut count = use_signal(|| 0);
+    rsx! {
+        <View style={styles.container}>
+            <Text style={styles.label}>"Count: {count}"</Text>
+            <Button label="+1" on_press={move |_| count += 1} />
+        </View>
+    }
+}
+
+StyleSheet! {
+    styles {
+        container: { gap: 12, padding: 16 },
+        label: { font_size: 20, font_weight: FontWeight::BOLD },
+        separator: { height: 1, background_color: Colors::GREY },
+    }
+}
+```
+
+## At a glance
+
+| React Native | Nilk |
+|---|---|
+| `function Counter() { .. }` | `#[component] fn Counter() -> Widget { .. }` |
+| `const [n, setN] = useState(0)` | `let mut n = use_signal(\|\| 0)`; read `n()`, write `n.set(1)` or `n += 1` |
+| `useMemo`, `useEffect` | `use_memo`, `use_effect` (no dependency arrays: what they read is tracked) |
+| `useContext`, `<Ctx.Provider>` | `use_context::<T>()`, `provide_context(value)` |
+| props | function arguments: `<Greeting name="Ada" />` |
+| `{cond && <X />}`, `items.map(..)` | `if cond { <X /> }`, `for item in items { <Row /> }` |
+| `key={id}` | `key={id}` |
+| `fetch` + `useEffect` | `use_resource(deps, \|d\| async move { .. })` with [nilk-http](/docs/plugins/http) |
+| `AsyncStorage` | [nilk-storage](/docs/plugins/storage) |
+| React Navigation stack | [`Navigator`](/docs/navigation) |
+| Fast Refresh | [Hot reload](/docs/hot-reload) of `rsx!` and `StyleSheet!` blocks |
+| Jest + Testing Library | [`nilk-test`](/docs/testing): `cargo test`, no device |
+
+See [State and hooks](/docs/state) and [Components](/docs/components) for
+the details.
+
+## Syntax
+
+- `<Name attr={expr} />` calls a builder: `Name::new().attr(expr)`. Every
+  Nilk widget and component works, not only the React Native ones.
+  `<Image::network(url) height={40} />` calls a named constructor.
+- Attribute names are snake_case: `on_press`, `secure_text_entry`.
+- A string attribute is interpolated: `label="Hi {name}"`. A bare
+  attribute means `true`: `<TextInput secure_text_entry />`.
+- Text goes inside `<Text>`, quoted: `<Text>"Hi {name}"</Text>` or
+  `<Text>{label}</Text>`. Text anywhere else is a compile error, as in
+  React Native.
+- Several root elements make a fragment.
+- Mistakes are reported on the exact token: a mismatched closing tag, a
+  misspelled attribute (rustc suggests the right one), a misspelled style
+  property.
+
+## View
+
+`View` is a flex container. It lays its children out in a column, or in a
+row with `flex_direction: FlexDirection::Row`, and takes its padding,
+margin, background and border from its `Style`.
+
+One difference matters: **`align_items` defaults to `Center`**, as in
+Flutter's `Column`, not `Stretch`. Set `align_items: AlignItems::Stretch`
+for React Native's behaviour.
+
+## Text
+
+`<Text style={..}>` takes a `Style` (its text properties apply) or a
+`TextStyle`. Nested `<Text>` for mixed styles is written with
+`Text::rich` and `TextSpan`s; see [Widgets](/docs/widgets#text).
+
+## TextInput
+
+`TextInput` is controlled: give it `value` and update it in
+`on_change_text`.
+
+```rust
+#[component]
+fn Search() -> Widget {
+    let mut query = use_signal(String::new);
+    rsx! {
+        <TextInput
+            value={query()}
+            on_change_text={move |s| query.set(s)}
+            on_submit_editing={move |s: String| nilk::log::info!("search {s}")}
+            placeholder="Search"
+            return_key_type={TextInputAction::Search}
+        />
+    }
+}
+```
+
+It also takes `secure_text_entry`, `keyboard_type`
+(`TextInputType::EmailAddress` and so on), `editable` and
+`number_of_lines`. Nilk never echoes the text back to the field, so the
+cursor doesn't jump.
+
+## FlatList
+
+```rust
+#[derive(Clone, PartialEq)]
+struct Todo {
+    id: u32,
+    title: String,
+}
+
+#[component]
+fn Todos(todos: Vec<Todo>) -> Widget {
+    rsx! {
+        <Expanded>
+            <FlatList
+                data={todos}
+                render_item={|todo: &Todo, _| <Text key={todo.id}>"{todo.title}"</Text>}
+                item_separator={|_| <View style={styles.separator} />}
+                on_end_reached={|_| nilk::log::info!("load more")}
+            />
+        </Expanded>
+    }
+}
+
+```
+
+- `data` is an `Rc<[T]>`; any `Vec<T>` converts.
+- There is no `keyExtractor`: put `key={..}` on the row.
+- A `FlatList` needs a bounded height. Put it in `<Expanded>`, or give it a
+  sized parent. `flex: 1` on the list itself isn't supported.
+- Also `horizontal`, `on_end_reached_threshold`, `estimated_item_size` and
+  `controller`.
+- Rows are recycled, like `FlashList`: keep per-row state in your data.
+
+## StyleSheet
+
+`StyleSheet!` declares named `Style`s once, like `StyleSheet.create`.
+Property names are snake_case and values are Rust expressions:
+
+```rust
+StyleSheet! {
+    sheet {
+        card: {
+            padding: 16,
+            margin_vertical: 8,
+            background_color: Colors::WHITE,
+            border_radius: 12,
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::SpaceBetween,
+        },
+    }
+}
+```
+
+The full list of properties is on the [Styling](/docs/styling#stylesheet)
+page. Differences:
+
+- One `Style` per element, not arrays (`style={[a, b]}`).
+- No percentages, `position: absolute`, `flexWrap` or shadows. Use the
+  Flutter-style widgets for those: `Stack` and `Positioned`, `Wrap`,
+  `BoxDecoration`. They work in `rsx!` too:
+  `<Stack><Positioned top={8} right={8}>..</Positioned></Stack>`.
+
+## Pressable
+
+There is no `Pressable` or `TouchableOpacity`. Wrap anything in a
+`GestureDetector`:
+
+```rust
+#[component]
+fn TappableRow(title: String) -> Widget {
+    rsx! {
+        <GestureDetector on_tap={move |_| nilk::log::info!("tapped")}>
+            <Text>"{title}"</Text>
+        </GestureDetector>
+    }
+}
+```
+
+## Mixing styles
+
+`rsx!`, Flutter-style `ui!` and plain builders produce the same widgets
+and mix freely: a component written in one can be used from the others.
+See [Three ways to write UI](/docs/syntaxes).

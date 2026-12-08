@@ -1,0 +1,96 @@
+# Plugins
+
+A plugin gives Rust code access to a platform API: storage, the camera,
+notifications. It is an ordinary crate with a Rust API and the native code
+behind it, in Kotlin and Swift.
+
+## Using a plugin
+
+Add it to your app's `[dependencies]`:
+
+```toml
+[dependencies]
+nilk = "0.0.11"
+nilk-storage = "0.0.11"
+```
+
+That's all. `cargo nilk build` and `cargo nilk run` find the plugins among
+your dependencies and build their native code into the app: Kotlin sources,
+Gradle dependencies, manifest entries and permissions on Android; Swift
+sources, frameworks and Info.plist entries on iOS.
+
+Plugin functions return futures. Run them in a task, with `use_resource`,
+`spawn_then` or any of the [async](/docs/async) tools:
+
+```rust
+#[component]
+fn Theme() -> Widget {
+    let theme = use_resource((), |()| nilk_storage::get::<String>("theme"));
+    let label = match theme.state() {
+        ResourceState::Ready(Some(t)) => t,
+        ResourceState::Ready(None) => "system".to_string(),
+        ResourceState::Loading => "…".to_string(),
+        ResourceState::Failed(e) => format!("error: {e}"),
+    };
+    ui! {
+        Column(children: [
+            Text("Theme: {label}"),
+            Button(label: "Dark", on_pressed: move |_| {
+                spawn_then(nilk_storage::set("theme", &"dark"), move |_| theme.refetch());
+            }),
+        ])
+    }
+}
+```
+
+## Errors
+
+A failed call returns a `PluginError` with a `code` and a `message`. Its
+`Display` is `code: message`. Codes every plugin can return:
+
+| Code | |
+|---|---|
+| `unimplemented` | The native side has no such method. |
+| `decode` | The result wasn't the type Rust expected. |
+| `no_platform` | There is no native side: in a host test without a [mock](/docs/testing#plugins). |
+
+Each plugin's page lists its own codes, such as `not_allowed` or
+`no_camera`.
+
+## Permissions and Info.plist
+
+Some plugins need the app to declare what it uses. Declare it in your
+app's `Nilk.toml`:
+
+```toml
+[android]
+permissions = ["android.permission.CAMERA"]
+
+[ios]
+info = { NSCameraUsageDescription = "Scans receipts into your notes" }
+```
+
+Plugins add the entries they always need by themselves. A plugin's page
+says what you have to add.
+
+## First-party plugins
+
+They are versioned with Nilk, in the same repository.
+
+| Crate | |
+|---|---|
+| [`nilk-storage`](/docs/plugins/storage) | Key-value storage of any serde value. |
+| [`nilk-secure-storage`](/docs/plugins/secure-storage) | Secrets, in the Android Keystore or the iOS Keychain. |
+| [`nilk-http`](/docs/plugins/http) | HTTP requests, with JSON. |
+| [`nilk-permissions`](/docs/plugins/permissions) | Check and request runtime permissions. |
+| [`nilk-image-picker`](/docs/plugins/image-picker) | Pick photos, or take one with the camera. |
+| [`nilk-notifications`](/docs/plugins/notifications) | Local notifications, now or scheduled, and their taps. |
+| [`nilk-device-info`](/docs/plugins/device-info) | The device's model, maker and OS. |
+| [`nilk-clipboard`](/docs/plugins/clipboard) | Copy and paste text. |
+| [`nilk-haptics`](/docs/plugins/haptics) | Haptic feedback. |
+| [`nilk-url-launcher`](/docs/plugins/url-launcher) | Open links in the browser or another app. |
+| [`nilk-share`](/docs/plugins/share) | The system share sheet. |
+
+The `examples/plugins` app in the repository uses them all.
+
+To make your own, see [Writing a plugin](/docs/plugins/writing).

@@ -1,0 +1,99 @@
+# HTTP
+
+`nilk-http` makes HTTP requests, with JSON bodies. It is pure Rust: TLS is
+rustls with the Mozilla root certificates, the same on every platform. It
+has no native code, and needs no setup (the app template already has
+Android's `INTERNET` permission).
+
+```toml
+[dependencies]
+nilk-http = "0.0.11"
+serde = { version = "1", features = ["derive"] }
+```
+
+```rust
+#[derive(Clone, Deserialize)]
+struct Note {
+    id: u32,
+    title: String,
+}
+
+#[derive(Serialize)]
+struct NewNote<'a> {
+    title: &'a str,
+}
+
+async fn notes() -> Result<Vec<Note>, nilk_http::Error> {
+    nilk_http::get("https://example.com/notes")
+        .header("Authorization", "Bearer …")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+}
+
+async fn add(title: &str) -> Result<(), nilk_http::Error> {
+    nilk_http::post("https://example.com/notes")
+        .json(&NewNote { title })
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(())
+}
+
+#[component]
+fn Notes() -> Widget {
+    let notes = use_resource((), |()| notes());
+    match notes.state() {
+        ResourceState::Loading => ui! { Text("Loading…") },
+        ResourceState::Failed(e) => ui! { Text("Couldn't load: {e}") },
+        ResourceState::Ready(notes) => ui! {
+            Column(children: [for n in notes { Text("{n.title}") }])
+        },
+    }
+}
+```
+
+## Requests
+
+`get`, `post`, `put`, `patch` and `delete` take a URL;
+`request(method, url)` takes any method. Then:
+
+| | |
+|---|---|
+| `.header(name, value)` | Adds a header. Several with the same name are all sent. |
+| `.json(&value)` | A JSON body, with `Content-Type: application/json`. |
+| `.body(bytes)` | A raw body. Set `Content-Type` yourself. |
+| `.timeout(duration)` | How long the whole request may take. 30 seconds by default. |
+| `.send().await` | Sends it, and reads the whole response. |
+
+## Responses
+
+A `Response` has `status`, `headers` (names in lower case) and `body`
+(bytes), and:
+
+| | |
+|---|---|
+| `ok()` | Whether the status is 2xx. |
+| `header(name)` | The first header with that name, in any case. |
+| `text()` | The body as a `String`. |
+| `json::<T>()` | The body parsed as JSON. |
+| `error_for_status()` | The response, or an error if the status is 400 or more. |
+
+A request does not fail on a 4xx or 5xx status by itself: call
+`error_for_status()`, or check `status`.
+
+## Errors
+
+An `Error` has a `kind`, a `message` and, for `Status` errors, the
+`status`:
+
+| `ErrorKind` | |
+|---|---|
+| `InvalidUrl` | The URL could not be parsed. |
+| `Network` | No connection, a DNS or TLS failure, a reset connection. |
+| `Timeout` | The request took longer than its timeout. |
+| `Status` | `error_for_status()` on a status of 400 or more. The message holds the start of the body. |
+| `Body` | JSON of the wrong shape, text that isn't UTF-8, or a request body that could not be encoded. |
+
+Responses are read whole, into memory: there is no streaming yet.

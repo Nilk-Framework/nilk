@@ -1,0 +1,138 @@
+import { Styles } from "./Styles";
+
+# Components
+
+A component is a function marked `#[component]` that returns a `Widget`.
+Its arguments are its props. The macro generates a builder with the same
+name, so you use a component exactly like a built-in widget, in any of the
+three syntaxes.
+
+<Styles
+  label="Defining and using a component"
+  builders={`
+#[component]
+fn Stepper(label: String, #[props(default = 1)] step: i32, on_change: EventHandler<i32>) -> Widget {
+    let mut value = use_signal(|| 0);
+    Row::new()
+        .spacing(8)
+        .children(widgets![
+            text!("{label}: {value}"),
+            Button::new().label("+").on_pressed(move |_| {
+                value += step;
+                on_change.call(value());
+            }),
+        ])
+        .into()
+}
+
+// Using it:
+Stepper::new().label("Guests").step(2).on_change(|n| nilk::log::info!("{n} guests"))`}
+  flutter={`
+#[component]
+fn Stepper(label: String, #[props(default = 1)] step: i32, on_change: EventHandler<i32>) -> Widget {
+    let mut value = use_signal(|| 0);
+    ui! {
+        Row(spacing: 8, children: [
+            Text("{label}: {value}"),
+            Button(label: "+", on_pressed: move |_| {
+                value += step;
+                on_change.call(value());
+            }),
+        ])
+    }
+}
+
+// Using it:
+ui! { Stepper(label: "Guests", step: 2, on_change: |n| nilk::log::info!("{n} guests")) }`}
+  rn={`
+#[component]
+fn Stepper(label: String, #[props(default = 1)] step: i32, on_change: EventHandler<i32>) -> Widget {
+    let mut value = use_signal(|| 0);
+    rsx! {
+        <Row spacing={8}>
+            <Text>"{label}: {value}"</Text>
+            <Button label="+" on_press={move |_| {
+                value += step;
+                on_change.call(value());
+            }} />
+        </Row>
+    }
+}
+
+// Using it:
+rsx! { <Stepper label="Guests" step={2} on_change={|n| nilk::log::info!("{n} guests")} /> }`}
+/>
+
+## Props
+
+Each argument of the function is a prop.
+
+- **Required props** are the plain ones (`label: String` above). A missing
+  one is a compile error that names it: "missing required prop `label` for
+  component `Stepper`". The builder tracks them in its type, so this holds
+  in every syntax.
+- **Optional props**:
+  - `Option<T>`: set it with a plain value (`hint: "Optional"`), or leave it
+    out for `None`;
+  - `#[props(default)]`: `Default::default()` when not set;
+  - `#[props(default = expr)]`: `expr` when not set;
+  - `child: Widget` and `children: Vec<Widget>` (see below).
+- **Strings**: a `String` prop takes anything `Into<String>`, so in `ui!`
+  and `rsx!` it takes interpolated text: `label: "Guests ({count})"`.
+- **Event handlers**: an `EventHandler<T>` prop takes a closure, the way
+  `on_pressed` does. Call it with `on_change.call(value)`.
+- Props must be `Clone + PartialEq`. `key` and `new` are reserved names.
+
+## Children
+
+```rust
+#[component]
+fn Card(title: String, children: Vec<Widget>) -> Widget {
+    ui! {
+        Container(padding: EdgeInsets::all(16), child: Column(spacing: 8, children: [
+            Text(title, style: TextStyle::new().font_weight(FontWeight::BOLD)),
+            {children},
+        ]))
+    }
+}
+
+#[component]
+fn Frame(child: Widget) -> Widget {
+    ui! { Padding(padding: EdgeInsets::all(8), child: {child}) }
+}
+
+// Using them:
+ui! {
+    Card(title: "Today", children: [
+        Text("Water the plants"),
+        Frame(child: Text("Call Sam")),
+    ])
+}
+```
+
+In `rsx!`, elements between the tags go to `child` or `children`:
+`<Card title="Today"><Text>"Water the plants"</Text></Card>`.
+
+## When a component re-renders
+
+A component renders once when it mounts, then again only when:
+
+- a signal or memo it **read while rendering** changed, or
+- its parent re-rendered and passed props that are not equal (`!=`) to the
+  previous ones.
+
+Everything else in the tree is left alone. `Widget` and `EventHandler`
+props never compare equal, so a component that takes them re-renders with
+its parent. After rendering, Nilk diffs the new output against the old and
+sends only the changes to the native views.
+
+## Lifecycle of a component
+
+- **Mount**: the first render, then its native views are created, then its
+  effects run.
+- **Update**: re-render, diff, patch the native views.
+- **Unmount**: its native views are removed, its effect cleanups run, and
+  the signals and memos it created are freed. Tasks it started are
+  cancelled (see [Async](/docs/async)).
+
+Components can't be generic yet.

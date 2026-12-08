@@ -1,0 +1,95 @@
+# CLI and Nilk.toml
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `cargo nilk new <dir>` | Creates an app: a counter, with a test. `--name`, `--id`, `--nilk-path`. |
+| `cargo nilk run android` | Builds the connected device's ABI, installs, launches, then shows the app's log. Debug builds then watch your files for [hot reload](/docs/hot-reload). |
+| `cargo nilk build android` | Builds an APK, for `arm64-v8a` and `x86_64` by default. |
+| `cargo nilk run ios` | macOS: builds for the simulator, then installs and launches on the booted one. |
+| `cargo nilk build ios` | macOS: builds for devices and the simulator, and generates an Xcode project to open (to run on an iPhone). |
+| `cargo nilk doctor` | Checks the tools a build needs and says how to install what's missing. |
+| `cargo nilk plugin new <dir>` | Creates a [plugin](/docs/plugins/writing) crate: Rust, Kotlin and Swift sides, and mock tests. |
+
+### Options
+
+| Option | Commands | |
+|---|---|---|
+| `--release` | `build`, `run` | An optimized build. Android release APKs are debug-signed for now. |
+| `--app <dir>` | `build`, `run` | The app to build. By default, the nearest directory (this one or a parent) with a `Nilk.toml`. |
+| `--abi <list>` | `build android` | Comma-separated: `arm64-v8a`, `x86_64`, `armeabi-v7a`, `x86`. |
+| `--device <serial>` | `run android` | Which device, when several are connected (`adb devices`). |
+| `--no-logs` | `run android` | Don't show the app's log after launching. |
+| `--no-watch` | `run android` | Don't watch the sources for hot reload. |
+| `--nilk-path <dir>` | `new`, `plugin new` | Depend on a local Nilk checkout instead of crates.io. |
+
+## Generated projects
+
+Each build generates the native projects into
+`target/nilk/<crate>/android` and `target/nilk/<crate>/ios`, with the Kotlin
+and Swift shell taken from the `nilk-android` and `nilk-ios` crates the app
+depends on, so the native side always matches the Rust side. Don't edit
+them: they're rewritten on every build. Files that didn't change are left
+alone, so Gradle and Xcode stay incremental.
+
+Assets in the app's `assets/` folder are packaged on both platforms, for
+`Image::asset("logo.png")`.
+
+## Nilk.toml
+
+`Nilk.toml` sits next to the app's `Cargo.toml` and says how to package it.
+Only `[app]` `name` and `id` are required.
+
+```toml
+[app]
+name = "My App"              # shown under the icon
+id = "com.example.my_app"    # Android applicationId, iOS bundle id
+version = "0.1.0"            # shown in the store
+build = 1                    # Android versionCode, iOS CFBundleVersion: raise it for every upload
+
+[android]
+min_sdk = 24                 # 24 or more
+permissions = ["android.permission.CAMERA"]
+
+[ios]
+deployment_target = "15.0"
+team_id = "ABCDE12345"       # your Apple team id: for running on an iPhone
+info = { NSCameraUsageDescription = "Scans receipts into your notes" }
+```
+
+| Key | Default | |
+|---|---|---|
+| `app.name` | (required) | The name under the icon. |
+| `app.id` | (required) | Reverse-DNS, two or more parts of letters, digits and `_`, each starting with a letter: `com.example.my_app`. |
+| `app.version` | `"0.1.0"` | The version users see. |
+| `app.build` | `1` | The build number. |
+| `android.min_sdk` | `24` | The lowest Android API level; Nilk needs 24 (Android 7.0). |
+| `android.permissions` | `[]` | `<uses-permission>`s the app needs beside its plugins' ones. |
+| `ios.deployment_target` | `"15.0"` | The lowest iOS version. |
+| `ios.team_id` | `""` | Your Apple developer team id. Not needed for the simulator. |
+| `ios.info` | `{}` | Info.plist entries, such as the purpose strings iOS shows when asking for a permission. They win over plugins' entries. |
+
+Unknown keys are an error, so a typo doesn't go unnoticed.
+
+### Permissions and purpose strings
+
+Plugins declare what they always need (`nilk-notifications` declares
+Android's `POST_NOTIFICATIONS`, for example). Permissions that depend on
+what the app does are the app's to declare: which ones it asks for with
+[nilk-permissions](/docs/plugins/permissions), and the purpose strings iOS
+shows in the prompt.
+
+On iOS, each `info` key also defines a Swift compilation flag
+`NILK_INFO_<key>`. Plugins use it to build code that App Store review only
+allows with a purpose string (the camera, photos, location) only when the
+app has one.
+
+## Inside the Nilk repository
+
+Run the CLI from source with `cargo run -p cargo-nilk -- nilk <command>`,
+and pick an example with `--app`:
+
+```sh
+cargo run -p cargo-nilk -- nilk run android --app examples/todo
+```

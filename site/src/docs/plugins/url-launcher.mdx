@@ -1,0 +1,31 @@
+# URL launcher
+
+`nilk-url-launcher` opens a URL in the browser, or in the app that handles
+it: `https:`, `mailto:`, `tel:`, `geo:` and app links.
+
+```toml
+[dependencies]
+nilk-url-launcher = "0.0.11"
+```
+
+```rust
+#[component]
+fn Help() -> Widget {
+    let mut failed = use_signal(|| false);
+    ui! {
+        Column(children: [
+            Button(label: "Email support", on_pressed: move |_| {
+                spawn_then(nilk_url_launcher::launch("mailto:help@example.com"), move |r| {
+                    failed.set(!matches!(r, Ok(true)));
+                });
+            }),
+            if failed() { Text("No email app on this phone.") },
+        ])
+    }
+}
+```
+
+`launch(url)` returns `true` if the URL was opened, and `false` if no app
+on the device handles it.
+
+Channel `nilk.url_launcher`.

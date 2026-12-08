@@ -1,0 +1,130 @@
+# How Nilk works
+
+Nilk is a Rust UI runtime that drives the platform's own views. Your app
+is a Rust library; a thin Kotlin or Swift shell starts it and forwards
+events to it. There is no JavaScript, no web view and no canvas.
+
+```text
+ your app (Rust)
+   │  #[component] fns, ui! / rsx! / builders, hooks
+   ▼
+ nilk-core ── signals ── virtual tree ── diff ── layout (Taffy)
+   │  operations: create_node, set_prop, insert_child, set frame, ...
+   ▼
+ Backend ── nilk-android (JNI → Android views)
+         └─ nilk-ios     (objc2 → UIKit)
+```
+
+## The crates
+
+| Crate | |
+|---|---|
+| `nilk` | What apps depend on: re-exports, the prelude, the macros. |
+| `nilk-core` | Signals, hooks, components, the virtual tree and diff, layout, tasks, plugins. Never touches a platform API. |
+| `nilk-macros` | `ui!`, `rsx!`, `StyleSheet!`, `text!` and `#[component]`. |
+| `nilk-syntax` | The parser for `ui!` and `rsx!`, shared by the macros and hot reload. |
+| `nilk-hot` | The hot reload patch format. |
+| `nilk-android` | The Android backend, and the Kotlin shell (`NilkActivity`). |
+| `nilk-ios` | The iOS backend, and the Swift shell (`AppDelegate`, `SceneDelegate`). |
+| `nilk-test` | The mock backend and `TestApp`. |
+| `cargo-nilk` | The CLI. |
+
+## An update, step by step
+
+```text
+ native event ──► VirtualDom::handle_event ──► handler writes signals
+                                                   │ marks readers dirty
+                                                   ▼
+               Backend::request_flush (once) ──► platform main loop
+                                                   │
+ VirtualDom::flush: task results → memos → dirty components (parents first)
+                    → diff → layout → ops → effects
+                    → repeat while effects changed state
+```
+
+1. A tap reaches Rust through one entry point per platform.
+2. The handler writes signals. Each write marks the components that read
+   that signal dirty. Nothing renders yet.
+3. The first write asks the platform for one flush, on its main loop.
+4. The flush re-renders only the dirty components, parents first, diffs
+   their new trees against the old, lays out what changed, and sends the
+   resulting operations to the backend.
+5. Effects run after the views are updated.
+
+## Signals
+
+- Values live in thread-local generational arenas, so a `Signal<T>` is a
+  `Copy` handle: an index and a generation. The UI runtime is
+  single-threaded; tasks run elsewhere and send results back.
+- Reading a signal while a component, memo or effect runs subscribes it.
+  Dependencies are rebuilt on every run, so branches are tracked
+  correctly.
+- Memos are lazy, and notify their readers only when their value changes.
+- What a component creates while rendering belongs to it, and is freed
+  when it unmounts.
+
+## Components and the diff
+
+- A component re-renders when a signal it read changed, or when its parent
+  re-rendered and its props are not equal (`PartialEq`).
+- Nodes of the same kind, key and component are patched in place: props,
+  text and listeners. Otherwise the new node replaces the old.
+- Children without keys are matched by their common prefix and suffix.
+  Keyed children use a longest-increasing-subsequence diff, so moving one
+  item is one `insert_child`, the fewest moves possible.
+- Event handlers stay in Rust, in a table keyed by node and event. A
+  re-render swaps the closure there; the native side only hears that a
+  listener was added or removed.
+
+## Layout
+
+Layout runs in Rust with [Taffy](https://github.com/DioxusLabs/taffy),
+following Flutter's box constraints. Text and native controls are measured
+by the platform (`StaticLayout` on Android, `sizeThatFits:` on iOS), and
+the measurements are cached. Layout-only widgets such as `Padding` and
+`Row` create no native view; native views just receive their frames.
+
+`ListView` builds only the rows near the screen, and reuses the native
+views of rows that scroll out for rows that scroll in.
+
+## The backend
+
+Everything native goes through one trait. The mock backend in `nilk-test`
+implements it too, which is why apps can be tested without a device.
+
+```text
+// The main methods; the others have defaults.
+fn create_node(&mut self, id: NodeId, kind: NodeKind);
+fn set_prop(&mut self, node: NodeId, name: &str, value: &PropValue);
+fn set_style_prop(&mut self, node: NodeId, prop: &StyleProp);
+fn set_text(&mut self, node: NodeId, text: &str);
+fn insert_child(&mut self, parent: NodeId, child: NodeId, index: usize);
+fn remove_child(&mut self, parent: NodeId, child: NodeId);
+fn set_frame(&mut self, node: NodeId, frame: Rect);
+fn measure_text(&mut self, text: &TextLayout, max_width: Option<f32>) -> Size;
+fn measure_node(&mut self, node: NodeId, max_width: Option<f32>) -> Size;
+fn set_event_handler(&mut self, node: NodeId, event: EventKind, enabled: bool);
+fn destroy_node(&mut self, node: NodeId);
+fn mount_root(&mut self, node: NodeId);
+fn request_flush(&mut self);
+```
+
+The mock backend checks every operation against a model of the native
+tree, so an invalid sequence fails a test.
+
+## Threads and safety
+
+- All UI work runs on the main thread. On iOS, every entry point gets a
+  `MainThreadMarker`, so UIKit calls from another thread don't compile.
+- Async tasks run on a Tokio pool. Their results are posted back to the
+  main thread and applied at the start of the next flush.
+- Every entry point from Kotlin or Swift runs inside a guard that catches
+  panics and logs them, so a panic never unwinds into native code.
+- Every `unsafe` block carries a `// SAFETY:` comment.
+
+## Plugins
+
+A plugin call is encoded as CBOR and sent to the plugin's Kotlin or Swift
+class by channel name, on the main thread. The answer comes back by call
+id, and resolves the Rust future. Events go the other way and are
+delivered at the next flush. See [Writing a plugin](/docs/plugins/writing).

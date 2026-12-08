@@ -1,0 +1,181 @@
+# Layout
+
+Nilk computes layout in Rust, using [Taffy](https://github.com/DioxusLabs/taffy).
+It follows Flutter's rules: **constraints go down, sizes go up, and parents
+place their children**. Native views only get the frames that result.
+
+- Text and native controls are measured by the platform, and the core
+  caches those measurements.
+- Layout-only widgets (`Padding`, `Row`, `Center`, `SizedBox` and so on)
+  create no native view.
+
+All sizes are logical pixels: dp on Android and points on iOS. Any setter
+that takes a size accepts integers or floats: `width: 40` and
+`width: 40.5` both work.
+
+```rust
+#[component]
+fn ProfileCard(name: String) -> Widget {
+    ui! {
+        Container(
+            margin: EdgeInsets::symmetric(16, 8),
+            padding: EdgeInsets::all(16),
+            decoration: BoxDecoration::new()
+                .color(Colors::WHITE)
+                .border_radius(BorderRadius::circular(12)),
+            child: Row(spacing: 12, children: [
+                SizedBox(width: 48, height: 48, child: Container(color: Colors::TEAL)),
+                Expanded(child: Column(
+                    cross_axis_alignment: CrossAxisAlignment::Start,
+                    children: [
+                        Text("{name}", style: TextStyle::new().font_weight(FontWeight::BOLD)),
+                        Text("Online", style: TextStyle::new().color(Colors::GREY)),
+                    ],
+                )),
+                Text("›"),
+            ]),
+        )
+    }
+}
+```
+
+## Rows and columns
+
+`Row` lays its children out horizontally and `Column` vertically. Both are
+`Flex` widgets and take the same arguments:
+
+| Argument | Default | |
+|---|---|---|
+| `children` | | The children, in order. |
+| `main_axis_alignment` | `Start` | How the children share the space along the axis: `Start`, `End`, `Center`, `SpaceBetween`, `SpaceAround`, `SpaceEvenly`. |
+| `cross_axis_alignment` | `Center` | Where the children sit across the axis: `Start`, `End`, `Center`, `Stretch`, `Baseline`. |
+| `main_axis_size` | `Max` | `Max` fills the space along the axis; `Min` shrinks to the children. |
+| `spacing` | `0` | A gap between neighbouring children. |
+
+A row's children get unbounded width, as in Flutter. A child that should
+take the remaining space goes in `Expanded`:
+
+- `Expanded(flex: 2, child: ..)` takes a share of the space left after the
+  fixed children. `flex` (default 1) sets how big a share.
+- `Flexible(flex: 1, fit: FlexFit::Loose, child: ..)` is the same, but its
+  child may be smaller than its share. `FlexFit::Tight` makes it
+  `Expanded`.
+- `Spacer()` is an empty `Expanded`: `Row(children: [Text("a"), Spacer(), Text("b")])`
+  pushes the two texts to the edges.
+
+## Boxes
+
+| Widget | Arguments | What it does |
+|---|---|---|
+| `Padding` | `padding`, `child` | Insets the child by an `EdgeInsets`. |
+| `Center` | `child` | Centres the child, and is as large as it may be. |
+| `Align` | `alignment`, `child` | Places the child at an `Alignment`, such as `Alignment::TOP_RIGHT`. |
+| `SizedBox` | `width`, `height`, `child` | A fixed size, in either axis or both. `SizedBox::expand()` fills the space; `SizedBox::shrink()` is zero by zero. With no child it is a gap. |
+| `AspectRatio` | `aspect_ratio`, `child` | Sizes the child to a width-to-height ratio. |
+| `Container` | `child`, `padding`, `margin`, `color`, `decoration`, `width`, `height`, `alignment`, `constraints` | Padding, margin, size, constraints, alignment and decoration in one widget, as in Flutter. |
+| `SafeArea` | `child`, `left`, `top`, `right`, `bottom`, `minimum` | Insets the child out of the status bar, notch and gesture areas. Each side can be switched off; `minimum` is an `EdgeInsets` it always keeps. |
+
+`Container(constraints: BoxConstraints::new(..))` sets minimum and maximum
+sizes. `BoxConstraints::tight(size)` allows exactly one size, and
+`BoxConstraints::loose(size)` anything up to it.
+
+`Alignment` has the nine constants `TOP_LEFT`, `TOP_CENTER`, `TOP_RIGHT`,
+`CENTER_LEFT`, `CENTER`, `CENTER_RIGHT`, `BOTTOM_LEFT`, `BOTTOM_CENTER` and
+`BOTTOM_RIGHT`. `Alignment::new(x, y)` takes any point, where -1 is the
+left or top edge and 1 the right or bottom.
+
+## Stack
+
+`Stack` paints its children on top of one another, the first at the
+bottom. A child wrapped in `Positioned` is placed against the stack's
+edges; the others are placed by the stack's `alignment` (default
+`TOP_LEFT`).
+
+```rust
+#[component]
+fn Avatar(unread: u32) -> Widget {
+    ui! {
+        Stack(children: [
+            SizedBox(width: 56, height: 56, child: Container(color: Colors::INDIGO)),
+            if unread > 0 {
+                Positioned(right: 0, top: 0, child: Container(
+                    padding: EdgeInsets::symmetric(6, 2),
+                    decoration: BoxDecoration::new()
+                        .color(Colors::RED)
+                        .border_radius(BorderRadius::circular(8)),
+                    child: Text("{unread}", style: TextStyle::new().color(Colors::WHITE)),
+                ))
+            },
+        ])
+    }
+}
+```
+
+- `Positioned` takes `left`, `top`, `right`, `bottom`, `width` and
+  `height`. `Positioned::fill()` sets all four edges to 0.
+- `Stack(fit: ..)` says how the non-positioned children are sized:
+  `StackFit::Loose` (the default) lets them be smaller than the stack,
+  `Expand` makes them fill it, and `Passthrough` gives them the stack's own
+  constraints.
+- A stack is as large as its largest non-positioned child.
+
+## Wrap
+
+`Wrap` lays its children out in a row and starts a new run when the row is
+full, like a paragraph of chips:
+
+```rust
+#[component]
+fn Tags(tags: Vec<String>) -> Widget {
+    ui! {
+        Wrap(spacing: 8, run_spacing: 8, children: [
+            for tag in tags {
+                Container(
+                    padding: EdgeInsets::symmetric(10, 4),
+                    decoration: BoxDecoration::new()
+                        .color(Colors::BLUE.with_opacity(0.15))
+                        .border_radius(BorderRadius::circular(12)),
+                    child: Text("{tag}"),
+                )
+            },
+        ])
+    }
+}
+```
+
+It also takes `direction` (`Axis::Horizontal` or `Axis::Vertical`),
+`alignment` and `run_alignment` (`WrapAlignment`, with the same values as
+`MainAxisAlignment`), and `cross_axis_alignment`.
+
+## Painting
+
+These widgets change how a child looks but not its size:
+
+- `Opacity(opacity: 0.5, child: ..)`.
+- `DecoratedBox(decoration: BoxDecoration::new()..., child: ..)` paints a
+  decoration behind the child. See [Styling](/docs/styling#decoration).
+- `ClipRRect(border_radius: BorderRadius::circular(8), child: ..)` clips
+  the child to a rounded rectangle.
+
+## Window size and safe area
+
+`use_window()` returns the window's `WindowMetrics`, which have `size`
+(width and height), `scale` (physical pixels per logical pixel) and
+`safe_area` (an `EdgeInsets`). `use_safe_area()` returns just the safe
+area. Both are reactive: a component that reads them re-renders when the
+device rotates or the window is resized.
+
+```rust
+#[component]
+fn Grid() -> Widget {
+    let columns = if use_window().size.width > 600.0 { 3 } else { 2 };
+    ui! { Text("{columns} columns") }
+}
+```
+
+## Differences from Flutter
+
+- There are no `LayoutBuilder`, `IntrinsicHeight`, `FittedBox` or
+  `Transform` widgets yet.
+- Everything is laid out in Rust, so a layout bug is a Rust bug: the host
+  tests can check layout without a device (see [Testing](/docs/testing)).

@@ -3,6 +3,7 @@ import { Phone } from "@/components/Phone";
 import { CodeSwitcher } from "@/components/CodeSwitcher";
 import { RustCode } from "@/components/RustCode";
 import { COUNTER, STYLES, type StyleId } from "@/components/samples";
+import { docsUrl } from "@/docs/nav";
 import { ThemeToggle } from "@/components/ThemeToggle";
 
 // The counter in each style, highlighted once at build time.
@@ -49,7 +50,7 @@ const COMING_FROM: { id: string; title: string; guide: string; preview?: boolean
   {
     id: "react-native",
     title: "Coming from React Native?",
-    guide: "/docs/from-react-native",
+    guide: docsUrl("from-react-native"),
     rows: [
       { from: "<View>", to: "<View>", anchor: "view" },
       { from: "<Text>", to: "<Text>", anchor: "text" },
@@ -61,10 +62,10 @@ const COMING_FROM: { id: string; title: string; guide: string; preview?: boolean
   {
     id: "flutter",
     title: "Coming from Flutter?",
-    guide: "/docs/from-flutter",
+    guide: docsUrl("from-flutter"),
     rows: [
       { from: "Container", to: "Container", anchor: "container" },
-      { from: "ListView.builder", to: "ListView::builder", anchor: "listview-builder" },
+      { from: "ListView.builder", to: "ListView::builder", anchor: "listviewbuilder" },
       { from: "GestureDetector", to: "GestureDetector", anchor: "gesturedetector" },
       { from: "TextField", to: "TextField", anchor: "textfield" },
       { from: "setState(() => n++)", to: "n += 1", anchor: "setstate" },
@@ -100,6 +101,7 @@ export default function Home() {
             <a href="#features">Features</a>
             <a href="#coming-from">Coming from</a>
             <a href="#status">Status</a>
+            <a href={docsUrl("")}>Docs</a>
           </nav>
           <ThemeToggle />
         </div>

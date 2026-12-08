@@ -1,0 +1,168 @@
+# Styling
+
+Nilk has no CSS. A widget is styled by its arguments: a `TextStyle` for
+text, a `BoxDecoration` for boxes, and `EdgeInsets` for padding and
+margins. The React Native syntax adds `StyleSheet!`, which sets the same
+things with React Native names.
+
+## Colours
+
+`Color` is a 32-bit ARGB value, as in Flutter.
+
+| | |
+|---|---|
+| `Colors::BLUE`, `Colors::WHITE`, .. | Named colours: `TRANSPARENT`, `BLACK`, `WHITE`, `RED`, `PINK`, `PURPLE`, `INDIGO`, `BLUE`, `CYAN`, `TEAL`, `GREEN`, `LIME`, `YELLOW`, `AMBER`, `ORANGE`, `BROWN`, `GREY`. |
+| `Color::new(0xFF2196F3)` | ARGB in one number. It is a `const fn`, so colours can be constants. |
+| `Color::from_argb(255, 33, 150, 243)` | Alpha, red, green, blue, each 0 to 255. |
+| `Color::from_rgba(33, 150, 243, 0.5)` | Red, green, blue, and an opacity from 0.0 to 1.0. |
+| `Color::hex("#2196F3")` | A hex colour: `#RGB`, `#RRGGBB` or `#AARRGGBB` (alpha first, as in `Color::new`; the `#` is optional). It panics on a bad string; `Color::try_hex` returns an `Option`. |
+| `c.with_opacity(0.5)` | The same colour at another opacity. |
+
+```rust
+const BRAND: Color = Color::new(0xFF4F46E5);
+const MUTED: Color = Color::new(0xFF8A8A8A);
+```
+
+## Text
+
+`TextStyle` sets how text looks. Pass it to `Text(.., style: ..)`.
+
+```rust
+fn title_style() -> TextStyle {
+    TextStyle::new()
+        .font_size(22)
+        .font_weight(FontWeight::BOLD)
+        .color(Colors::BLACK)
+        .letter_spacing(0.5)
+        .height(1.3)
+}
+```
+
+| Setter | |
+|---|---|
+| `color` | A `Color`. |
+| `font_size` | In logical pixels. |
+| `font_weight` | `FontWeight::NORMAL`, `BOLD`, or `W100` to `W900`. |
+| `font_style` | `FontStyle::Normal` or `Italic`. |
+| `letter_spacing` | Extra space between letters, in logical pixels. |
+| `height` | Line height, as a multiple of the font size. |
+| `decoration` | `TextDecoration::None`, `Underline` or `LineThrough`. |
+| `font_family` | A font name the platform knows. |
+
+`a.merge(&b)` returns `a` with every property that `b` sets replaced, so
+you can keep a base style and vary it. A `TextSpan` in rich text takes its
+parent span's style merged with its own (see [Widgets](/docs/widgets#text)).
+
+## Spacing
+
+`EdgeInsets` is used for padding, margins and the safe area.
+
+| | |
+|---|---|
+| `EdgeInsets::all(16)` | The same on all four sides. |
+| `EdgeInsets::symmetric(16, 8)` | **Horizontal first**, then vertical. |
+| `EdgeInsets::only(l, t, r, b)` | Each side, left, top, right, bottom (Flutter's `fromLTRB`). |
+| `EdgeInsets::ZERO` | None. |
+
+## Decoration
+
+`BoxDecoration` paints the background of a box. Give it to
+`Container(decoration: ..)` or `DecoratedBox(decoration: ..)`.
+
+```rust
+#[component]
+fn Card(title: String) -> Widget {
+    ui! {
+        Container(
+            padding: EdgeInsets::all(20),
+            decoration: BoxDecoration::new()
+                .gradient(
+                    LinearGradient::new([Color::hex("#4F46E5"), Color::hex("#06B6D4")])
+                        .begin(Alignment::TOP_LEFT)
+                        .end(Alignment::BOTTOM_RIGHT),
+                )
+                .border(Border::all(Colors::WHITE, 1))
+                .border_radius(BorderRadius::circular(16))
+                .box_shadow([BoxShadow::new()
+                    .color(Colors::BLACK.with_opacity(0.2))
+                    .offset(Offset::new(0, 4))
+                    .blur_radius(12)]),
+            child: Text("{title}", style: TextStyle::new().color(Colors::WHITE)),
+        )
+    }
+}
+```
+
+| Setter | |
+|---|---|
+| `color` | A solid background. |
+| `gradient` | A `LinearGradient::new(colors)`, with optional `begin` and `end` (`Alignment`s, `CENTER_LEFT` to `CENTER_RIGHT` by default) and `stops` (0.0 to 1.0, spread evenly by default). |
+| `border` | `Border::all(color, width)`, `Border::from_side(side)`, `Border::symmetric(vertical, horizontal)`, or `Border::new()` with `.top(..)`, `.right(..)`, `.bottom(..)` and `.left(..)`. Each side is a `BorderSide::new(color, width)`, or `BorderSide::NONE`. |
+| `border_radius` | `BorderRadius::circular(r)`, or `BorderRadius::only(top_left, top_right, bottom_right, bottom_left)`. |
+| `box_shadow` | A list of `BoxShadow`s, each with `color`, `offset`, `blur_radius` and `spread_radius`. |
+| `shape` | `BoxShape::Rectangle` (the default) or `BoxShape::Circle`. |
+
+A border insets the box's child, as it does in Flutter. On Android a
+decoration is drawn by a `Drawable`; on iOS by `CALayer` properties and a
+gradient layer.
+
+## StyleSheet!
+
+In `rsx!` you style a `View` or a `Text` with a `Style`, which uses React
+Native's names. `StyleSheet!` declares a set of them once, like
+`StyleSheet.create`:
+
+```rust
+const INK: Color = Color::new(0xFF1F1F1F);
+
+StyleSheet! {
+    styles {
+        screen: { flex: 1, padding: 16, gap: 12, align_items: AlignItems::Stretch },
+        heading: { font_size: 26, font_weight: FontWeight::BOLD, color: INK },
+        row: { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, gap: 8 },
+        card: { padding: 12, border_width: 1, border_color: INK, border_radius: 8 },
+    }
+}
+
+#[component]
+fn Screen() -> Widget {
+    rsx! {
+        <View style={styles.screen}>
+            <Text style={styles.heading}>"Today"</Text>
+            <View style={styles.row}>
+                <Text>"Nothing to do"</Text>
+            </View>
+        </View>
+    }
+}
+```
+
+The properties a `Style` has:
+
+| Group | Properties |
+|---|---|
+| Flex | `flex_direction` (`FlexDirection::Column`, the default, or `Row`), `justify_content`, `align_items`, `gap`, `flex` |
+| Spacing | `padding`, `padding_horizontal`, `padding_vertical`, `padding_left`, `padding_top`, `padding_right`, `padding_bottom`, and the same for `margin` |
+| Size | `width`, `height` |
+| Box | `background_color`, `border_radius`, `border_width`, `border_color`, `opacity` |
+| Text | `color`, `font_size`, `font_weight`, `text_align` |
+
+`JustifyContent` and `AlignItems` are other names for
+`MainAxisAlignment` and `CrossAxisAlignment`, so they take the same values.
+A `Style` can also be built with setters: `Style::new().padding(16).gap(12)`.
+
+Hot reload updates a changed `StyleSheet!` in the running app, and every
+component keeps its state (see [Hot reload](/docs/hot-reload)).
+
+Differences from React Native:
+
+- An element takes one `Style`, not an array (`style={[a, b]}`).
+- There are no percentages, `position: absolute`, `flexWrap` or shadows.
+  Use the Flutter-style widgets for those: `Stack` and `Positioned`,
+  `Wrap`, and `BoxDecoration`. All three syntaxes mix freely.
+
+## Dark mode
+
+Nilk doesn't read the system's light or dark setting yet. Keep your
+colours in a context (see [State](/docs/state#context)) so that switching
+them later is one change.
