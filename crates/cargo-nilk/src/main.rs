@@ -161,7 +161,10 @@ fn run(cmd: Cmd) -> Result<bool> {
         Cmd::Doctor => return Ok(doctor::run()),
         Cmd::Plugin {
             command: PluginCmd::New { path, nilk_path },
-        } => new::create_plugin(&path, nilk_path.as_deref())?,
+        } => {
+            let nilk_path = nilk_path.map(|p| p.canonicalize()).transpose()?;
+            new::create_plugin(&path, nilk_path.as_deref())?;
+        }
         Cmd::Build {
             platform: Platform::Android,
             common,
