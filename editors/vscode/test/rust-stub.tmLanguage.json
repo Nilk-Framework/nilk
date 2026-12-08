@@ -1,0 +1,10 @@
+{
+  "comment": "A stand-in for VS Code's Rust grammar, so the injection can be tested without it. It only knows comments and strings.",
+  "scopeName": "source.rust",
+  "patterns": [{ "include": "#comments" }, { "include": "#block-comments" }, { "include": "#strings" }],
+  "repository": {
+    "comments": { "patterns": [{ "name": "comment.line.double-slash.rust", "match": "//.*$" }] },
+    "block-comments": { "patterns": [{ "name": "comment.block.rust", "begin": "/\\*", "end": "\\*/" }] },
+    "strings": { "patterns": [{ "name": "string.quoted.double.rust", "begin": "\"", "end": "\"" }] }
+  }
+}
