@@ -103,7 +103,11 @@ fn generate(project: &Project, runtime: &Path, out: &Path) -> Result<()> {
     let ios = &project.config.ios;
     let name = project.project_name();
     let build_number = app.build.to_string();
+    let sources = out.join("Sources");
+    let (frameworks, info) = crate::plugins::ios(&project.plugins, &sources)?;
     let vars = [
+        ("frameworks", frameworks.as_str()),
+        ("info", info.as_str()),
         ("project", name.as_str()),
         ("app_id", app.id.as_str()),
         (
@@ -119,11 +123,13 @@ fn generate(project: &Project, runtime: &Path, out: &Path) -> Result<()> {
         &out.join("project.yml"),
         files::render(include_str!("../templates/ios/project.yml"), &vars),
     )?;
-    for file in ["AppDelegate.swift", "SceneDelegate.swift"] {
-        files::write(
-            &out.join("Sources").join(file),
-            std::fs::read(runtime.join(file))?,
-        )?;
+    for file in [
+        "AppDelegate.swift",
+        "SceneDelegate.swift",
+        "NilkPlugins.swift",
+        "NilkCbor.swift",
+    ] {
+        files::write(&sources.join(file), std::fs::read(runtime.join(file))?)?;
     }
     files::sync_dir(&project.assets_dir(), &out.join("assets"))
 }

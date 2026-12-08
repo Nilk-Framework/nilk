@@ -8,6 +8,7 @@ use std::process::{Child, Command};
 use anyhow::{Context, Result, bail};
 
 use crate::files::{self, step};
+use crate::plugins;
 use crate::project::{Project, cargo};
 
 /// An Android ABI we can build.
@@ -366,14 +367,21 @@ fn generate(project: &Project, sdk: &Sdk, runtime: &Path, out: &Path) -> Result<
     ];
     let app_name = files::kotlin_str(&app.name);
     let version = files::kotlin_str(&app.version);
+    let java = out.join("app/src/main/java");
+    let (dependencies, permissions) = plugins::android(&project.plugins, &java)?;
     let mut vars = vars.to_vec();
     vars.push(("app_name", app_name.as_str()));
     vars.push(("version", version.as_str()));
+    vars.push(("dependencies", dependencies.as_str()));
+    vars.push(("permissions", permissions.as_str()));
 
     for (path, bytes) in ANDROID_TEMPLATES {
         let dest = out.join(path);
-        // Only these two have placeholders.
-        if matches!(*path, "app/build.gradle.kts" | "settings.gradle.kts") {
+        // Only these have placeholders.
+        if matches!(
+            *path,
+            "app/build.gradle.kts" | "settings.gradle.kts" | "app/src/main/AndroidManifest.xml"
+        ) {
             files::write(&dest, files::render(std::str::from_utf8(bytes)?, &vars))?;
         } else {
             files::write(&dest, bytes)?;
@@ -390,7 +398,7 @@ fn generate(project: &Project, sdk: &Sdk, runtime: &Path, out: &Path) -> Result<
                 .replace(':', "\\:")
         ),
     )?;
-    files::sync_dir(runtime, &out.join("app/src/main/java/dev/nilk"))
+    files::sync_dir(runtime, &java.join("dev/nilk"))
 }
 
 /// A connected device or emulator.

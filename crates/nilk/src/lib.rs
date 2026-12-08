@@ -127,9 +127,10 @@ pub mod prelude {
         TextAlign, TextDecoration, TextField, TextInput, TextInputAction, TextInputType,
         TextOverflow, TextSpan, TextStyle, TextWidthBasis, UseFuture, View, Widget, Wrap,
         WrapAlignment, WrapCrossAlignment, component, on_cleanup, provide_context, rsx, spawn,
-        spawn_then, text, ui, untrack, use_app_state, use_back_handler, use_context, use_effect,
-        use_future, use_hook, use_memo, use_memory_warning, use_navigator, use_resource,
-        use_safe_area, use_saved_signal, use_scroll_controller, use_signal, use_window, widgets,
+        spawn_each, spawn_then, text, ui, untrack, use_app_state, use_back_handler, use_context,
+        use_effect, use_future, use_hook, use_memo, use_memory_warning, use_navigator,
+        use_resource, use_safe_area, use_saved_signal, use_scroll_controller, use_signal,
+        use_window, widgets,
     };
 }
 

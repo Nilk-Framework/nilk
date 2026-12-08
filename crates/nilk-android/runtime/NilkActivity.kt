@@ -19,6 +19,8 @@ class NilkActivity : Activity() {
         super.onCreate(savedInstanceState)
         goEdgeToEdge()
         System.loadLibrary(libraryName())
+        // Before Rust starts: plugins may be called during the first render.
+        NilkPlugins.attach(this)
         // A first guess at the window size; the root view reports the real
         // one from its first measure pass, before anything is drawn.
         val m = resources.displayMetrics
@@ -96,7 +98,24 @@ class NilkActivity : Activity() {
         NilkEvents.inRust { nativeMemoryWarning() }
     }
 
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        if (!NilkPlugins.onActivityResult(requestCode, resultCode, data)) {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+    ) {
+        if (!NilkPlugins.onRequestPermissionsResult(requestCode, permissions, grantResults)) {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        }
+    }
+
     override fun onDestroy() {
+        NilkPlugins.detach(this)
         mainHandler.removeCallbacksAndMessages(null)
         NilkEvents.inRust { nativeStop() }
         super.onDestroy()

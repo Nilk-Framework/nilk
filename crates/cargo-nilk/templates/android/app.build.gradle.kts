@@ -44,3 +44,7 @@ android {
 kotlin {
     jvmToolchain(17)
 }
+
+// Native dependencies of the app's plugins.
+dependencies {
+{{dependencies}}}

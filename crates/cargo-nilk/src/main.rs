@@ -19,6 +19,7 @@ mod files;
 mod hot;
 mod ios;
 mod new;
+mod plugins;
 mod project;
 
 use std::path::PathBuf;
@@ -79,6 +80,23 @@ enum Cmd {
     },
     /// Check that the tools a build needs are installed.
     Doctor,
+    /// Work with plugins: crates with native code apps can depend on.
+    Plugin {
+        #[command(subcommand)]
+        command: PluginCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum PluginCmd {
+    /// Create a plugin crate: Rust API, Kotlin and Swift sides, mock tests.
+    New {
+        /// Directory to create; its name is the crate name.
+        path: PathBuf,
+        /// Depend on a local Nilk checkout instead of crates.io.
+        #[arg(long, value_name = "DIR")]
+        nilk_path: Option<PathBuf>,
+    },
 }
 
 #[derive(clap::Args)]
@@ -141,6 +159,12 @@ fn run(cmd: Cmd) -> Result<bool> {
             })?;
         }
         Cmd::Doctor => return Ok(doctor::run()),
+        Cmd::Plugin {
+            command: PluginCmd::New { path, nilk_path },
+        } => {
+            let nilk_path = nilk_path.map(|p| p.canonicalize()).transpose()?;
+            new::create_plugin(&path, nilk_path.as_deref())?;
+        }
         Cmd::Build {
             platform: Platform::Android,
             common,

@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use crate::config::{self, Config};
+use crate::plugins::{self, PackageInfo, Plugin};
 
 pub struct Project {
     /// The directory holding `Cargo.toml` and `Nilk.toml`.
@@ -28,17 +29,46 @@ pub struct Project {
     /// The name the app uses for its `nilk` dependency (for
     /// `--features <it>/hot-reload`), if it has one.
     pub nilk_dep: Option<String>,
+    /// The plugins in the app's dependency graph.
+    pub plugins: Vec<Plugin>,
 }
 
 #[derive(Deserialize)]
 struct Metadata {
     packages: Vec<Package>,
     target_directory: PathBuf,
+    resolve: Option<Resolve>,
+}
+
+#[derive(Deserialize)]
+struct Resolve {
+    nodes: Vec<Node>,
+}
+
+#[derive(Deserialize)]
+struct Node {
+    id: String,
+    #[serde(default)]
+    deps: Vec<NodeDep>,
+}
+
+#[derive(Deserialize)]
+struct NodeDep {
+    pkg: String,
+    #[serde(default)]
+    dep_kinds: Vec<DepKind>,
+}
+
+#[derive(Deserialize)]
+struct DepKind {
+    kind: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Package {
+    id: String,
     name: String,
+    metadata: Option<serde_json::Value>,
     manifest_path: PathBuf,
     targets: Vec<Target>,
     #[serde(default)]
@@ -140,7 +170,9 @@ impl Project {
             .iter()
             .find(|d| d.name == "nilk" && d.kind.is_none())
             .map(|d| d.rename.clone().unwrap_or_else(|| d.name.clone()));
+        let plugins = find_plugins(&meta, &package.id)?;
         Ok(Project {
+            plugins,
             nilk_dep,
             package: package.name.clone(),
             lib_name: lib.name.replace('-', "_"),
@@ -200,6 +232,41 @@ impl Project {
     }
 }
 
+/// The plugins `root` depends on (not as dev- or build-dependencies).
+fn find_plugins(meta: &Metadata, root: &str) -> Result<Vec<Plugin>> {
+    let Some(resolve) = &meta.resolve else {
+        return Ok(Vec::new());
+    };
+    let packages = meta
+        .packages
+        .iter()
+        .map(|p| {
+            (
+                p.id.as_str(),
+                PackageInfo {
+                    name: &p.name,
+                    manifest_path: &p.manifest_path,
+                    metadata: p.metadata.as_ref(),
+                },
+            )
+        })
+        .collect();
+    let deps = resolve
+        .nodes
+        .iter()
+        .map(|n| {
+            let normal = n
+                .deps
+                .iter()
+                .filter(|d| d.dep_kinds.is_empty() || d.dep_kinds.iter().any(|k| k.kind.is_none()))
+                .map(|d| d.pkg.as_str())
+                .collect();
+            (n.id.as_str(), normal)
+        })
+        .collect();
+    plugins::find(root, &packages, &deps)
+}
+
 /// The `cargo` that ran us (`cargo nilk ..` sets `$CARGO`).
 pub fn cargo() -> String {
     std::env::var("CARGO").unwrap_or_else(|_| "cargo".into())
@@ -222,6 +289,7 @@ mod tests {
             android_runtime: None,
             ios_runtime: None,
             nilk_dep: None,
+            plugins: Vec::new(),
         }
     }
 

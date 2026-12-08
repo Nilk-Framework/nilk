@@ -12,3 +12,5 @@ readme = "README.md"
 
 [dependencies]
 nilk-core.workspace = true
+serde.workspace = true
+ciborium.workspace = true

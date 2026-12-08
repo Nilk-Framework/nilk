@@ -22,7 +22,8 @@ targets:
       # The Rust static library and its header, built by cargo-nilk.
       - framework: Frameworks/NilkFFI.xcframework
         embed: false
-    settings:
+      # Frameworks the app's plugins use.
+{{frameworks}}    settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: {{app_id}}
         MARKETING_VERSION: "{{version}}"
@@ -36,7 +37,8 @@ targets:
       properties:
         CFBundleDisplayName: "{{app_name}}"
         UILaunchScreen: {}
-        UIApplicationSceneManifest:
+        # The app's plugins' entries.
+{{info}}        UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
           UISceneConfigurations:
             UIWindowSceneSessionRoleApplication:
