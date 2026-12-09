@@ -269,6 +269,11 @@ impl MockBackend {
         self.nodes[&id].parent
     }
 
+    /// The native children of `id`, in order.
+    pub fn children(&self, id: NodeId) -> &[NodeId] {
+        &self.nodes[&id].children
+    }
+
     /// Whether `id` listens to `event`.
     pub fn listens(&self, id: NodeId, event: EventKind) -> bool {
         self.nodes[&id].events.contains(&event)

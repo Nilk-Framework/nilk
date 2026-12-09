@@ -108,6 +108,9 @@ fn views(app: &TestApp) -> Vec<Rect> {
 
 #[test]
 fn container_size_padding_margin_and_constraints() {
+    // Asserts the views of widgets that paint nothing: they have one only
+    // without view flattening (`view_flattening.rs` covers it).
+    nilk::debug::set_view_flattening(false);
     let app = TestApp::new(Column::new().children(widgets![
         Container::new().width(100).height(50).color(Colors::BLUE),
         Container::new()
@@ -146,6 +149,9 @@ fn container_size_padding_margin_and_constraints() {
 
 #[test]
 fn container_without_child_fills_and_with_alignment_expands() {
+    // Asserts the views of widgets that paint nothing: they have one only
+    // without view flattening (`view_flattening.rs` covers it).
+    nilk::debug::set_view_flattening(false);
     let app = TestApp::new(Container::new().color(Colors::RED));
     assert_eq!(views(&app), [rect(0.0, 0.0, 360.0, 640.0)]);
     drop(app);
@@ -212,6 +218,9 @@ fn rotation_relays_out() {
 
 #[test]
 fn style_change_sends_only_that_prop() {
+    // Asserts the views of widgets that paint nothing: they have one only
+    // without view flattening (`view_flattening.rs` covers it).
+    nilk::debug::set_view_flattening(false);
     let color = Signal::new(Some(Colors::BLUE));
     let mut app = TestApp::with(move || {
         let mut c = Container::new().width(10).height(10);

@@ -201,6 +201,9 @@ fn aspect_ratio_takes_the_width_it_is_allowed() {
 
 #[test]
 fn opacity_and_clip_are_native_style_props() {
+    // Asserts the views of widgets that paint nothing: they have one only
+    // without view flattening (`view_flattening.rs` covers it).
+    nilk::debug::set_view_flattening(false);
     let faded = Signal::new(0.5f32);
     let mut app = TestApp::with(move || {
         Column::new()
