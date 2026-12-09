@@ -9,6 +9,7 @@ use crate::backend::{EventKind, NodeKind, PropValue};
 use crate::hooks::use_signal;
 use crate::layout::{Alignment, IntoDp, LayoutKind, Size, StackFit};
 use crate::layout_widgets::{Stack, child_setter, element_widget};
+use crate::style::Color;
 use crate::widget::{
     DragEvent, Event, IntoEventHandler, Measure, Properties, TapEvent, VElement, Widget, component,
     element, key_string,
@@ -274,6 +275,31 @@ pub enum BoxFit {
     ScaleDown,
 }
 
+/// React Native's `resizeMode` for an [`Image`]; each is a [`BoxFit`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ResizeMode {
+    /// `BoxFit::Cover` (React Native's default).
+    #[default]
+    Cover,
+    /// `BoxFit::Contain`.
+    Contain,
+    /// `BoxFit::Fill`.
+    Stretch,
+    /// Centred, scaled down only if larger: `BoxFit::ScaleDown`.
+    Center,
+}
+
+impl From<ResizeMode> for BoxFit {
+    fn from(m: ResizeMode) -> BoxFit {
+        match m {
+            ResizeMode::Cover => BoxFit::Cover,
+            ResizeMode::Contain => BoxFit::Contain,
+            ResizeMode::Stretch => BoxFit::Fill,
+            ResizeMode::Center => BoxFit::ScaleDown,
+        }
+    }
+}
+
 /// An image from the app's assets or the network. Loaded natively, off the
 /// UI thread, through a memory and a disk cache. Until loaded it has no
 /// natural size (and shows `placeholder`); without `width`/`height` it then
@@ -295,6 +321,7 @@ pub struct ImageProps {
     width: Option<f32>,
     height: Option<f32>,
     fit: BoxFit,
+    color: Option<Color>,
     placeholder: Option<Widget>,
     error_builder: Option<ErrorBuilder>,
 }
@@ -305,7 +332,8 @@ impl Properties for ImageProps {
             && o.placeholder.is_none()
             && self.error_builder.is_none()
             && o.error_builder.is_none()
-            && (&self.src, self.width, self.height, self.fit) == (&o.src, o.width, o.height, o.fit)
+            && (&self.src, self.width, self.height, self.fit, self.color)
+                == (&o.src, o.width, o.height, o.fit, o.color)
     }
 }
 
@@ -317,6 +345,7 @@ impl Image {
                 width: None,
                 height: None,
                 fit: BoxFit::default(),
+                color: None,
                 placeholder: None,
                 error_builder: None,
             },
@@ -348,6 +377,23 @@ impl Image {
     pub fn fit(mut self, fit: BoxFit) -> Self {
         self.props.fit = fit;
         self
+    }
+
+    /// React Native's name for [`fit`](Self::fit).
+    pub fn resize_mode(self, mode: ResizeMode) -> Self {
+        self.fit(mode.into())
+    }
+
+    /// Paints the image's opaque pixels this color, keeping their alpha
+    /// (Flutter's `color` with `BlendMode.srcIn`): for icons.
+    pub fn color(mut self, color: Color) -> Self {
+        self.props.color = Some(color);
+        self
+    }
+
+    /// React Native's name for [`color`](Self::color).
+    pub fn tint_color(self, color: Color) -> Self {
+        self.color(color)
     }
 
     /// Shown (over the image's box) while it loads.
@@ -395,6 +441,9 @@ fn render_image(p: ImageProps) -> Widget {
     });
     e.set_prop("src", PropValue::Str(p.src.clone()));
     e.set_prop("fit", PropValue::Int(p.fit as i64));
+    if let Some(c) = p.color {
+        e.set_prop("tint", PropValue::Int(i64::from(c.0)));
+    }
     let src = p.src.clone();
     e.listeners.push((
         EventKind::ImageLoad,

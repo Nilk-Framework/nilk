@@ -54,9 +54,9 @@ use widgets::{EventTarget, ImageNode, bits};
 
 use dispatch2::DispatchQueue;
 use nilk_core::{
-    Alignment, BorderRadius, BoxDecoration, BoxShape, Color, EdgeInsets, FontStyle, FontWeight,
-    Rect, Size, StyleProp, TextAlign, TextDecoration, TextLayout, TextOverflow, TextStyle,
-    WindowMetrics,
+    Alignment, BorderRadius, BoxDecoration, BoxShape, ClipShape, Color, EdgeInsets, FontStyle,
+    FontWeight, Gradient, PathVerb, Rect, Size, StyleProp, TextAlign, TextDecorationStyle,
+    TextLayout, TextOverflow, TextStyle, ViewTransform, WindowMetrics,
 };
 use nilk_core::{
     Backend, Event, EventKind, NodeId, NodeKind, PressEvent, PropValue, Transition, VirtualDom,
@@ -70,14 +70,18 @@ use objc2::{
     msg_send, sel,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGColor, CGPath};
+use objc2_core_graphics::{CGColor, CGMutablePath, CGPath};
 use objc2_foundation::{NSArray, NSMutableAttributedString, NSNumber, NSRange, NSString};
-use objc2_quartz_core::{CACornerMask, CAGradientLayer, CALayer};
+use objc2_quartz_core::{
+    CACornerMask, CAGradientLayer, CALayer, CAShapeLayer, CATransform3D, kCAGradientLayerConic,
+    kCAGradientLayerRadial,
+};
 use objc2_ui_kit::{
     NSFontAttributeName, NSForegroundColorAttributeName, NSKernAttributeName, NSLineBreakMode,
-    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSStrikethroughStyleAttributeName,
-    NSTextAlignment, NSUnderlineStyle, NSUnderlineStyleAttributeName, UIButton, UIButtonType,
-    UIColor, UIControlEvents, UIControlState, UIFont, UIFontDescriptorSymbolicTraits,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSShadow, NSShadowAttributeName,
+    NSStrikethroughColorAttributeName, NSStrikethroughStyleAttributeName, NSTextAlignment,
+    NSUnderlineColorAttributeName, NSUnderlineStyle, NSUnderlineStyleAttributeName, UIButton,
+    UIButtonType, UIColor, UIControlEvents, UIControlState, UIFont, UIFontDescriptorSymbolicTraits,
     UIFontWeightBlack, UIFontWeightBold, UIFontWeightHeavy, UIFontWeightLight, UIFontWeightMedium,
     UIFontWeightRegular, UIFontWeightSemibold, UIFontWeightThin, UIFontWeightUltraLight, UILabel,
     UIView, UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene,
@@ -375,6 +379,8 @@ struct State {
     sizing_label: Retained<UILabel>,
     nodes: HashMap<NodeId, NativeView>,
     decorations: HashMap<NodeId, Decor>,
+    /// Clip shapes and shader masks, redrawn when the frame changes.
+    masks: HashMap<NodeId, Mask>,
     targets: HashMap<NodeId, Target>,
     dom: VirtualDom,
 }
@@ -446,6 +452,7 @@ fn with_state(what: &str, f: impl FnOnce(&mut VirtualDom, &mut IosBackend<'_>)) 
             sizing_label,
             nodes,
             decorations,
+            masks,
             targets,
             dom,
             ..
@@ -461,6 +468,7 @@ fn with_state(what: &str, f: impl FnOnce(&mut VirtualDom, &mut IosBackend<'_>)) 
             sizing_label,
             nodes,
             decorations,
+            masks,
             targets,
         };
         f(dom, &mut backend);
@@ -511,6 +519,7 @@ pub fn start(scene: *mut c_void, root: impl Into<Widget>) {
                 sizing_label: new_label(mtm),
                 nodes: HashMap::new(),
                 decorations: HashMap::new(),
+                masks: HashMap::new(),
                 targets: HashMap::new(),
                 dom: VirtualDom::new(root),
             })
@@ -709,6 +718,7 @@ struct IosBackend<'a> {
     sizing_label: &'a UILabel,
     nodes: &'a mut HashMap<NodeId, NativeView>,
     decorations: &'a mut HashMap<NodeId, Decor>,
+    masks: &'a mut HashMap<NodeId, Mask>,
     targets: &'a mut HashMap<NodeId, Target>,
 }
 
@@ -849,11 +859,178 @@ fn fit(view: &UIView, max_width: Option<f32>) -> Size {
     }
 }
 
-fn cg_rect(r: Rect) -> CGRect {
-    CGRect::new(
-        CGPoint::new(r.x.into(), r.y.into()),
-        CGSize::new(r.width.into(), r.height.into()),
-    )
+/// `g` as a layer, without its frame (see [`place_gradient`]).
+fn gradient_layer(g: &Gradient) -> Retained<CAGradientLayer> {
+    let gl = CAGradientLayer::new();
+    let colors: Vec<Retained<CGColor>> = g.colors().iter().map(|&c| cg_color(c)).collect();
+    let objects: Vec<&AnyObject> = colors
+        .iter()
+        .map(|c| AsRef::<AnyObject>::as_ref(&**c))
+        .collect();
+    let array = NSArray::from_slice(&objects);
+    // SAFETY: `colors` takes an array of CGColors.
+    unsafe { gl.setColors(Some(&array)) };
+    // A partial sweep squeezes the stops into its arc.
+    let arc = match g {
+        Gradient::Sweep(s) => (s.end_angle - s.start_angle) / 360.0,
+        _ => 1.0,
+    };
+    let stops: Vec<Retained<NSNumber>> = g
+        .resolved_stops()
+        .iter()
+        .map(|&s| NSNumber::numberWithDouble(f64::from(s * arc)))
+        .collect();
+    gl.setLocations(Some(&NSArray::from_retained_slice(&stops)));
+    match g {
+        Gradient::Linear(g) => {
+            gl.setStartPoint(unit_point(g.begin));
+            gl.setEndPoint(unit_point(g.end));
+        }
+        // SAFETY: Core Animation's constant strings, always valid.
+        Gradient::Radial(_) => gl.setType(unsafe { kCAGradientLayerRadial }),
+        // SAFETY: as above.
+        Gradient::Sweep(_) => gl.setType(unsafe { kCAGradientLayerConic }),
+    }
+    gl
+}
+
+/// Sizes a [`gradient_layer`] to `bounds`; radial and sweep points depend
+/// on the size.
+fn place_gradient(gl: &CAGradientLayer, g: &Gradient, bounds: CGRect) {
+    gl.setFrame(bounds);
+    let (w, h) = (bounds.size.width.max(1.0), bounds.size.height.max(1.0));
+    match g {
+        Gradient::Radial(r) => {
+            let c = unit_point(r.center);
+            let radius = f64::from(r.radius) * w.min(h);
+            gl.setStartPoint(c);
+            gl.setEndPoint(CGPoint::new(c.x + radius / w, c.y + radius / h));
+        }
+        Gradient::Sweep(s) => {
+            let c = unit_point(s.center);
+            let a = f64::from(s.start_angle).to_radians();
+            gl.setStartPoint(c);
+            // The direction of the start angle, in points.
+            gl.setEndPoint(CGPoint::new(c.x + a.cos() / w, c.y + a.sin() / h));
+        }
+        Gradient::Linear(_) => {}
+    }
+}
+
+/// A view's layer mask, redrawn when its frame changes.
+enum Mask {
+    Shape(ClipShape),
+    /// `StyleProp::ShaderMask`: the gradient's alpha.
+    Gradient(Gradient),
+}
+
+/// Sets `view`'s layer mask to `mask` at the view's current size.
+fn apply_mask(view: &UIView, mask: &Mask) {
+    match mask {
+        Mask::Shape(shape) => mask_to(view, shape),
+        Mask::Gradient(g) => {
+            let gl = gradient_layer(g);
+            place_gradient(&gl, g, view.bounds());
+            // SAFETY: the mask is a fresh layer used by this one only.
+            unsafe { view.layer().setMask(Some(&gl)) };
+        }
+    }
+}
+
+/// Masks `view` (and its subviews) to `shape` at the view's current size.
+fn mask_to(view: &UIView, shape: &ClipShape) {
+    let size = view.bounds().size;
+    let (w, h) = (size.width, size.height);
+    let mask = CAShapeLayer::new();
+    match shape {
+        ClipShape::Oval => {
+            let rect = CGRect::new(CGPoint::new(0.0, 0.0), size);
+            // SAFETY: a null transform is allowed.
+            let path = unsafe { CGPath::with_ellipse_in_rect(rect, std::ptr::null()) };
+            mask.setPath(Some(&path));
+        }
+        ClipShape::Path(p) if p.verbs.is_empty() => {
+            let rect = CGRect::new(CGPoint::new(0.0, 0.0), size);
+            // SAFETY: as above.
+            let path = unsafe { CGPath::with_rect(rect, std::ptr::null()) };
+            mask.setPath(Some(&path));
+        }
+        ClipShape::Path(p) => {
+            let path = CGMutablePath::new();
+            let m = Some(&*path);
+            let x = |v: f32| f64::from(v) * w;
+            let y = |v: f32| f64::from(v) * h;
+            for verb in &p.verbs {
+                // SAFETY: each call adds to the path we own, with a null
+                // (allowed) transform.
+                unsafe {
+                    match *verb {
+                        PathVerb::MoveTo(a, b) => {
+                            CGMutablePath::move_to_point(m, std::ptr::null(), x(a), y(b))
+                        }
+                        PathVerb::LineTo(a, b) => {
+                            CGMutablePath::add_line_to_point(m, std::ptr::null(), x(a), y(b))
+                        }
+                        PathVerb::QuadTo(c, d, a, b) => CGMutablePath::add_quad_curve_to_point(
+                            m,
+                            std::ptr::null(),
+                            x(c),
+                            y(d),
+                            x(a),
+                            y(b),
+                        ),
+                        PathVerb::CubicTo(c, d, e, f, a, b) => CGMutablePath::add_curve_to_point(
+                            m,
+                            std::ptr::null(),
+                            x(c),
+                            y(d),
+                            x(e),
+                            y(f),
+                            x(a),
+                            y(b),
+                        ),
+                        PathVerb::Close => CGMutablePath::close_subpath(m),
+                    }
+                }
+            }
+            mask.setPath(Some(&path));
+        }
+    }
+    // SAFETY: the mask is a fresh layer used by this one only.
+    unsafe { view.layer().setMask(Some(&mask)) };
+}
+
+/// An alignment (-1..1 across the box) in a layer's unit coordinates.
+fn unit_point(a: Alignment) -> CGPoint {
+    CGPoint::new(f64::from(a.x + 1.0) / 2.0, f64::from(a.y + 1.0) / 2.0)
+}
+
+/// Places `view` at `r` in its superview. Bounds and centre rather than
+/// `frame`, which is undefined while the layer has a transform; the bounds
+/// keep their origin (a scroll view's offset).
+fn place(view: &UIView, r: Rect) {
+    let mut bounds = view.bounds();
+    bounds.size = CGSize::new(r.width.into(), r.height.into());
+    view.setBounds(bounds);
+    view.setCenter(CGPoint::new(
+        f64::from(r.x + r.width / 2.0) as _,
+        f64::from(r.y + r.height / 2.0) as _,
+    ));
+}
+
+/// `t` as a Core Animation transform: scaled, then rotated, then moved,
+/// around the layer's centre (its anchor point).
+fn ca_transform(t: &ViewTransform) -> CATransform3D {
+    let rad = |deg: f32| f64::from(deg).to_radians() as _;
+    let mut m = CATransform3D::new_translation(t.translate_x.into(), t.translate_y.into(), 0.0);
+    if t.rotate_x != 0.0 || t.rotate_y != 0.0 {
+        // Perspective, about as far as Android's camera distance.
+        m.m34 = -1.0 / 1000.0;
+    }
+    m.rotate(rad(t.rotate), 0.0, 0.0, 1.0)
+        .rotate(rad(t.rotate_x), 1.0, 0.0, 0.0)
+        .rotate(rad(t.rotate_y), 0.0, 1.0, 0.0)
+        .scale(t.scale_x.into(), t.scale_y.into(), 1.0)
 }
 
 /// Rounds `layer`'s corners. Core Animation rounds the masked corners with
@@ -925,27 +1102,9 @@ fn apply_decoration(view: &UIView, d: &BoxDecoration) -> Option<Decor> {
     let gradient = d
         .gradient
         .as_ref()
-        .filter(|g| !g.colors.is_empty())
+        .filter(|g| !g.colors().is_empty())
         .map(|g| {
-            let gl = CAGradientLayer::new();
-            let colors: Vec<Retained<CGColor>> = g.colors.iter().map(|&c| cg_color(c)).collect();
-            let objects: Vec<&AnyObject> = colors
-                .iter()
-                .map(|c| AsRef::<AnyObject>::as_ref(&**c))
-                .collect();
-            let array = NSArray::from_slice(&objects);
-            // SAFETY: `colors` takes an array of CGColors.
-            unsafe { gl.setColors(Some(&array)) };
-            let stops: Vec<Retained<NSNumber>> = g
-                .resolved_stops()
-                .iter()
-                .map(|&s| NSNumber::numberWithDouble(s.into()))
-                .collect();
-            gl.setLocations(Some(&NSArray::from_retained_slice(&stops)));
-            let point =
-                |a: Alignment| CGPoint::new(f64::from(a.x + 1.0) / 2.0, f64::from(a.y + 1.0) / 2.0);
-            gl.setStartPoint(point(g.begin));
-            gl.setEndPoint(point(g.end));
+            let gl = gradient_layer(g);
             layer.insertSublayer_atIndex(&gl, 0);
             gl
         });
@@ -965,8 +1124,8 @@ fn layout_decoration(view: &UIView, decor: &Decor) {
         layer.setCornerRadius(bounds.size.width.min(bounds.size.height) / 2.0);
         layer.setMaskedCorners(CACornerMask::all());
     }
-    if let Some(g) = &decor.gradient {
-        g.setFrame(bounds);
+    if let (Some(g), Some(gradient)) = (&decor.gradient, &d.gradient) {
+        place_gradient(g, gradient, bounds);
         g.setCornerRadius(layer.cornerRadius());
         g.setMaskedCorners(layer.maskedCorners());
     }
@@ -1085,16 +1244,51 @@ fn attributed(layout: &TextLayout) -> Retained<NSMutableAttributedString> {
             let kern = NSNumber::numberWithDouble(f64::from(k));
             add(unsafe { NSKernAttributeName }, kern.as_ref());
         }
-        let single = NSNumber::numberWithInteger(NSUnderlineStyle::Single.0);
-        match style.decoration {
-            Some(TextDecoration::Underline) => {
-                add(unsafe { NSUnderlineStyleAttributeName }, single.as_ref())
+        if let Some(w) = style.word_spacing {
+            // Kerning after each space: UIKit has no word spacing.
+            let kern =
+                NSNumber::numberWithDouble(f64::from(style.letter_spacing.unwrap_or(0.0) + w));
+            let mut at = 0;
+            for c in run.text.chars() {
+                if c == ' ' {
+                    // SAFETY: as `add`; the range is one UTF-16 unit inside the piece.
+                    unsafe {
+                        piece.addAttribute_value_range(
+                            NSKernAttributeName,
+                            kern.as_ref(),
+                            NSRange::new(at, 1),
+                        )
+                    };
+                }
+                at += c.len_utf16();
             }
-            Some(TextDecoration::LineThrough) => add(
-                unsafe { NSStrikethroughStyleAttributeName },
-                single.as_ref(),
-            ),
-            _ => {}
+        }
+        if let Some(d) = style.decoration {
+            let line = NSNumber::numberWithInteger(underline_style(style.decoration_style).0);
+            let color = style.decoration_color.map(ui_color);
+            if d.underline() {
+                add(unsafe { NSUnderlineStyleAttributeName }, line.as_ref());
+                if let Some(c) = &color {
+                    add(unsafe { NSUnderlineColorAttributeName }, c.as_ref());
+                }
+            }
+            if d.line_through() {
+                add(unsafe { NSStrikethroughStyleAttributeName }, line.as_ref());
+                if let Some(c) = &color {
+                    add(unsafe { NSStrikethroughColorAttributeName }, c.as_ref());
+                }
+            }
+        }
+        if let Some(sh) = style.shadow {
+            let shadow = NSShadow::new();
+            shadow.setShadowOffset(CGSize::new(
+                f64::from(sh.offset.dx),
+                f64::from(sh.offset.dy),
+            ));
+            shadow.setShadowBlurRadius(f64::from(sh.blur_radius));
+            // SAFETY: an NSShadow's color is a UIColor on iOS.
+            unsafe { shadow.setShadowColor(Some(ui_color(sh.color).as_ref())) };
+            add(unsafe { NSShadowAttributeName }, shadow.as_ref());
         }
         out.appendAttributedString(&piece);
     }
@@ -1113,6 +1307,20 @@ fn attributed(layout: &TextLayout) -> Retained<NSMutableAttributedString> {
         };
     }
     out
+}
+
+/// UIKit's line for a decoration style. It has no wavy line: a solid one.
+fn underline_style(style: Option<TextDecorationStyle>) -> NSUnderlineStyle {
+    match style {
+        Some(TextDecorationStyle::Double) => NSUnderlineStyle::Double,
+        Some(TextDecorationStyle::Dotted) => {
+            NSUnderlineStyle(NSUnderlineStyle::Single.0 | NSUnderlineStyle::PatternDot.0)
+        }
+        Some(TextDecorationStyle::Dashed) => {
+            NSUnderlineStyle(NSUnderlineStyle::Single.0 | NSUnderlineStyle::PatternDash.0)
+        }
+        _ => NSUnderlineStyle::Single,
+    }
 }
 
 fn text_alignment(align: TextAlign) -> NSTextAlignment {
@@ -1196,6 +1404,7 @@ impl Backend for IosBackend<'_> {
                     src: None,
                     fit: 6,
                     natural: None,
+                    tinted: false,
                 })
             }
             NodeKind::TextField => {
@@ -1292,6 +1501,19 @@ impl Backend for IosBackend<'_> {
                     "fit" => {
                         img.fit = int_of(value, 6);
                         widgets::apply_fit(&img.view, img.fit, img.natural);
+                    }
+                    "tint" => {
+                        let color = match value {
+                            PropValue::Int(c) => Some(Color(*c as u32)),
+                            _ => None,
+                        };
+                        img.tinted = color.is_some();
+                        // SAFETY: `tintColor` is null-resettable: None
+                        // restores the inherited tint.
+                        unsafe { img.view.setTintColor(color.map(ui_color).as_deref()) };
+                        // Redrawn as a template (or not) from now on.
+                        let current = img.view.image();
+                        widgets::show_image(&img.view, current.as_deref(), img.tinted);
                     }
                     _ => log::warn!("unsupported prop {name} on image {node}"),
                 }
@@ -1421,6 +1643,32 @@ impl Backend for IosBackend<'_> {
                     self.decorations.insert(node, decor);
                 }
             }
+            StyleProp::Transform(t) => view.layer().setTransform(ca_transform(t)),
+            // Drawing order; touches still follow the subview order.
+            StyleProp::ZIndex(z) => view.layer().setZPosition(f64::from(*z) as _),
+            StyleProp::ClipShape(_) | StyleProp::ShaderMask(_) => {
+                let mask = match prop {
+                    StyleProp::ClipShape(Some(s)) => Some(Mask::Shape(s.clone())),
+                    StyleProp::ShaderMask(Some(g)) => Some(Mask::Gradient(g.clone())),
+                    _ => None,
+                };
+                match mask {
+                    Some(mask) => {
+                        apply_mask(view, &mask);
+                        self.masks.insert(node, mask);
+                    }
+                    None => {
+                        // SAFETY: removing the mask; nothing else holds it.
+                        unsafe { view.layer().setMask(None) };
+                        self.masks.remove(&node);
+                    }
+                }
+            }
+            StyleProp::ColorFilter(f) => {
+                if f.is_some() {
+                    log::debug!("ColorFiltered is not drawn on iOS yet");
+                }
+            }
             _ => log::warn!("unsupported style {prop} on {node}"),
         }
     }
@@ -1428,7 +1676,7 @@ impl Backend for IosBackend<'_> {
     fn set_frame(&mut self, node: NodeId, frame: Rect) {
         op(format_args!("frame {node} {frame}"));
         let view = self.node(node).as_view();
-        view.setFrame(cg_rect(frame));
+        place(view, frame);
         // Navigators and tabs join the controller hierarchy once in place.
         match self.node(node) {
             NativeView::Navigator { view, stack } => navigation::adopt(&stack.nav, view, self.root),
@@ -1437,6 +1685,9 @@ impl Backend for IosBackend<'_> {
         }
         if let Some(decor) = self.decorations.get(&node) {
             layout_decoration(view, decor);
+        }
+        if let Some(mask) = self.masks.get(&node) {
+            apply_mask(view, mask);
         }
         if let NativeView::Image(img) = self.node(node) {
             widgets::apply_fit(&img.view, img.fit, img.natural);
@@ -1554,6 +1805,7 @@ impl Backend for IosBackend<'_> {
     fn destroy_node(&mut self, node: NodeId) {
         op(format_args!("destroy {node}"));
         self.decorations.remove(&node);
+        self.masks.remove(&node);
         match self.node(node) {
             NativeView::Navigator { stack, .. } => stack.tear_down(),
             NativeView::Tabs { tabs, .. } => navigation::orphan(tabs),

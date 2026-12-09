@@ -5,13 +5,13 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use crate::backend::NodeKind;
-use crate::decoration::BoxDecoration;
+use crate::decoration::{BoxDecoration, Gradient, Offset};
 use crate::hooks::use_safe_area;
 use crate::layout::{
     Alignment, Axis, EdgeInsets, FlexFit, Insets, IntoDp, LayoutKind, StackFit, WrapAlignment,
     WrapCrossAlignment,
 };
-use crate::style::{BorderRadius, StyleProp};
+use crate::style::{BorderRadius, ClipShape, ColorFilter, ShapePath, StyleProp, ViewTransform};
 use crate::widget::{
     Properties, VElement, Widget, collect_children, component, element, key_string,
 };
@@ -537,6 +537,77 @@ typestate_widget!(
     "add `opacity: ...` (ui!) or `.opacity(...)` (builder)"
 );
 
+/// Draws its child moved, scaled or rotated around its centre (a native
+/// view with a transform). Layout ignores it: the child keeps its place
+/// and siblings don't move. Angles are in degrees (Flutter's
+/// `Transform.rotate` takes radians).
+///
+/// `Transform::new().rotate(15).scale(1.1).child(..)`
+pub struct Transform {
+    element: VElement,
+    transform: ViewTransform,
+}
+
+impl Transform {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Transform {
+            element: element("Transform", Some(NodeKind::View), LayoutKind::Box),
+            transform: ViewTransform::IDENTITY,
+        }
+    }
+
+    /// The whole transform at once.
+    pub fn transform(mut self, transform: ViewTransform) -> Self {
+        self.transform = transform;
+        self
+    }
+
+    /// Moves it, in logical pixels.
+    pub fn translate(mut self, offset: Offset) -> Self {
+        self.transform = self.transform.translate(offset.dx, offset.dy);
+        self
+    }
+
+    pub fn scale(mut self, scale: f32) -> Self {
+        self.transform = self.transform.scale(scale);
+        self
+    }
+
+    /// Clockwise, in degrees.
+    pub fn rotate(mut self, degrees: impl IntoDp) -> Self {
+        self.transform = self.transform.rotate(degrees);
+        self
+    }
+
+    /// Drawing order among its siblings: higher on top (default 0).
+    pub fn z_index(mut self, z: i32) -> Self {
+        self.element.set_style(StyleProp::ZIndex(z));
+        self
+    }
+
+    pub fn child(mut self, child: impl Into<Widget>) -> Self {
+        self.element.children = vec![child.into()];
+        self
+    }
+
+    /// Key for list diffing.
+    pub fn key(mut self, key: impl fmt::Display) -> Self {
+        self.element.key = Some(key.to_string());
+        self
+    }
+}
+
+impl From<Transform> for Widget {
+    fn from(t: Transform) -> Widget {
+        let mut e = t.element;
+        if !t.transform.is_identity() {
+            e.set_style(StyleProp::Transform(t.transform));
+        }
+        Widget::Element(Box::new(e))
+    }
+}
+
 /// Paints a decoration behind its child; the border insets the child.
 ///
 /// `DecoratedBox::new().decoration(BoxDecoration::new().color(..)).child(..)`
@@ -590,6 +661,92 @@ impl ClipRRect {
 
 child_setter!(ClipRRect);
 element_widget!(ClipRRect);
+
+/// Clips its child to the ellipse filling its box (a circle when square).
+pub struct ClipOval(VElement);
+
+impl ClipOval {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        let mut e = element("ClipOval", Some(NodeKind::View), LayoutKind::Box);
+        e.set_style(StyleProp::ClipShape(Some(ClipShape::Oval)));
+        ClipOval(e)
+    }
+}
+
+child_setter!(ClipOval);
+element_widget!(ClipOval);
+
+/// Clips its child to a [`ShapePath`], given in fractions of its box
+/// (`.path(..)`); without one, to the box. Edges are smooth on Android 13
+/// and later, and on iOS; older Android versions clip without
+/// anti-aliasing.
+pub struct ClipPath(VElement);
+
+impl ClipPath {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        let mut e = element("ClipPath", Some(NodeKind::View), LayoutKind::Box);
+        e.set_style(StyleProp::ClipShape(Some(
+            ClipShape::Path(ShapePath::new()),
+        )));
+        ClipPath(e)
+    }
+
+    pub fn path(mut self, path: ShapePath) -> Self {
+        self.0
+            .set_style(StyleProp::ClipShape(Some(ClipShape::Path(path))));
+        self
+    }
+}
+
+child_setter!(ClipPath);
+element_widget!(ClipPath);
+
+/// Shows its child only where a gradient is opaque: a fade at an edge, say
+/// (Flutter's `ShaderMask` with `BlendMode.dstIn`).
+///
+/// `ShaderMask::new().gradient(LinearGradient::new([Colors::BLACK, Colors::TRANSPARENT]))`
+pub struct ShaderMask(VElement);
+
+impl ShaderMask {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        ShaderMask(element("ShaderMask", Some(NodeKind::View), LayoutKind::Box))
+    }
+
+    pub fn gradient(mut self, gradient: impl Into<Gradient>) -> Self {
+        self.0
+            .set_style(StyleProp::ShaderMask(Some(gradient.into())));
+        self
+    }
+}
+
+child_setter!(ShaderMask);
+element_widget!(ShaderMask);
+
+/// Changes the colors of its child: `ColorFilter::grayscale()`, or a color
+/// blended over it. Android only for now: iOS draws the child unchanged.
+pub struct ColorFiltered(VElement);
+
+impl ColorFiltered {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        ColorFiltered(element(
+            "ColorFiltered",
+            Some(NodeKind::View),
+            LayoutKind::Box,
+        ))
+    }
+
+    pub fn color_filter(mut self, filter: ColorFilter) -> Self {
+        self.0.set_style(StyleProp::ColorFilter(Some(filter)));
+        self
+    }
+}
+
+child_setter!(ColorFiltered);
+element_widget!(ColorFiltered);
 
 /// Insets its child so it is not covered by system UI (status bar, notch,
 /// home indicator, navigation bar). Re-lays out when the insets change,

@@ -69,7 +69,7 @@ macro_rules! lit_args {
         }
     )*};
 }
-lit_args!(u8, u32, i32, usize, f32, f64, bool, String);
+lit_args!(u8, u32, i32, usize, f32, f64, bool, String, &'static str);
 
 /// The types values can have: arguments by evaluation, plus their names
 /// and equality.
@@ -98,6 +98,8 @@ value_types!(
     FontWeight,
     FontStyle,
     TextDecoration,
+    TextDecorationStyle,
+    TextShadow,
     TextAlign,
     TextOverflow,
     TextWidthBasis,
@@ -108,6 +110,8 @@ value_types!(
     BorderSide,
     BoxShadow,
     LinearGradient,
+    RadialGradient,
+    SweepGradient,
     BoxDecoration,
     BoxShape,
     Alignment,
@@ -121,12 +125,40 @@ value_types!(
     WrapAlignment,
     WrapCrossAlignment,
     FlexDirection,
+    Position,
+    FlexWrap,
+    Overflow,
+    TextTransform,
+    ViewTransform,
     BoxFit,
+    ResizeMode,
+    ShapePath,
+    BlendMode,
+    ColorFilter,
     TextInputType,
     TextInputAction,
     Style,
     InputDecoration,
 );
+
+/// Any of the three gradients.
+impl HotArg for Gradient {
+    fn from_arg(lit: &Lit) -> Result<Self, EvalError> {
+        let value = eval(lit)?;
+        let value = match value.downcast::<LinearGradient>() {
+            Ok(g) => return Ok(Gradient::Linear(*g)),
+            Err(v) => v,
+        };
+        let value = match value.downcast::<RadialGradient>() {
+            Ok(g) => return Ok(Gradient::Radial(*g)),
+            Err(v) => v,
+        };
+        match value.downcast::<SweepGradient>() {
+            Ok(g) => Ok(Gradient::Sweep(*g)),
+            Err(_) => Err(EvalError::Invalid("expected a gradient".into())),
+        }
+    }
+}
 
 impl<T: HotArg> HotArg for Vec<T> {
     fn from_arg(lit: &Lit) -> Result<Self, EvalError> {
@@ -200,7 +232,8 @@ fn registry() -> &'static Registry {
                 GREEN, LIME, YELLOW, AMBER, ORANGE, BROWN, GREY;
             FontWeight: W100, W200, W300, W400, W500, W600, W700, W800, W900, NORMAL, BOLD;
             FontStyle: Normal, Italic;
-            TextDecoration: None, Underline, LineThrough;
+            TextDecoration: None, Underline, LineThrough, UnderlineLineThrough;
+            TextDecorationStyle: Solid, Double, Dotted, Dashed, Wavy;
             TextAlign: Left, Right, Center, Justify, Start, End;
             TextOverflow: Clip, Ellipsis, Visible;
             TextWidthBasis: Parent, LongestLine;
@@ -208,6 +241,7 @@ fn registry() -> &'static Registry {
             BorderRadius: ZERO;
             BorderSide: NONE;
             Offset: ZERO;
+            ViewTransform: IDENTITY;
             Alignment: TOP_LEFT, TOP_CENTER, TOP_RIGHT, CENTER_LEFT, CENTER, CENTER_RIGHT,
                 BOTTOM_LEFT, BOTTOM_CENTER, BOTTOM_RIGHT;
             MainAxisAlignment: Start, End, Center, SpaceBetween, SpaceAround, SpaceEvenly;
@@ -221,8 +255,18 @@ fn registry() -> &'static Registry {
             WrapAlignment: Start, End, Center, SpaceBetween, SpaceAround, SpaceEvenly;
             WrapCrossAlignment: Start, End, Center;
             FlexDirection: Column, Row;
+            Position: Relative, Absolute;
+            FlexWrap: NoWrap, Wrap;
+            Overflow: Visible, Hidden;
+            TextTransform: None, Uppercase, Lowercase, Capitalize;
+            AlignSelf: Start, End, Center, Stretch, Baseline;
             BoxShape: Rectangle, Circle;
             BoxFit: Fill, Contain, Cover, FitWidth, FitHeight, None, ScaleDown;
+            ResizeMode: Cover, Contain, Stretch, Center;
+            BlendMode: Clear, Src, Dst, SrcOver, DstOver, SrcIn, DstIn, SrcOut, DstOut, SrcATop,
+                DstATop, Xor, Plus, Modulate, Screen, Overlay, Darken, Lighten, ColorDodge,
+                ColorBurn, HardLight, SoftLight, Difference, Exclusion, Multiply, Hue,
+                Saturation, Color, Luminosity;
             TextInputType: Text, Multiline, Number, Phone, EmailAddress, Url, VisiblePassword;
             TextInputAction: Done, Go, Next, Search, Send, Newline;
         }
@@ -235,6 +279,7 @@ fn registry() -> &'static Registry {
                 None => return Err(EvalError::Invalid(format!("`{s}` is not a hex color"))),
             };
             "TextStyle::new"() => TextStyle::new();
+            "TextShadow::new"() => TextShadow::new();
             "EdgeInsets::all"(v: f32) => EdgeInsets::all(v);
             "EdgeInsets::symmetric"(h: f32, v: f32) => EdgeInsets::symmetric(h, v);
             "EdgeInsets::only"(l: f32, t: f32, rt: f32, b: f32) => EdgeInsets::only(l, t, rt, b);
@@ -248,10 +293,16 @@ fn registry() -> &'static Registry {
             "BorderSide::new"(c: Color, w: f32) => BorderSide::new(c, w);
             "BoxShadow::new"() => BoxShadow::new();
             "LinearGradient::new"(colors: Vec<Color>) => LinearGradient::new(colors);
+            "RadialGradient::new"(colors: Vec<Color>) => RadialGradient::new(colors);
+            "SweepGradient::new"(colors: Vec<Color>) => SweepGradient::new(colors);
             "BoxDecoration::new"() => BoxDecoration::new();
             "Alignment::new"(x: f32, y: f32) => Alignment::new(x, y);
             "Offset::new"(dx: f32, dy: f32) => Offset::new(dx, dy);
             "Style::new"() => Style::new();
+            "ViewTransform::new"() => ViewTransform::new();
+            "ShapePath::new"() => ShapePath::new();
+            "ColorFilter::grayscale"() => ColorFilter::grayscale();
+            "ColorFilter::mode"(c: Color, m: BlendMode) => ColorFilter::mode(c, m);
             "InputDecoration::new"() => InputDecoration::new();
         }
         methods! { r;
@@ -266,6 +317,10 @@ fn registry() -> &'static Registry {
                 letter_spacing(v: f32);
                 height(v: f32);
                 decoration(d: TextDecoration);
+                decoration_color(c: Color);
+                decoration_style(s: TextDecorationStyle);
+                word_spacing(v: f32);
+                shadow(s: TextShadow);
                 font_family(f: String);
             }
             Border {
@@ -285,9 +340,20 @@ fn registry() -> &'static Registry {
                 end(a: Alignment);
                 stops(s: Vec<f32>);
             }
+            RadialGradient {
+                center(a: Alignment);
+                radius(v: f32);
+                stops(s: Vec<f32>);
+            }
+            SweepGradient {
+                center(a: Alignment);
+                start_angle(v: f32);
+                end_angle(v: f32);
+                stops(s: Vec<f32>);
+            }
             BoxDecoration {
                 color(c: Color);
-                gradient(g: LinearGradient);
+                gradient(g: Gradient);
                 border(b: Border);
                 border_radius(b: BorderRadius);
                 box_shadow(s: Vec<BoxShadow>);
@@ -327,6 +393,75 @@ fn registry() -> &'static Registry {
                 font_size(v: f32);
                 font_weight(v: FontWeight);
                 text_align(v: TextAlign);
+                position(v: Position);
+                top(v: f32);
+                left(v: f32);
+                right(v: f32);
+                bottom(v: f32);
+                flex_wrap(v: FlexWrap);
+                align_self(v: AlignSelf);
+                flex_grow(v: f32);
+                flex_shrink(v: f32);
+                flex_basis(v: f32);
+                min_width(v: f32);
+                max_width(v: f32);
+                min_height(v: f32);
+                max_height(v: f32);
+                aspect_ratio(v: f32);
+                overflow(v: Overflow);
+                border_top_left_radius(v: f32);
+                border_top_right_radius(v: f32);
+                border_bottom_right_radius(v: f32);
+                border_bottom_left_radius(v: f32);
+                border_top_width(v: f32);
+                border_right_width(v: f32);
+                border_bottom_width(v: f32);
+                border_left_width(v: f32);
+                border_top_color(v: Color);
+                border_right_color(v: Color);
+                border_bottom_color(v: Color);
+                border_left_color(v: Color);
+                shadow_color(v: Color);
+                shadow_offset(v: Offset);
+                shadow_opacity(v: f32);
+                shadow_radius(v: f32);
+                elevation(v: f32);
+                transform(v: ViewTransform);
+                z_index(v: i32);
+                font_family(v: &'static str);
+                font_style(v: FontStyle);
+                letter_spacing(v: f32);
+                line_height(v: f32);
+                text_decoration_line(v: TextDecoration);
+                text_decoration_color(v: Color);
+                text_decoration_style(v: TextDecorationStyle);
+                text_transform(v: TextTransform);
+                text_shadow_color(v: Color);
+                text_shadow_offset(v: Offset);
+                text_shadow_radius(v: f32);
+            }
+            TextShadow {
+                color(c: Color);
+                offset(o: Offset);
+                blur_radius(v: f32);
+            }
+            ShapePath {
+                move_to(x: f32, y: f32);
+                line_to(x: f32, y: f32);
+                quad_to(cx: f32, cy: f32, x: f32, y: f32);
+                cubic_to(ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32);
+                close();
+            }
+            ViewTransform {
+                translate(x: f32, y: f32);
+                translate_x(v: f32);
+                translate_y(v: f32);
+                scale(v: f32);
+                scale_x(v: f32);
+                scale_y(v: f32);
+                rotate(v: f32);
+                rotate_x(v: f32);
+                rotate_y(v: f32);
             }
         }
         r
