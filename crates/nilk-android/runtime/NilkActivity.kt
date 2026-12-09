@@ -71,7 +71,7 @@ class NilkActivity : Activity() {
         System.loadLibrary(libraryName())
         threaded = !intent.getBooleanExtra(MAIN_THREAD_RUNTIME, false)
         runtime = if (threaded) Handler(runtimeLooper()) else mainHandler
-        NilkEvents.wake = if (threaded) ({ requestFlush() }) else null
+        NilkEvents.wake = if (threaded) ({ handleEvents() }) else null
         if (threaded) {
             // The first frame waits for the first layout.
             holdFor(FIRST_FRAME_HOLD_MS)
@@ -326,6 +326,20 @@ class NilkActivity : Activity() {
         }
     }
 
+    /**
+     * Threaded: events were queued for the runtime ([NilkEvents.drain]).
+     * Handling them flushes only if state changed, through [requestFlush].
+     */
+    private fun handleEvents() {
+        if (eventsPosted.compareAndSet(false, true)) runtime.post(eventsTask)
+    }
+
+    private val eventsPosted = AtomicBoolean(false)
+    private val eventsTask = Runnable {
+        eventsPosted.set(false)
+        nativeHandleEvents()
+    }
+
     private val flushPosted = AtomicBoolean(false)
     private val flushDeferred = AtomicBoolean(false)
     /** Buffers posted and not yet shown (applied, then a frame passed). */
@@ -401,6 +415,7 @@ class NilkActivity : Activity() {
     private external fun nativeStart(
         activity: Activity, widthDp: Float, heightDp: Float, density: Float)
     private external fun nativeRemeasure()
+    private external fun nativeHandleEvents()
     private external fun nativeResize(
         widthDp: Float, heightDp: Float, density: Float,
         left: Float, top: Float, right: Float, bottom: Float, generation: Int)

@@ -9,6 +9,7 @@
 //! | `NilkActivity.nativeResize(w, h, d, l,t,r,b)`| [`resize`]      |
 //! | `NilkActivity.nativeRemeasure()`             | [`remeasure`]   |
 //! | `NilkActivity.nativeFlush()`                 | [`flush`]       |
+//! | `NilkActivity.nativeHandleEvents()`          | [`handle_events`] |
 //! | `NilkActivity.nativeBack()`                  | [`back`]        |
 //! | `NilkActivity.nativeOpenUrl(url)`            | [`open_url`]    |
 //! | `NilkActivity.nativeStop()`                  | [`stop`]        |
@@ -159,6 +160,16 @@ macro_rules! export_app {
             _this: $crate::jni::objects::JObject<'local>,
         ) {
             $crate::flush(env);
+        }
+
+        // SAFETY: (no_mangle) unique JNI symbol; matches
+        // `nativeHandleEvents()`.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_nilk_NilkActivity_nativeHandleEvents<'local>(
+            env: $crate::jni::JNIEnv<'local>,
+            _this: $crate::jni::objects::JObject<'local>,
+        ) {
+            $crate::handle_events(env);
         }
 
         // SAFETY: (no_mangle) unique JNI symbol; matches
@@ -659,6 +670,19 @@ pub fn flush(mut env: JNIEnv<'_>) {
     nilk_core::ffi_guard("nativeFlush", (), || {
         debug_assert_runtime_thread(&mut env);
         with_state(&mut env, "nativeFlush", |dom, b| dom.flush(b));
+    });
+}
+
+/// Implementation of `NilkActivity.nativeHandleEvents()` (runtime on its
+/// own thread): handles the events the main thread queued, like
+/// `nativeEvents` does on the main thread. No flush unless one was asked
+/// for; that one goes through `requestFlush`, at most one per frame.
+#[doc(hidden)]
+pub fn handle_events(mut env: JNIEnv<'_>) {
+    nilk_core::ffi_guard("nativeHandleEvents", (), || {
+        debug_assert_runtime_thread(&mut env);
+        // `with_state` handles the queued events before the call.
+        with_state(&mut env, "nativeHandleEvents", |_, _| {});
     });
 }
 

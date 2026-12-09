@@ -30,6 +30,8 @@ How each synchronous call was replaced:
   first frame, 300 ms for a resize and 100 ms for a measurement.
 - **Back** is asynchronous: if no screen handles it, the task moves to the
   back afterwards.
+- **Events** are handled on the runtime's thread without a flush; a
+  flush follows only if they changed state, as on the main thread.
 - **TextField:** event batches carry a sequence number, so a value the
   runtime sends back does not overwrite typing it has not seen yet.
 - **Flushes** wait while a buffer is still on its way to the screen. The
@@ -77,21 +79,21 @@ Every syntax. Main thread → own thread:
 
 | Scenario | Syntax | Frames | Janky | p50/p95 ms |
 |---|---|---:|---:|---:|
-| busy | builder | 383 → 602 | 24.8% → 0.7% | 7/48 → 23/29 |
-| busy | ui | 387 → 614 | 24.8% → 0.7% | 7/48 → 23/29 |
-| busy | rsx | 385 → 605 | 24.9% → 0.7% | 7/53 → 23/29 |
-| counter | builder | 610 → 610 | 0.8% → 0.3% | 25/26 → 19/24 |
-| counter | ui | 607 → 610 | 0.8% → 0.5% | 25/26 → 20/24 |
-| counter | rsx | 609 → 611 | 0.7% → 0.5% | 25/26 → 21/30 |
-| ticker | builder | 106 → 109 | 96.2% → 93.6% | 53/69 → 57/77 |
-| ticker | ui | 106 → 110 | 96.2% → 92.7% | 57/65 → 57/73 |
-| ticker | rsx | 107 → 112 | 95.3% → 91.1% | 61/69 → 61/73 |
-| chat | builder | 614 → 609 | 0.8% → 0.8% | 23/31 → 23/31 |
-| chat | ui | 612 → 610 | 0.8% → 0.8% | 23/31 → 23/31 |
-| chat | rsx | 604 → 609 | 0.8% → 0.7% | 23/32 → 23/31 |
-| list | builder | 608 → 603 | 0.7% → 0.7% | 23/31 → 23/29 |
-| list | ui | 606 → 610 | 0.7% → 0.7% | 23/31 → 23/29 |
-| list | rsx | 608 → 605 | 0.7% → 0.7% | 23/29 → 23/29 |
+| busy | builder | 397 → 603 | 24.7% → 0.7% | 8/48 → 23/30 |
+| busy | ui | 383 → 611 | 25.3% → 0.7% | 7/46 → 22/29 |
+| busy | rsx | 387 → 612 | 24.8% → 0.7% | 7/48 → 23/29 |
+| counter | builder | 607 → 611 | 0.7% → 0.5% | 25/26 → 19/24 |
+| counter | ui | 609 → 611 | 0.7% → 0.7% | 24/26 → 20/23 |
+| counter | rsx | 609 → 613 | 0.8% → 0.5% | 25/26 → 20/24 |
+| ticker | builder | 107 → 110 | 95.3% → 92.7% | 57/73 → 65/77 |
+| ticker | ui | 105 → 110 | 97.1% → 92.7% | 57/77 → 61/73 |
+| ticker | rsx | 107 → 111 | 95.3% → 92.8% | 61/65 → 61/73 |
+| chat | builder | 609 → 614 | 0.8% → 0.7% | 23/31 → 23/31 |
+| chat | ui | 610 → 613 | 0.7% → 0.7% | 23/31 → 23/31 |
+| chat | rsx | 609 → 609 | 0.7% → 0.7% | 23/31 → 23/31 |
+| list | builder | 607 → 607 | 0.7% → 0.7% | 23/31 → 23/30 |
+| list | ui | 607 → 611 | 0.7% → 0.7% | 23/30 → 22/28 |
+| list | rsx | 612 → 606 | 0.7% → 0.7% | 23/29 → 23/31 |
 
 **Busy** is the stage's target. With the runtime on the main thread, the
 50 ms bursts block scrolling: a quarter of the frames are janky and the
@@ -116,36 +118,38 @@ same thread.
 
 | Scenario | Syntax | Flushes | Flush ms | UI CPU ms | Runtime CPU ms | Process CPU ms |
 |---|---|---:|---:|---:|---:|---:|
-| busy | builder | 19 → 46 | 510 → 514 | 630 → 180 | — → 520 | 850 → 1,010 |
-| busy | ui | 20 → 46 | 511 → 515 | 625 → 175 | — → 520 | 850 → 1,005 |
-| busy | rsx | 19 → 45 | 510 → 515 | 630 → 170 | — → 520 | 850 → 990 |
-| counter | builder | 113 → 116 | 78 → 143 | 195 → 220 | — → 160 | 445 → 810 |
-| counter | ui | 117 → 116 | 80 → 138 | 200 → 230 | — → 160 | 440 → 820 |
-| counter | rsx | 113 → 116 | 85 → 141 | 210 → 220 | — → 160 | 490 → 810 |
-| ticker | builder | 10 → 10 | 320 → 414 | 860 → 600 | — → 420 | 1,020 → 1,185 |
-| ticker | ui | 10 → 10 | 319 → 407 | 880 → 600 | — → 410 | 1,035 → 1,195 |
-| ticker | rsx | 10 → 10 | 322 → 403 | 870 → 600 | — → 410 | 1,025 → 1,180 |
-| chat | builder | 12 → 47 | 17 → 21 | 165 → 155 | — → 30 | 450 → 470 |
-| chat | ui | 12 → 47 | 17 → 21 | 160 → 155 | — → 30 | 460 → 475 |
-| chat | rsx | 12 → 45 | 16 → 21 | 165 → 160 | — → 30 | 470 → 480 |
-| list | builder | 15 → 63 | 16 → 25 | 180 → 190 | — → 30 | 470 → 525 |
-| list | ui | 14 → 64 | 15 → 23 | 180 → 180 | — → 30 | 475 → 510 |
-| list | rsx | 15 → 63 | 18 → 23 | 200 → 180 | — → 30 | 490 → 515 |
+| busy | builder | 20 → 20 | 511 → 512 | 630 → 160 | — → 520 | 880 → 980 |
+| busy | ui | 20 → 20 | 510 → 514 | 620 → 180 | — → 520 | 840 → 1,010 |
+| busy | rsx | 20 → 20 | 510 → 514 | 630 → 170 | — → 520 | 860 → 1,010 |
+| counter | builder | 111 → 114 | 76 → 134 | 190 → 220 | — → 150 | 440 → 800 |
+| counter | ui | 125 → 115 | 107 → 138 | 260 → 220 | — → 160 | 580 → 805 |
+| counter | rsx | 119 → 116 | 82 → 153 | 210 → 230 | — → 160 | 460 → 835 |
+| ticker | builder | 10 → 10 | 322 → 408 | 875 → 600 | — → 410 | 1,040 → 1,190 |
+| ticker | ui | 10 → 10 | 329 → 410 | 885 → 610 | — → 410 | 1,045 → 1,195 |
+| ticker | rsx | 10 → 10 | 323 → 408 | 860 → 610 | — → 410 | 1,020 → 1,195 |
+| chat | builder | 12 → 12 | 15 → 16 | 170 → 150 | — → 20 | 460 → 460 |
+| chat | ui | 12 → 12 | 15 → 16 | 160 → 150 | — → 20 | 470 → 470 |
+| chat | rsx | 13 → 12 | 16 → 18 | 180 → 160 | — → 20 | 470 → 470 |
+| list | builder | 14 → 17 | 17 → 18 | 190 → 170 | — → 30 | 490 → 500 |
+| list | ui | 14 → 17 | 16 → 21 | 180 → 180 | — → 30 | 475 → 505 |
+| list | rsx | 15 → 17 | 17 → 20 | 180 → 180 | — → 30 | 465 → 500 |
 
 **Main thread.** It does less where Nilk's work was large:
 
-- **Busy:** −72%. The bursts are gone from the main thread.
+- **Busy:** −73%. The bursts are gone from the main thread.
 - **Ticker:** −31%.
 
 In the counter, chat and list, the main thread's time goes mostly to
-Android's own drawing, so it stays about the same. In the counter it is
-up 5–15%: the main thread now applies each buffer, and the runtime's
-work runs at lower CPU clocks (below).
+Android's own drawing, so it stays about the same (−15% to +16%).
 
-**The same work takes longer on the runtime's thread.** The counter's
-flush time rose from 78–85 to 138–143 ms a second, with the same number
-of flushes and the same native calls. Process CPU rose from about 450 to
-815 ms a second.
+**Chat and list cost the same in both modes:** the same flushes, flush
+time and process CPU, within a few percent.
+
+**In the counter and ticker, the same work takes longer on the runtime's
+thread.** The counter's flush time rose from 76–107 to 134–153 ms a
+second, with the same number of flushes and the same native calls, and
+process CPU from 440–580 to 800–835 ms a second. The ticker's process
+CPU rose 14–17%.
 
 The cause is the CPU clock. Sampled during the counter:
 
@@ -169,20 +173,44 @@ Things tried that did not raise the clock:
 
 Counted in cycles, the counter's runtime work is about 30% higher than on
 the main thread: roughly 189 against 144 million cycles a second. Part of
-that is real cost:
+that is real cost, such as the measurement cache.
 
-- the measurement cache;
-- copying each buffer into a Java array to hand it over;
-- the extra flushes the event wake-ups cause in chat and list (45–64 a
-  second instead of 12–15, many of them nearly empty).
+An earlier version ran a full flush for every batch of events (45–64
+flushes a second in chat and list instead of 12–15); events are now
+handled without one.
+
+Copying each buffer into a Java array costs little: the counter sends
+13 KB a second and the ticker 250 KB in 10 buffers. So buffers are still
+copied, not shared.
+
+### Energy (estimate)
+
+The phone is charging during the benchmarks, so Android keeps no
+per-app energy figures. The estimate below comes from sampling every
+0.5 s each thread's CPU time and its core's clock, weighted by the
+phone's power profile (`dumpsys batterystats --power-profile`: 37–87 mA
+per little core, 75–100 mA per big core, by clock). Three alternating
+rounds of 30 s, builder syntax, medians:
+
+| Scenario | CPU s/s, main thread → own thread | Energy mAh/min, main → own |
+|---|---:|---:|
+| counter | 1.32 → 0.97 (−26%) | 1.13 → 1.08 (−5%) |
+| list (scrolling) | 0.14 → 0.13 (−6%) | 0.23 → 0.22 (−4%) |
+| ticker | 1.17 → 1.37 (+18%) | 1.79 → 2.06 (+15%) |
+
+The sampler itself adds load and can shift the clocks, which is why its
+counter CPU disagrees with the bench app's own figures above. The
+ticker, which updates 200 texts ten times a second, costs about 15% more
+energy on its own thread. The counter and list cost about the same or
+slightly less.
 
 ### Cold start (median of 3, ms)
 
 | | builder | ui | rsx |
 |---|---:|---:|---:|
 | Stage 2 (median of 10) | 720 | 820 | 768 |
-| Stage 3, main thread | 740 | 709 | 793 |
-| Stage 3, own thread | 736 | 669 | 715 |
+| Stage 3, main thread | 941 | 774 | 855 |
+| Stage 3, own thread | 779 | 678 | 684 |
 
 The first frame waits for the first complete layout, as on the main
 thread. Starts are within the spread of earlier runs (Stage 1 ranged
@@ -191,11 +219,12 @@ thread. Starts are within the spread of earlier runs (Stage 1 ranged
 ### Memory and size
 
 **Memory:**
-- **Steady RSS** is about the same in both modes and as in Stage 2:
-  - counter: 137–144 MB on the main thread, 144 MB on its own thread
-    (Stage 2: 141–147 MB);
-  - ticker: 174–175 and 170 MB (Stage 2: 175–177 MB);
-  - chat and list: 150–160 MB.
+- **Steady RSS** is within the run-to-run spread in both modes and as in
+  Stage 2:
+  - counter: 146–150 MB on the main thread, 146–147 MB on its own
+    thread (Stage 2: 141–147 MB);
+  - ticker: 163–175 and 174 MB (Stage 2: 175–177 MB);
+  - chat and list: 144–151 and 159–164 MB (Stage 2: 144–162 MB).
 - **Peak RSS** is the same in both modes.
 - **Live views** are the same in both modes.
 
@@ -254,15 +283,17 @@ The host tests run the whole `nilk` suite a second time with
   janky frames fall from 25% to 0.7%, and the phone draws 605 frames
   instead of 385.
 - **Target: main-thread work drops sharply.** Met where Nilk's work was
-  large: −72% in busy, −31% in the ticker. Where drawing dominates
+  large: −73% in busy, −31% in the ticker. Where drawing dominates
   (counter, chat, list), the main thread's time is about unchanged.
 - **Every other scenario draws as well or better.**
-- **The runtime's work takes longer on its own thread:** +65–75% flush
-  time in the counter, +27% in the ticker. That is mostly the system
-  choosing lower clocks once the main thread is light. Counted in cycles,
-  the counter's work is about 30% higher. This is above the 3% rule, on a
-  metric that moved off the main thread. Whether that trade is right is
-  a decision for review.
+- **Chat and list cost the same in both modes.**
+- **The counter and ticker cost more on the runtime's thread:** flush
+  time +30–75% in the counter and +27% in the ticker, mostly because the
+  system lowers the clocks once the main thread is light. Counted in
+  cycles the counter's work is about 30% higher. The estimated energy is
+  about the same for the counter and 15% higher for the ticker. This is
+  above the 3% rule, on work that moved off the main thread; the switch
+  stays until the ticker's cost is understood.
 - **Waits on the main thread:** only `onSaveInstanceState` (at most
   200 ms).
 - **Kept on the main thread:** measuring controls and screen insets,
