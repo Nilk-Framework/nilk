@@ -20,7 +20,7 @@ tokio = { workspace = true, features = ["time"] }
 sha2 = "0.10"
 base64 = "0.23"
 # Only to tell whether a derived address is on the Ed25519 curve.
-curve25519-dalek = { version = "4.1", default-features = false }
+curve25519-dalek = { version = "5.1", default-features = false }
 
 [dev-dependencies]
 nilk-test.workspace = true
