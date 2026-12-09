@@ -3,7 +3,8 @@
     <!-- Image.network -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- The app's plugins -->
-{{permissions}}    <application
+{{permissions}}    <!-- Apps the app's plugins look for (package visibility) -->
+{{queries}}    <application
         android:label="${nilkLabel}"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:enableOnBackInvokedCallback="true">

@@ -56,6 +56,9 @@ permissions = ["android.permission.CAMERA"]
 deployment_target = "15.0"
 team_id = "ABCDE12345"       # your Apple team id: for running on an iPhone
 info = { NSCameraUsageDescription = "Scans receipts into your notes" }
+
+[web3]                       # only for apps using nilk-web3
+redirect_scheme = "myapp"    # must be in app.url_schemes
 ```
 
 | Key | Default | |
@@ -68,7 +71,8 @@ info = { NSCameraUsageDescription = "Scans receipts into your notes" }
 | `android.permissions` | `[]` | `<uses-permission>`s the app needs beside its plugins' ones. |
 | `ios.deployment_target` | `"15.0"` | The lowest iOS version. |
 | `ios.team_id` | `""` | Your Apple developer team id. Not needed for the simulator. |
-| `ios.info` | `{}` | Info.plist entries, such as the purpose strings iOS shows when asking for a permission. They win over plugins' entries. |
+| `ios.info` | `{}` | Info.plist entries, such as the purpose strings iOS shows when asking for a permission. A string wins over plugins' entries; a list of strings (`LSApplicationQueriesSchemes = ["mail"]`) is merged with theirs. |
+| `web3.redirect_scheme` | (none) | For nilk-web3: the URL scheme wallet apps send the user back with, the same as `Web3Config`'s. The build fails if it isn't one of `app.url_schemes`. |
 
 Unknown keys are an error, so a typo doesn't go unnoticed.
 

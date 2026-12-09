@@ -30,6 +30,11 @@ members = [
     "plugins/notifications",
     "plugins/share",
     "plugins/http",
+    "plugins/web3",
+    "plugins/walletconnect",
+    "plugins/evm",
+    "plugins/solana",
+    "plugins/stellar",
 ]
 
 [workspace.package]
@@ -62,6 +67,7 @@ nilk-secure-storage = { path = "plugins/secure-storage", version = "0.0.11" }
 nilk-image-picker = { path = "plugins/image-picker", version = "0.0.11" }
 nilk-notifications = { path = "plugins/notifications", version = "0.0.11" }
 nilk-share = { path = "plugins/share", version = "0.0.11" }
+nilk-web3 = { path = "plugins/web3", version = "0.0.11" }
 
 log = "0.4.35"
 serde = "1.0.229"

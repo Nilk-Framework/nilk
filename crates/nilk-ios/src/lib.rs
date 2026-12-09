@@ -549,7 +549,7 @@ pub unsafe fn open_url(url: *const std::ffi::c_char) {
         .to_string_lossy()
         .into_owned();
     nilk_core::ffi_guard("nilk_open_url", (), || {
-        log::info!("nilk_open_url: {url}");
+        log::info!("nilk_open_url: {}", nilk_core::debug::redact_url(&url));
         if STATE.with_borrow(Option::is_none) {
             LINK.with_borrow_mut(|l| *l = Some(url));
             return;
@@ -1461,7 +1461,14 @@ impl Backend for IosBackend<'_> {
     }
 
     fn set_prop(&mut self, node: NodeId, name: &str, value: &PropValue) {
-        op(format_args!("set_prop {node} {name}={value:?}"));
+        match value {
+            // A text field's text: it may be a password or a recovery phrase.
+            PropValue::Str(s) if name == "value" => op(format_args!(
+                "set_prop {node} {name}={}",
+                nilk_core::debug::redact_text(s)
+            )),
+            _ => op(format_args!("set_prop {node} {name}={value:?}")),
+        }
         nilk_core::stats::native_bytes(
             name.len()
                 + match value {
@@ -1603,7 +1610,7 @@ impl Backend for IosBackend<'_> {
             ("enabled", PropValue::Bool(_) | PropValue::Unset) => {
                 button.setEnabled(!matches!(value, PropValue::Bool(false)))
             }
-            _ => log::warn!("unsupported prop {name}={value:?} on {node}"),
+            _ => log::warn!("unsupported prop {name} on {node}"),
         }
     }
 

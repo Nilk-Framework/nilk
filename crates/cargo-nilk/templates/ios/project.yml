@@ -4,7 +4,8 @@ name: {{project}}
 options:
   deploymentTarget:
     iOS: "{{deployment_target}}"
-settings:
+# Swift packages the app's plugins use.
+{{packages}}settings:
   base:
     DEVELOPMENT_TEAM: "{{team_id}}"
     CODE_SIGN_STYLE: Automatic
@@ -22,7 +23,7 @@ targets:
       # The Rust static library and its header, built by cargo-nilk.
       - framework: Frameworks/NilkFFI.xcframework
         embed: false
-      # Frameworks the app's plugins use.
+      # Frameworks and Swift packages the app's plugins use.
 {{frameworks}}    settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: {{app_id}}

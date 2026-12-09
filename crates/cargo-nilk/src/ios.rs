@@ -125,6 +125,7 @@ fn generate(project: &Project, runtime: &Path, out: &Path) -> Result<()> {
     let vars = [
         ("url_types", url_types.as_str()),
         ("frameworks", parts.frameworks.as_str()),
+        ("packages", parts.packages.as_str()),
         ("info", parts.info.as_str()),
         ("conditions", parts.conditions.as_str()),
         ("project", name.as_str()),

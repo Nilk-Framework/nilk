@@ -13,16 +13,16 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // Before Rust starts: plugins may be called during the first render.
         NilkPlugins.install()
         // A deep link that starts the app: its navigators start at its
-        // screens.
-        for context in connectionOptions.urlContexts {
+        // screens. Plugins see it first (a wallet's answer is theirs).
+        for context in connectionOptions.urlContexts where !NilkPlugins.openURL(context.url) {
             nilk_open_url(context.url.absoluteString)
         }
         nilk_start(Unmanaged.passUnretained(windowScene).toOpaque())
     }
 
-    /// A deep link while the app runs.
+    /// A deep link while the app runs; plugins see it first.
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
-        for context in URLContexts {
+        for context in URLContexts where !NilkPlugins.openURL(context.url) {
             nilk_open_url(context.url.absoluteString)
         }
     }

@@ -53,6 +53,7 @@ export const SECTIONS: DocSection[] = [
       { slug: "plugins/haptics", title: "Haptics", description: "nilk-haptics: impacts, selection ticks and notification feedback." },
       { slug: "plugins/url-launcher", title: "URL launcher", description: "nilk-url-launcher: open links in the browser or another app." },
       { slug: "plugins/share", title: "Share", description: "nilk-share: the system share sheet." },
+      { slug: "plugins/web3-widgets", title: "Web3 widgets", description: "nilk-web3: ConnectButton, AccountChip and NetworkSwitcher, their variants and themes." },
     ],
   },
   {

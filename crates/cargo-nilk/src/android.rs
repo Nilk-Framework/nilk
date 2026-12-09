@@ -396,6 +396,7 @@ fn generate(project: &Project, sdk: &Sdk, runtime: &Path, out: &Path) -> Result<
     vars.push(("dependencies", parts.dependencies.as_str()));
     vars.push(("permissions", parts.permissions.as_str()));
     vars.push(("application", parts.application.as_str()));
+    vars.push(("queries", parts.queries.as_str()));
     let url_schemes = url_scheme_filter(&app.url_schemes);
     vars.push(("url_schemes", url_schemes.as_str()));
 
