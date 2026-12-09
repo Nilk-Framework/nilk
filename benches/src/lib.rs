@@ -54,7 +54,7 @@ impl Harness {
                 self.tick();
                 self.scroll_by(200.0);
             }
-            Scenario::List => self.scroll_by(320.0),
+            Scenario::List | Scenario::Busy => self.scroll_by(320.0),
         }
         self.app.backend.take_ops();
     }
@@ -85,9 +85,11 @@ impl Harness {
     }
 }
 
-/// Every scenario in every syntax.
+/// Every scenario in every syntax, but `busy` (the list while the runtime
+/// burns CPU, which only means something on a device).
 pub fn cases() -> impl Iterator<Item = (Scenario, Syntax)> {
     Scenario::ALL
         .into_iter()
+        .filter(|s| *s != Scenario::Busy)
         .flat_map(|s| Syntax::ALL.into_iter().map(move |x| (s, x)))
 }

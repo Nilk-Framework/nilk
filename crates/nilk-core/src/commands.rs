@@ -186,6 +186,8 @@ pub mod op {
 pub struct CommandBuffer {
     bytes: Vec<u8>,
     names: HashMap<String, u16>,
+    /// A detached batch asked for a flush (see [`CommandBuffer::batch_detached`]).
+    flush_requested: bool,
 }
 
 impl Default for CommandBuffer {
@@ -201,6 +203,7 @@ impl CommandBuffer {
         CommandBuffer {
             bytes: vec![op::RESET],
             names: HashMap::new(),
+            flush_requested: false,
         }
     }
 
@@ -212,13 +215,39 @@ impl CommandBuffer {
     /// Wraps `target`: changes made through the result are buffered, and
     /// applied with one call when it is flushed or dropped.
     pub fn batch<'a>(&'a mut self, target: &'a mut dyn Backend) -> Batched<'a> {
-        Batched { buf: self, target }
+        Batched {
+            buf: self,
+            target,
+            detached: false,
+        }
+    }
+
+    /// Like [`batch`](Self::batch), for a target that applies the buffer on
+    /// another thread than the one it is encoded on. All the changes go out
+    /// in one buffer, at the flush: measuring a control or a screen's insets
+    /// doesn't apply what is buffered first (the target answers from what
+    /// it knows), so the other thread never shows a half-made change. And
+    /// [`request_flush`](Backend::request_flush) is not sent to the target
+    /// but noted, for [`take_flush_request`](Self::take_flush_request): the
+    /// encoding thread schedules its own next flush.
+    pub fn batch_detached<'a>(&'a mut self, target: &'a mut dyn Backend) -> Batched<'a> {
+        Batched {
+            buf: self,
+            target,
+            detached: true,
+        }
+    }
+
+    /// Whether a detached batch asked for a flush since the last call.
+    pub fn take_flush_request(&mut self) -> bool {
+        std::mem::take(&mut self.flush_requested)
     }
 
     fn encoder() -> CommandBuffer {
         CommandBuffer {
             bytes: Vec::new(),
             names: HashMap::new(),
+            flush_requested: false,
         }
     }
 
@@ -395,6 +424,8 @@ impl CommandBuffer {
 pub struct Batched<'a> {
     buf: &'a mut CommandBuffer,
     target: &'a mut dyn Backend,
+    /// See [`CommandBuffer::batch_detached`].
+    detached: bool,
 }
 
 impl Batched<'_> {
@@ -532,8 +563,14 @@ impl Backend for Batched<'_> {
 
     fn measure_node(&mut self, node: NodeId, max_width: Option<f32>) -> Size {
         // The view must exist and have its props.
-        self.flush();
+        if !self.detached {
+            self.flush();
+        }
         self.target.measure_node(node, max_width)
+    }
+
+    fn forget_measure(&mut self, node: NodeId, destroyed: bool) {
+        self.target.forget_measure(node, destroyed);
     }
 
     fn set_event_handler(&mut self, node: NodeId, event: EventKind, enabled: bool) {
@@ -579,7 +616,9 @@ impl Backend for Batched<'_> {
 
     fn screen_insets(&mut self, screen: NodeId) -> EdgeInsets {
         // The screen must exist, in its navigator.
-        self.flush();
+        if !self.detached {
+            self.flush();
+        }
         self.target.screen_insets(screen)
     }
 
@@ -597,7 +636,11 @@ impl Backend for Batched<'_> {
     }
 
     fn request_flush(&mut self) {
-        self.buf.u8(op::REQUEST_FLUSH);
+        if self.detached {
+            self.buf.flush_requested = true;
+        } else {
+            self.buf.u8(op::REQUEST_FLUSH);
+        }
     }
 
     fn waker(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
@@ -1193,6 +1236,30 @@ mod tests {
                 "measure_node NodeId(1)",
             ]
         );
+    }
+
+    #[test]
+    fn a_detached_batch_sends_one_buffer_and_keeps_flush_requests() {
+        let mut log = Log::default();
+        let mut buf = CommandBuffer::new();
+        let mut b = buf.batch_detached(&mut log);
+        b.create_node(NodeId(1), NodeKind::Button);
+        // Answered from what the target knows: nothing is applied yet.
+        b.measure_node(NodeId(1), None);
+        b.screen_insets(NodeId(1));
+        b.request_flush();
+        b.set_prop(NodeId(1), "label", &PropValue::Str("OK".into()));
+        drop(b);
+        assert_eq!(
+            log.0,
+            [
+                "measure_node NodeId(1)",
+                "create NodeId(1) Button",
+                "prop NodeId(1) label Str(\"OK\")",
+            ]
+        );
+        assert!(buf.take_flush_request());
+        assert!(!buf.take_flush_request(), "taken once");
     }
 
     #[test]

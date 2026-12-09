@@ -1,7 +1,10 @@
 package dev.nilk
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.View
+import android.widget.EditText
 import android.widget.TextView
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -9,7 +12,8 @@ import java.nio.ByteOrder
 /**
  * Applies the command buffers Rust sends once per flush (one JNI call each):
  * the format is documented in `nilk_core::commands`. The views live here,
- * by node id, for as long as Rust keeps them.
+ * by node id, for as long as Rust keeps them; only the main thread touches
+ * them. With the runtime on its own thread, buffers arrive through [post].
  */
 object NilkCommands {
     private const val RESET = 0
@@ -45,12 +49,73 @@ object NilkCommands {
     private val views = HashMap<Long, View>()
     private val names = ArrayList<String>()
     private var scratch = ByteArray(256)
+    private val main = Handler(Looper.getMainLooper())
+
+    /**
+     * The last event batch Rust had handled when it made the buffer being
+     * applied ([NilkEvents.seq]); a text field edited after it keeps its
+     * text (Rust will see the edit). Not threaded: Rust always has.
+     */
+    private var appliedSeq = Long.MAX_VALUE
 
     /** Forgets every view and name (the activity stopped). */
     @JvmStatic
     fun reset() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            // From the runtime's thread: after the buffers posted before.
+            main.post { reset() }
+            return
+        }
         views.clear()
         names.clear()
+    }
+
+    /**
+     * Called by Rust on the runtime's own thread at the end of each call:
+     * the call's buffer ([bytes]), the last resize ([generation]) and event
+     * batch ([seq]) it handled, whether its layout is final ([complete]: no
+     * measurement missing), and whether Rust wants another flush ([again]).
+     * The main thread applies the buffer, then measures controls [nodes]
+     * (at most [widths] wide; negative: no limit) and [screens] (for the
+     * safe area's [top] and [bottom]) and sends the results back.
+     */
+    @JvmStatic
+    fun post(
+        activity: NilkActivity, bytes: ByteArray, generation: Int, seq: Long,
+        complete: Boolean, again: Boolean,
+        nodes: LongArray, widths: FloatArray, screens: LongArray, top: Float, bottom: Float,
+    ) {
+        activity.framePosted()
+        if (again) activity.requestFlush()
+        main.post {
+            activity.applyFrame(bytes, generation, seq, complete, nodes, widths, screens, top, bottom)
+        }
+    }
+
+    /** Applies a buffer [post]ed by the runtime's thread (main thread). */
+    fun applyPosted(activity: NilkActivity, bytes: ByteArray, seq: Long) {
+        appliedSeq = seq
+        try {
+            apply(activity, ByteBuffer.wrap(bytes), bytes.size)
+        } finally {
+            appliedSeq = Long.MAX_VALUE
+        }
+    }
+
+    /** [measureNode] for each of [nodes]; a node gone measures 0x0. */
+    fun measureNodes(nodes: LongArray, widths: FloatArray): LongArray =
+        LongArray(nodes.size) { i ->
+            views[nodes[i]]?.let { NilkView.measure(it, widths[i]) } ?: 0L
+        }
+
+    /** [screenInsets] for each of [screens], four floats each. */
+    fun screensInsets(screens: LongArray, top: Float, bottom: Float): FloatArray {
+        val out = FloatArray(4 * screens.size)
+        for (i in screens.indices) {
+            val v = views[screens[i]] ?: continue
+            NilkNav.screenInsets(v, top, bottom).copyInto(out, 4 * i)
+        }
+        return out
     }
 
     /** The view of node [id]. */
@@ -105,11 +170,19 @@ object NilkCommands {
                     views[id] = NilkWidgets.create(activity, buf.get().toInt())
                 }
                 PROP -> {
-                    val v = view(buf.long)
+                    val id = buf.long
+                    val v = view(id)
                     val name = names[buf.short.toInt() and 0xFFFF]
                     when (val tag = buf.get().toInt()) {
                         0 -> NilkWidgets.setProp(v, name, 0, null, 0, false)
-                        1 -> NilkWidgets.setProp(v, name, 1, str(buf), 0, false)
+                        1 -> {
+                            val value = str(buf)
+                            // Typed into since Rust made this buffer: keep
+                            // what the user typed; Rust answers that edit.
+                            val stale = name == "value" && v is EditText &&
+                                NilkEvents.editSeq(id) > appliedSeq
+                            if (!stale) NilkWidgets.setProp(v, name, 1, value, 0, false)
+                        }
                         2 -> NilkWidgets.setProp(v, name, 2, null, buf.long, false)
                         // As the per-call bridge did: floats arrive truncated.
                         3 -> NilkWidgets.setProp(v, name, 3, null, buf.double.toLong(), false)

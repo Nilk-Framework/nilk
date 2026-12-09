@@ -5,20 +5,78 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
+import android.view.Choreographer
+import android.view.ViewTreeObserver
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Thin shell: loads the Rust app library and hands the Activity to it.
- * Rust calls [requestFlush] when state changed; the flush then runs on the
- * main looper after the current event.
+ *
+ * The Nilk runtime (signals, components, diffing, layout, text measurement)
+ * runs on its own thread, "nilk", unless the app is launched with the
+ * [MAIN_THREAD_RUNTIME] extra (for comparison): every call into Rust goes
+ * through [rt]. The main thread only applies the buffers Rust posts
+ * ([applyFrame]) and forwards events ([NilkEvents]). Rust calls
+ * [requestFlush] when state changed; the flush then runs on the runtime's
+ * looper after the current work.
  */
 class NilkActivity : Activity() {
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** The runtime runs on its own thread (see the class documentation). */
+    private var threaded = true
+    /** Runs the runtime: [mainHandler], or the "nilk" thread's. */
+    private lateinit var runtime: Handler
+
+    /** Calls [f], a call into Rust, on the runtime's thread. */
+    private fun rt(f: () -> Unit) {
+        if (threaded) runtime.post { f() } else NilkEvents.inRust(f)
+    }
+
+    // Threaded: the window draws only once it shows what Rust laid out for
+    // its size, so no frame shows a half-made screen.
+    /** The last resize sent to Rust. */
+    private var wantedGeneration = 0
+    /** The last resize the applied buffers were laid out for. */
+    private var shownGeneration = -1
+    /** The last buffer applied had every control measured. */
+    private var complete = false
+    /** Until then at most (uptime ms): Rust may be stuck. */
+    private var holdUntil = 0L
+    private val hold = ViewTreeObserver.OnPreDrawListener {
+        val held = shownGeneration < wantedGeneration || !complete
+        if (held && SystemClock.uptimeMillis() > holdUntil) {
+            android.util.Log.w("nilk", "drawing without the runtime's layout (late)")
+            complete = true
+            shownGeneration = wantedGeneration
+            true
+        } else {
+            !held
+        }
+    }
+
+    private fun holdFor(ms: Long) {
+        holdUntil = maxOf(holdUntil, SystemClock.uptimeMillis() + ms)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         goEdgeToEdge()
         System.loadLibrary(libraryName())
+        threaded = !intent.getBooleanExtra(MAIN_THREAD_RUNTIME, false)
+        runtime = if (threaded) Handler(runtimeLooper()) else mainHandler
+        NilkEvents.wake = if (threaded) ({ handleEvents() }) else null
+        if (threaded) {
+            // The first frame waits for the first layout.
+            holdFor(FIRST_FRAME_HOLD_MS)
+            window.decorView.viewTreeObserver.addOnPreDrawListener(hold)
+        }
         // Before Rust starts: plugins may be called during the first render.
         NilkPlugins.attach(this)
         // The launch intent, once: a recreated activity gets it again.
@@ -26,7 +84,7 @@ class NilkActivity : Activity() {
             // A deep link that starts the app (unless a plugin's): before
             // the first render, so its navigators start at its screens.
             if (!NilkPlugins.onNewIntent(intent)) {
-                linkOf(intent)?.let { NilkEvents.inRust { nativeOpenUrl(it) } }
+                linkOf(intent)?.let { url -> rt { nativeOpenUrl(url) } }
             }
         }
         // A first guess at the window size; the root view reports the real
@@ -35,11 +93,9 @@ class NilkActivity : Activity() {
         // Recreated (after a configuration change, or a restart of the
         // process the system stopped): the app's saved signals.
         savedInstanceState?.getByteArray(STATE_KEY)?.let { saved ->
-            NilkEvents.inRust { nativeRestoreState(saved) }
+            rt { nativeRestoreState(saved) }
         }
-        NilkEvents.inRust {
-            nativeStart(this, m.widthPixels / m.density, m.heightPixels / m.density, m.density)
-        }
+        rt { nativeStart(this, m.widthPixels / m.density, m.heightPixels / m.density, m.density) }
         if (Build.VERSION.SDK_INT >= 34) {
             // Predictive back: the navigator that would pop follows the
             // gesture.
@@ -83,10 +139,17 @@ class NilkActivity : Activity() {
 
     /** Back: the app's handlers and navigators first. */
     fun goBack() {
-        if (!NilkEvents.inRust { nativeBack() }) {
-            // What back does on Android 12+ without the app: the task goes
-            // to the background, the activity (and the app's state) stays.
-            moveTaskToBack(true)
+        rt {
+            if (!nativeBack()) {
+                // What back does on Android 12+ without the app: the task
+                // goes to the background, the activity (and the app's
+                // state) stays.
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    moveTaskToBack(true)
+                } else {
+                    mainHandler.post { moveTaskToBack(true) }
+                }
+            }
         }
     }
 
@@ -105,28 +168,28 @@ class NilkActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        NilkEvents.inRust { nativeAppState(APP_INACTIVE) }
+        rt { nativeAppState(APP_INACTIVE) }
     }
 
     override fun onResume() {
         super.onResume()
-        NilkEvents.inRust { nativeAppState(APP_ACTIVE) }
+        rt { nativeAppState(APP_ACTIVE) }
     }
 
     override fun onPause() {
-        NilkEvents.inRust { nativeAppState(APP_INACTIVE) }
+        rt { nativeAppState(APP_INACTIVE) }
         super.onPause()
     }
 
     override fun onStop() {
-        NilkEvents.inRust { nativeAppState(APP_BACKGROUND) }
+        rt { nativeAppState(APP_BACKGROUND) }
         super.onStop()
     }
 
     /** Before the system may stop the process: keep the saved signals. */
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        NilkEvents.inRust { nativeSaveState() }?.let { outState.putByteArray(STATE_KEY, it) }
+        savedState()?.let { outState.putByteArray(STATE_KEY, it) }
     }
 
     @Suppress("DEPRECATION")
@@ -136,20 +199,20 @@ class NilkActivity : Activity() {
         if (level == TRIM_MEMORY_RUNNING_LOW || level == TRIM_MEMORY_RUNNING_CRITICAL ||
             level >= TRIM_MEMORY_BACKGROUND
         ) {
-            NilkEvents.inRust { nativeMemoryWarning() }
+            rt { nativeMemoryWarning() }
         }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
-        NilkEvents.inRust { nativeMemoryWarning() }
+        rt { nativeMemoryWarning() }
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         if (!NilkPlugins.onNewIntent(intent)) {
-            linkOf(intent)?.let { NilkEvents.inRust { nativeOpenUrl(it) } }
+            linkOf(intent)?.let { url -> rt { nativeOpenUrl(url) } }
         }
     }
 
@@ -172,7 +235,7 @@ class NilkActivity : Activity() {
     override fun onDestroy() {
         NilkPlugins.detach(this)
         mainHandler.removeCallbacksAndMessages(null)
-        NilkEvents.inRust { nativeStop() }
+        rt { nativeStop() }
         super.onDestroy()
     }
 
@@ -182,9 +245,10 @@ class NilkActivity : Activity() {
      * in dp.
      */
     fun onRootResized(widthDp: Float, heightDp: Float, density: Float, insets: FloatArray) {
-        NilkEvents.inRust {
-            nativeResize(widthDp, heightDp, density, insets[0], insets[1], insets[2], insets[3])
-        }
+        val generation = ++wantedGeneration
+        if (threaded) holdFor(RESIZE_HOLD_MS)
+        val (l, t, r, b) = insets.copyOf()
+        rt { nativeResize(widthDp, heightDp, density, l, t, r, b, generation) }
     }
 
     /**
@@ -228,21 +292,117 @@ class NilkActivity : Activity() {
     }
 
     /** Called by the root [NilkView] once attached to the window. */
-    fun onRootAttached() = NilkEvents.inRust { nativeRemeasure() }
+    fun onRootAttached() = rt { nativeRemeasure() }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
-        NilkEvents.inRust { nativeRemeasure() }
+        rt { nativeRemeasure() }
     }
 
     /** Called from Rust (Backend::request_flush). */
     @Suppress("unused")
     fun requestFlush() {
+        if (threaded) {
+            // From any thread; one pending flush is enough. While a buffer
+            // is on its way to the screen the flush waits for the next
+            // frame (frameShown), so the runtime posts at most about one
+            // buffer per frame however often state changes.
+            if (!flushPosted.compareAndSet(false, true)) return
+            if (framesInFlight.get() == 0) {
+                runtime.post(flushTask)
+            } else {
+                flushDeferred.set(true)
+                // The frame may have been shown in between.
+                if (framesInFlight.get() == 0 && flushDeferred.getAndSet(false)) {
+                    runtime.post(flushTask)
+                }
+            }
+            return
+        }
         mainHandler.post {
             // Events that came in since the flush was asked for first.
             NilkEvents.drain()
             NilkEvents.inRust { nativeFlush() }
         }
+    }
+
+    /**
+     * Threaded: events were queued for the runtime ([NilkEvents.drain]).
+     * Handling them flushes only if state changed, through [requestFlush].
+     */
+    private fun handleEvents() {
+        if (eventsPosted.compareAndSet(false, true)) runtime.post(eventsTask)
+    }
+
+    private val eventsPosted = AtomicBoolean(false)
+    private val eventsTask = Runnable {
+        eventsPosted.set(false)
+        nativeHandleEvents()
+    }
+
+    private val flushPosted = AtomicBoolean(false)
+    private val flushDeferred = AtomicBoolean(false)
+    /** Buffers posted and not yet shown (applied, then a frame passed). */
+    private val framesInFlight = AtomicInteger(0)
+
+    /** The runtime's thread posted a buffer ([NilkCommands.post]). */
+    fun framePosted() {
+        framesInFlight.incrementAndGet()
+    }
+
+    private val frameShown = Choreographer.FrameCallback {
+        if (framesInFlight.decrementAndGet() == 0 && flushDeferred.getAndSet(false)) {
+            runtime.post(flushTask)
+        }
+    }
+    private val flushTask = Runnable {
+        flushPosted.set(false)
+        nativeFlush()
+    }
+
+    /**
+     * Applies a buffer the runtime's thread posted ([NilkCommands.post]),
+     * on the main thread, then measures what Rust couldn't (views are the
+     * main thread's) and sends it back.
+     */
+    fun applyFrame(
+        bytes: ByteArray, generation: Int, seq: Long, complete: Boolean,
+        nodes: LongArray, widths: FloatArray, screens: LongArray, top: Float, bottom: Float,
+    ) {
+        NilkCommands.applyPosted(this, bytes, seq)
+        Choreographer.getInstance().postFrameCallback(frameShown)
+        NilkEvents.handled(seq)
+        shownGeneration = maxOf(shownGeneration, generation)
+        this.complete = complete
+        if (!complete) holdFor(MEASURE_HOLD_MS)
+        if (nodes.isNotEmpty() || screens.isNotEmpty()) {
+            val sizes = NilkCommands.measureNodes(nodes, widths)
+            val insets = NilkCommands.screensInsets(screens, top, bottom)
+            rt { nativeMeasured(nodes, widths, sizes, screens, insets, top, bottom) }
+        }
+    }
+
+    /**
+     * The app's saved signals, or null. Threaded: asked of the runtime's
+     * thread, after the calls posted before (the app state changes); the
+     * main thread waits for it, at most [SAVE_WAIT_MS], since Android wants
+     * the bundle now. The only time the main thread waits for the runtime.
+     */
+    private fun savedState(): ByteArray? {
+        if (!threaded) return NilkEvents.inRust { nativeSaveState() }
+        var saved: ByteArray? = null
+        val done = CountDownLatch(1)
+        runtime.post {
+            try {
+                saved = nativeSaveState()
+            } finally {
+                done.countDown()
+            }
+        }
+        if (!done.await(SAVE_WAIT_MS, TimeUnit.MILLISECONDS)) {
+            android.util.Log.w("nilk", "saving state: the runtime did not answer in time")
+        }
+        return saved
     }
 
     /** The Rust library to load, from the `dev.nilk.lib` manifest entry. */
@@ -255,9 +415,13 @@ class NilkActivity : Activity() {
     private external fun nativeStart(
         activity: Activity, widthDp: Float, heightDp: Float, density: Float)
     private external fun nativeRemeasure()
+    private external fun nativeHandleEvents()
     private external fun nativeResize(
         widthDp: Float, heightDp: Float, density: Float,
-        left: Float, top: Float, right: Float, bottom: Float)
+        left: Float, top: Float, right: Float, bottom: Float, generation: Int)
+    private external fun nativeMeasured(
+        nodes: LongArray, widths: FloatArray, sizes: LongArray,
+        screens: LongArray, insets: FloatArray, top: Float, bottom: Float)
     private external fun nativeFlush()
     private external fun nativeBack(): Boolean
     private external fun nativeOpenUrl(url: String)
@@ -267,11 +431,40 @@ class NilkActivity : Activity() {
     private external fun nativeSaveState(): ByteArray?
     private external fun nativeRestoreState(saved: ByteArray)
 
-    private companion object {
-        const val STATE_KEY = "dev.nilk.state"
+    companion object {
+        /**
+         * Launch extra (boolean): run the Nilk runtime on the main thread,
+         * as before Stage 3, to compare. Read once per activity.
+         */
+        const val MAIN_THREAD_RUNTIME = "dev.nilk.mainThreadRuntime"
+
+        private const val STATE_KEY = "dev.nilk.state"
         // As `AppState` in Rust.
-        const val APP_ACTIVE = 0
-        const val APP_INACTIVE = 1
-        const val APP_BACKGROUND = 2
+        private const val APP_ACTIVE = 0
+        private const val APP_INACTIVE = 1
+        private const val APP_BACKGROUND = 2
+
+        /** Longest the first frame waits for the first layout. */
+        private const val FIRST_FRAME_HOLD_MS = 3000L
+        /** Longest a frame waits for the layout after a resize. */
+        private const val RESIZE_HOLD_MS = 300L
+        /** Longest a frame waits for controls to be measured. */
+        private const val MEASURE_HOLD_MS = 100L
+        /** Longest `onSaveInstanceState` waits for the runtime. */
+        private const val SAVE_WAIT_MS = 200L
+
+        /** The runtime's thread: one per process, kept across activities. */
+        private var runtimeThread: HandlerThread? = null
+
+        @Synchronized
+        private fun runtimeLooper(): Looper {
+            val thread = runtimeThread ?: HandlerThread(
+                "nilk", android.os.Process.THREAD_PRIORITY_DISPLAY,
+            ).also {
+                it.start()
+                runtimeThread = it
+            }
+            return thread.looper
+        }
     }
 }
