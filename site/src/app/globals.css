@@ -234,6 +234,10 @@ html[data-code="rn"] .tab-rn { color: var(--fg); border-bottom-color: var(--prim
 .feature { background: var(--card); padding: 28px; }
 .feature h3 { font-size: 19px; font-weight: 600; margin: 18px 0 8px; }
 .feature p { margin: 0; color: var(--muted); font-size: 16px; }
+.feature-wide { grid-column: 1 / -1; display: grid; grid-template-columns: 40px 1fr; gap: 20px; align-items: start; }
+.feature-wide h3 { margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.feature-wide p { max-width: 48em; }
+.feature p.feature-note { margin-top: 12px; font-size: 15px; }
 .ico { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; background: var(--primary-soft); color: var(--primary-text); }
 .ico svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
