@@ -15,7 +15,7 @@ There are two kinds of measurement:
 
 ## The bench app
 
-`examples/bench` has five scenarios. Each is written three times, with
+`examples/bench` has six scenarios. Each is written three times, with
 builders, `ui!` and `rsx!`, and a test (`tests/equivalence.rs`) checks that
 all three emit the same native operations.
 
@@ -26,13 +26,16 @@ all three emit the same native operations.
 | `ticker` | 200 quotes, all changing every 100 ms |
 | `chat` | A message appended every 200 ms to a list being scrolled |
 | `list` | A 10,000-row list being scrolled |
+| `busy` | The same list, scrolled while the app computes for 50 ms every 100 ms on the Nilk runtime's thread (device only) |
 
 A link picks the scenario and syntax: `nilkbench://ticker/rsx`. Without one,
 the app shows a menu.
 
 While a scenario runs, the app logs one `NILK_BENCH {json}` line per second.
 The line holds the counters from `nilk::stats` (flushes, renders, layouts,
-measurements, native calls and bytes, views), plus CPU time and memory.
+measurements, native calls and bytes, views), plus memory and CPU time: of
+the UI (main) thread, of the thread the Nilk runtime runs on (Stage 3: its
+own), and of the process.
 `examples/bench/src/report.rs` lists the fields.
 
 ## Counters
@@ -66,7 +69,12 @@ benches/run-android.py --only ticker,chat --seconds 20     # a subset
 ```
 
 On the host, `NILK_DIRECT_OPS=1` makes `nilk-test` call the mock backend
-directly instead of through a command buffer.
+directly instead of through a command buffer, and `NILK_DETACHED=1` runs the
+core as on its own thread: one detached buffer per call, with controls and
+screens measured afterwards.
+
+On Android the Nilk runtime runs on its own thread; `--main-thread-runtime`
+launches the app with it on the main thread instead, to compare.
 
 The script builds a release APK and installs it. Then for each scenario and
 syntax it:

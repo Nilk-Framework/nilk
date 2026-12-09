@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use nilk_core::commands::CommandBuffer;
+use nilk_core::measure_cache::MeasureCache;
 use nilk_core::{
     Backend, DragEvent, EdgeInsets, Event, EventKind, NodeId, NodeKind, Offset, PressEvent,
     PropValue, Rect, ScrollEvent, Size, StyleProp, TapEvent, TextLayout, Transition, VirtualDom,
@@ -204,6 +205,11 @@ pub struct MockBackend {
     stacks: HashMap<NodeId, Vec<NodeId>>,
     /// Inside `apply_commands`: the buffer counted as one native call.
     replaying: bool,
+    /// Answers `measure_node` and `screen_insets` from what it measured
+    /// before, as a platform measuring on its main thread does for a core
+    /// on another thread; [`TestApp`] delivers the measurements it lacked
+    /// ([`answer_measurements`](Self::answer_measurements)).
+    deferred: Option<MeasureCache>,
 }
 
 impl MockBackend {
@@ -435,6 +441,79 @@ fn op_bytes(op: &Op) -> usize {
     }
 }
 
+impl MockBackend {
+    /// Buttons: label width plus 16 on each side, 40 high. Text fields:
+    /// 200 wide (at most `max_width`), [`FIELD_HEIGHT`] high per line.
+    fn measure_node_now(&mut self, node: NodeId, max_width: Option<f32>) -> Size {
+        nilk_core::stats::native_call(16);
+        let n = self.node(node);
+        match (n.kind, n.props.get("label")) {
+            (NodeKind::Button, Some(PropValue::Str(label))) => {
+                Size::new(label.chars().count() as f32 * CHAR_WIDTH + 32.0, 40.0)
+            }
+            (NodeKind::Button, _) => Size::new(32, 40),
+            (NodeKind::TextField, _) => {
+                let lines = match n.props.get("max_lines") {
+                    Some(PropValue::Int(l)) => *l as f32,
+                    _ => 1.0,
+                };
+                Size::new(max_width.unwrap_or(200.0).min(200.0), FIELD_HEIGHT * lines)
+            }
+            (kind, _) => panic!("measure_node on {kind:?} {node}"),
+        }
+    }
+
+    /// A header is [`BAR_HEIGHT`] at the top; a tab bar [`BAR_HEIGHT`] at
+    /// the bottom of each tab.
+    fn screen_insets_now(&mut self, screen: NodeId) -> EdgeInsets {
+        let n = self.node(screen);
+        let header = n.props.get("header") == Some(&PropValue::Bool(true));
+        let parent = n.parent;
+        let in_tabs = parent.is_some_and(|p| self.nodes[&p].kind == NodeKind::Tabs);
+        EdgeInsets::only(
+            0,
+            if header { BAR_HEIGHT } else { 0.0 },
+            0,
+            if in_tabs { BAR_HEIGHT } else { 0.0 },
+        )
+    }
+
+    /// Answers `measure_node` and `screen_insets` only from earlier
+    /// measurements, like a backend whose platform measures on another
+    /// thread.
+    pub fn defer_measurements(&mut self) {
+        self.deferred = Some(MeasureCache::new());
+    }
+
+    /// Measures what deferred `measure_node` and `screen_insets` calls
+    /// lacked, as the platform would on its own thread: the controls with
+    /// a new size, and whether any screen's insets changed.
+    pub fn answer_measurements(&mut self) -> (Vec<NodeId>, bool) {
+        let Some(mut cache) = self.deferred.take() else {
+            return (Vec::new(), false);
+        };
+        let (sizes, screens) = cache.take_wanted();
+        let mut nodes = Vec::new();
+        for (node, width) in sizes {
+            if self.nodes.contains_key(&node) {
+                let size = self.measure_node_now(node, width);
+                if cache.set_size(node, width, size) && !nodes.contains(&node) {
+                    nodes.push(node);
+                }
+            }
+        }
+        let mut insets = false;
+        for screen in screens {
+            if self.nodes.contains_key(&screen) {
+                let i = self.screen_insets_now(screen);
+                insets |= cache.set_insets(screen, [0.0, 0.0], i);
+            }
+        }
+        self.deferred = Some(cache);
+        (nodes, insets)
+    }
+}
+
 impl Backend for MockBackend {
     /// One native call for the whole buffer, as on Android; then each
     /// command is recorded as an op, as if called directly.
@@ -512,24 +591,16 @@ impl Backend for MockBackend {
         texts.iter().map(|(t, w)| measure_layout(t, *w)).collect()
     }
 
-    /// Buttons: label width plus 16 on each side, 40 high. Text fields:
-    /// 200 wide (at most `max_width`), [`FIELD_HEIGHT`] high per line.
     fn measure_node(&mut self, node: NodeId, max_width: Option<f32>) -> Size {
-        nilk_core::stats::native_call(16);
-        let n = self.node(node);
-        match (n.kind, n.props.get("label")) {
-            (NodeKind::Button, Some(PropValue::Str(label))) => {
-                Size::new(label.chars().count() as f32 * CHAR_WIDTH + 32.0, 40.0)
-            }
-            (NodeKind::Button, _) => Size::new(32, 40),
-            (NodeKind::TextField, _) => {
-                let lines = match n.props.get("max_lines") {
-                    Some(PropValue::Int(l)) => *l as f32,
-                    _ => 1.0,
-                };
-                Size::new(max_width.unwrap_or(200.0).min(200.0), FIELD_HEIGHT * lines)
-            }
-            (kind, _) => panic!("measure_node on {kind:?} {node}"),
+        match &mut self.deferred {
+            Some(cache) => cache.size(node, max_width),
+            None => self.measure_node_now(node, max_width),
+        }
+    }
+
+    fn forget_measure(&mut self, node: NodeId, destroyed: bool) {
+        if let Some(cache) = &mut self.deferred {
+            cache.forget(node, destroyed);
         }
     }
 
@@ -629,19 +700,11 @@ impl Backend for MockBackend {
         }
     }
 
-    /// A header is [`BAR_HEIGHT`] at the top; a tab bar [`BAR_HEIGHT`] at
-    /// the bottom of each tab.
     fn screen_insets(&mut self, screen: NodeId) -> EdgeInsets {
-        let n = self.node(screen);
-        let header = n.props.get("header") == Some(&PropValue::Bool(true));
-        let parent = n.parent;
-        let in_tabs = parent.is_some_and(|p| self.nodes[&p].kind == NodeKind::Tabs);
-        EdgeInsets::only(
-            0,
-            if header { BAR_HEIGHT } else { 0.0 },
-            0,
-            if in_tabs { BAR_HEIGHT } else { 0.0 },
-        )
+        match &mut self.deferred {
+            Some(cache) => cache.insets(screen, [0.0, 0.0]),
+            None => self.screen_insets_now(screen),
+        }
     }
 
     fn set_back_target(&mut self, navigator: Option<NodeId>) {
@@ -680,16 +743,36 @@ pub struct TestApp {
     /// Changes go through a command buffer, as on Android, unless
     /// `NILK_DIRECT_OPS` is set: then straight to the backend.
     commands: Option<CommandBuffer>,
+    /// With `NILK_DETACHED` set: the core runs as on its own thread, with
+    /// a detached batch ([`CommandBuffer::batch_detached`]) and a backend
+    /// that answers measurements from a cache, delivered afterwards like a
+    /// platform does ([`VirtualDom::native_size_changed`]).
+    detached: bool,
 }
 
 impl TestApp {
     fn unmounted(root: impl Into<Widget>) -> Self {
+        let commands = std::env::var_os("NILK_DIRECT_OPS")
+            .is_none()
+            .then(CommandBuffer::new);
+        let detached = commands.is_some() && std::env::var_os("NILK_DETACHED").is_some();
+        Self::unmounted_with(root, commands, detached)
+    }
+
+    fn unmounted_with(
+        root: impl Into<Widget>,
+        commands: Option<CommandBuffer>,
+        detached: bool,
+    ) -> Self {
+        let mut backend = MockBackend::new();
+        if detached {
+            backend.defer_measurements();
+        }
         TestApp {
             dom: VirtualDom::new(root),
-            backend: MockBackend::new(),
-            commands: std::env::var_os("NILK_DIRECT_OPS")
-                .is_none()
-                .then(CommandBuffer::new),
+            backend,
+            commands,
+            detached,
         }
     }
 
@@ -700,8 +783,17 @@ impl TestApp {
             dom,
             backend,
             commands,
+            detached,
         } = self;
         match commands {
+            Some(commands) if *detached => {
+                let result = {
+                    let mut batched = commands.batch_detached(backend);
+                    f(dom, &mut batched)
+                };
+                Self::deliver_measurements(dom, backend, commands);
+                result
+            }
             Some(commands) => {
                 let mut batched = commands.batch(backend);
                 let result = f(dom, &mut batched);
@@ -711,10 +803,55 @@ impl TestApp {
             None => f(dom, backend),
         }
     }
+
+    /// Detached: delivers the measurements the backend lacked and flushes
+    /// again, until none are missing, as the platform and the core's
+    /// thread would; then records the flush the core asked for.
+    fn deliver_measurements(
+        dom: &mut VirtualDom,
+        backend: &mut MockBackend,
+        commands: &mut CommandBuffer,
+    ) {
+        for _ in 0..10 {
+            let (nodes, insets) = backend.answer_measurements();
+            if nodes.is_empty() && !insets {
+                break;
+            }
+            let mut batched = commands.batch_detached(backend);
+            for node in nodes {
+                dom.native_size_changed(node);
+            }
+            if insets {
+                dom.screen_insets_changed();
+            }
+            dom.flush(&mut batched);
+        }
+        if commands.take_flush_request() {
+            backend.request_flush();
+        }
+    }
     /// Creates and mounts `root` (typically `App::new()`) in a
     /// [`WINDOW`]-sized window.
     pub fn new(root: impl Into<Widget>) -> Self {
         Self::with_window(root, WINDOW)
+    }
+
+    /// Like [`new`](Self::new), with the core run as on its own thread
+    /// (what `NILK_DETACHED` does for every test): one detached buffer per
+    /// call, and measurements of controls and screens delivered after it.
+    pub fn detached(root: impl Into<Widget>) -> Self {
+        let mut app = TestApp::unmounted_with(root, Some(CommandBuffer::new()), true);
+        app.run(|dom, b| {
+            dom.set_window(
+                b,
+                WindowMetrics {
+                    size: WINDOW,
+                    ..WindowMetrics::default()
+                },
+            );
+            dom.rebuild(b);
+        });
+        app
     }
 
     /// Like [`new`](Self::new), in a window of `size`.

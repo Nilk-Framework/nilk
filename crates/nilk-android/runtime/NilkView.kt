@@ -27,8 +27,10 @@ import kotlin.math.roundToInt
  * layout); it does no layout of its own. Frames arrive in logical pixels
  * (dp) through [setFrames] and are converted to physical pixels here.
  *
- * The root instance reports its size to Rust from [onMeasure], and Rust lays
- * out synchronously, so the first frame drawn is already laid out.
+ * The root instance reports its size to Rust from [onMeasure]. With the
+ * runtime on the main thread, Rust lays out synchronously, so the first frame
+ * drawn is already laid out; on its own thread, [NilkActivity] holds drawing
+ * until the layout for the new size arrives.
  */
 open class NilkView(context: Context) : ViewGroup(context) {
     /** Set on the root view by Rust (`mount_root`). */
@@ -76,7 +78,8 @@ open class NilkView(context: Context) : ViewGroup(context) {
             lastWidth = w
             lastHeight = h
             val d = resources.displayMetrics.density
-            // Rust lays out now and updates the children's frames below.
+            // Rust lays out (now, or on its thread) and updates the
+            // children's frames.
             (context as NilkActivity).onRootResized(w / d, h / d, d, insets)
         }
         for (i in 0 until childCount) {
@@ -256,17 +259,27 @@ open class NilkView(context: Context) : ViewGroup(context) {
             view.background = d
         }
 
-        private var measurer: TextView? = null
+        /**
+         * The TextView that measures text, per thread: the main thread's,
+         * or the runtime's own thread's (where it is never attached to a
+         * window, like the views `AsyncLayoutInflater` inflates off the
+         * main thread), with the [fontGeneration] it was made in.
+         */
+        private val measurer = ThreadLocal<Pair<Int, TextView>>()
+        /** Bumped by the main thread when fonts change: measurers are remade. */
+        @Volatile
+        private var fontGeneration = 0
         /** Width of [PROBE] when text was last measured (NaN: not yet). */
+        @Volatile
         private var measuredProbe = Float.NaN
         private const val PROBE = "Mwil 0123"
 
         private fun probe(t: TextView) = android.text.Layout.getDesiredWidth(PROBE, t.paint)
 
-        /** Whether text would now measure differently; resets the measurer if so. */
+        /** Whether text would now measure differently; resets the measurers if so. */
         fun fontsChanged(context: Context): Boolean {
             if (measuredProbe.isNaN() || probe(newText(context)) == measuredProbe) return false
-            measurer = null
+            fontGeneration++
             measuredProbe = Float.NaN
             return true
         }
@@ -289,18 +302,21 @@ open class NilkView(context: Context) : ViewGroup(context) {
             context: Context, runs: Array<String>, families: Array<String?>,
             styles: IntArray, params: IntArray, maxWidthDp: Float,
         ): Long {
-            val tv = measurer ?: newText(context.applicationContext).also {
-                // TextView.setText reads its LayoutParams once it has been
-                // measured, and this one is never attached to a parent.
-                it.layoutParams = Frame()
-                measurer = it
-            }
+            val generation = fontGeneration
+            val tv = measurer.get()?.takeIf { it.first == generation }?.second
+                ?: newText(context.applicationContext).also {
+                    // TextView.setText reads its LayoutParams once it has been
+                    // measured, and this one is never attached to a parent.
+                    it.layoutParams = Frame()
+                    measurer.set(generation to it)
+                }
             applyText(tv, runs, families, styles, params)
             if (measuredProbe.isNaN()) measuredProbe = probe(newText(tv.context))
             return measure(tv, maxWidthDp)
         }
 
         /** Default text colors of a fresh TextView (to restore them). */
+        @Volatile
         private var defaultColors: android.content.res.ColorStateList? = null
 
         /**

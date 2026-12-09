@@ -21,15 +21,23 @@ pub enum Scenario {
     Ticker,
     Chat,
     List,
+    /// The list, while the runtime is busy: every 100 ms it computes for
+    /// [`BUSY_MS`] (as an app doing heavy work would). With the runtime on
+    /// the main thread, scrolling stutters; on its own thread it shouldn't.
+    Busy,
 }
 
+/// How long each step of [`Scenario::Busy`] keeps the runtime busy.
+pub const BUSY_MS: u64 = 50;
+
 impl Scenario {
-    pub const ALL: [Scenario; 5] = [
+    pub const ALL: [Scenario; 6] = [
         Scenario::Start,
         Scenario::Counter,
         Scenario::Ticker,
         Scenario::Chat,
         Scenario::List,
+        Scenario::Busy,
     ];
 
     pub fn name(self) -> &'static str {
@@ -39,6 +47,7 @@ impl Scenario {
             Scenario::Ticker => "ticker",
             Scenario::Chat => "chat",
             Scenario::List => "list",
+            Scenario::Busy => "busy",
         }
     }
 
@@ -52,6 +61,7 @@ impl Scenario {
             Scenario::Counter => Some(Duration::from_millis(1)),
             Scenario::Ticker => Some(Duration::from_millis(100)),
             Scenario::Chat => Some(Duration::from_millis(200)),
+            Scenario::Busy => Some(Duration::from_millis(100)),
             Scenario::Start | Scenario::List => None,
         }
     }
@@ -95,6 +105,7 @@ enum State {
     Ticker(ticker::Model),
     Chat(chat::Model),
     List,
+    Busy,
 }
 
 impl Model {
@@ -105,6 +116,7 @@ impl Model {
             Scenario::Ticker => State::Ticker(ticker::Model::new()),
             Scenario::Chat => State::Chat(chat::Model::new()),
             Scenario::List => State::List,
+            Scenario::Busy => State::Busy,
         };
         Model {
             scenario,
@@ -125,6 +137,12 @@ impl Model {
             State::Counter(m) => m.tick(),
             State::Ticker(m) => m.tick(),
             State::Chat(m) => m.tick(),
+            State::Busy => {
+                let end = std::time::Instant::now() + Duration::from_millis(BUSY_MS);
+                while std::time::Instant::now() < end {
+                    std::hint::spin_loop();
+                }
+            }
             State::Start | State::List => {}
         }
     }
@@ -163,9 +181,9 @@ impl Model {
             (State::Chat(m), Syntax::Builder) => chat::builder(m),
             (State::Chat(m), Syntax::Ui) => chat::ui(m),
             (State::Chat(m), Syntax::Rsx) => chat::rsx(m),
-            (State::List, Syntax::Builder) => list::builder(),
-            (State::List, Syntax::Ui) => list::ui(),
-            (State::List, Syntax::Rsx) => list::rsx(),
+            (State::List | State::Busy, Syntax::Builder) => list::builder(),
+            (State::List | State::Busy, Syntax::Ui) => list::ui(),
+            (State::List | State::Busy, Syntax::Rsx) => list::rsx(),
         }
     }
 }

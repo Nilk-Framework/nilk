@@ -322,6 +322,9 @@ impl VirtualDom {
         self.window_signal.set(window);
         // Bars may change height (a rotation).
         self.insets_dirty = true;
+        for &screen in self.screens.keys() {
+            b.forget_measure(screen, false);
+        }
         let Some(root) = self.root_node else {
             return;
         };
@@ -341,12 +344,40 @@ impl VirtualDom {
     pub fn remeasure(&mut self, b: &mut dyn Backend) {
         self.text_cache.clear();
         for data in self.nodes.values() {
-            if self.taffy.get_node_context(data.taffy).is_some() {
-                let _ = self.taffy.mark_dirty(data.taffy);
+            match self.taffy.get_node_context(data.taffy) {
+                Some(NodeCtx::Native(node)) => {
+                    b.forget_measure(*node, false);
+                    let _ = self.taffy.mark_dirty(data.taffy);
+                }
+                Some(_) => {
+                    let _ = self.taffy.mark_dirty(data.taffy);
+                }
+                None => {}
             }
         }
         self.layout_dirty = true;
         self.schedule(b);
+    }
+
+    /// The platform has a new natural size for control `node`, measured
+    /// after the backend answered [`Backend::measure_node`] from what it
+    /// knew (a backend whose platform measures on another thread): the next
+    /// [`flush`](Self::flush) lays it out again. Call `flush` after
+    /// delivering the sizes.
+    pub fn native_size_changed(&mut self, node: NodeId) {
+        let Some(data) = self.nodes.get(&node) else {
+            return;
+        };
+        let _ = self.taffy.mark_dirty(data.taffy);
+        self.layout_dirty = true;
+    }
+
+    /// Like [`native_size_changed`](Self::native_size_changed), for
+    /// [`Backend::screen_insets`]: the next [`flush`](Self::flush) asks
+    /// every screen's insets again.
+    pub fn screen_insets_changed(&mut self) {
+        self.insets_dirty = true;
+        self.layout_dirty = true;
     }
 
     fn root_spec(&self) -> LayoutSpec {
@@ -1272,8 +1303,12 @@ impl VirtualDom {
                     self.reported_layout.remove(&id);
                     self.fresh_layout.remove(&id);
                     self.content_sizes.remove(&id);
-                    if self.screens.remove(&id).is_some() {
+                    let screen = self.screens.remove(&id).is_some();
+                    if screen {
                         crate::navigation::screen_destroyed(id);
+                    }
+                    if native && (screen || e.measure == Measure::Native) {
+                        b.forget_measure(id, true);
                     }
                     if native {
                         self.native_children.remove(&id);
@@ -1421,6 +1456,12 @@ impl VirtualDom {
         {
             // A header shown or hidden, a screen made modal: bars move.
             self.insets_dirty = true;
+            for &screen in self.screens.keys() {
+                b.forget_measure(screen, false);
+            }
+        }
+        if remeasure && n.measure == Measure::Native {
+            b.forget_measure(id, false);
         }
         if let Some(data) = self.nodes.get_mut(&id) {
             if o.layout != n.layout {

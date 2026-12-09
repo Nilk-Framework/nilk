@@ -22,6 +22,7 @@ mod interactive;
 mod layout;
 mod layout_widgets;
 mod lifecycle;
+pub mod measure_cache;
 mod navigation;
 pub mod plugin;
 mod reactive;

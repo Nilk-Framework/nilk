@@ -160,6 +160,16 @@ pub trait Backend {
     /// Natural size of a native control (e.g. a button with its label),
     /// at most `max_width` wide.
     fn measure_node(&mut self, node: NodeId, max_width: Option<f32>) -> Size;
+    /// What [`measure_node`](Backend::measure_node) or
+    /// [`screen_insets`](Backend::screen_insets) reported for `node` may no
+    /// longer hold: its props or text changed, the window changed, or it
+    /// was `destroyed`. A backend that answers from a cache (because the
+    /// platform measures on another thread, see
+    /// [`MeasureCache`](crate::measure_cache::MeasureCache)) drops its
+    /// entries for `node`.
+    fn forget_measure(&mut self, node: NodeId, destroyed: bool) {
+        let _ = (node, destroyed);
+    }
     /// Starts or stops reporting `event` on `node`. Reported events go to
     /// `VirtualDom::handle_event`.
     fn set_event_handler(&mut self, node: NodeId, event: EventKind, enabled: bool);
