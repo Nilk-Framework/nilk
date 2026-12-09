@@ -391,8 +391,25 @@ pub(crate) struct LayoutSpec {
     /// Set on `Expanded`/`Flexible`: how it flexes inside a `Row`/`Column`.
     pub flex: Option<(f32, FlexFit)>,
     pub aspect_ratio: Option<f32>,
-    /// Set on `Positioned`.
+    /// Set on `Positioned` (and a `View` with `position: Absolute`): taken
+    /// out of the parent's flow and placed by these insets, in any parent.
     pub position: Option<Insets>,
+    /// Overrides the parent `Row`/`Column`/`Wrap`'s cross-axis alignment
+    /// for this child (React Native's `align_self`).
+    pub align_self: Option<CrossAxisAlignment>,
+    /// React Native's `flex_grow`/`flex_shrink`/`flex_basis`, in a
+    /// `Row`/`Column` parent; replaces `flex`.
+    pub flex_factors: Option<FlexFactors>,
+}
+
+/// How a child grows and shrinks along its flex parent's main axis (CSS
+/// flexbox, as in React Native).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FlexFactors {
+    pub grow: f32,
+    pub shrink: f32,
+    /// The size before growing or shrinking; `None` is its natural size.
+    pub basis: Option<f32>,
 }
 
 impl LayoutSpec {
@@ -437,6 +454,12 @@ impl LayoutSpec {
 
     /// The constraint modes this node gives to its children.
     pub(crate) fn child_modes(&self, own: [Mode; 2], child: &LayoutSpec) -> [Mode; 2] {
+        if let Some(p) = child.position {
+            // Out of the flow: sized by its own size or two opposite insets.
+            let w = child.width.is_some() || (p.left.is_some() && p.right.is_some());
+            let h = child.height.is_some() || (p.top.is_some() && p.bottom.is_some());
+            return [w, h].map(|tight| if tight { Mode::Tight } else { Mode::Unbounded });
+        }
         // A size of its own makes the constraint on that axis tight.
         let own = [0, 1].map(|a| {
             if self.size(a).is_some() {
@@ -462,12 +485,15 @@ impl LayoutSpec {
             }
             LayoutKind::Aligned(_) => own.map(Mode::loosen),
             LayoutKind::Flex { axis, cross, .. } => {
-                let main = match child.flex {
-                    Some((_, FlexFit::Tight)) => Mode::Tight,
-                    Some((_, FlexFit::Loose)) => Mode::Loose,
-                    None => Mode::Unbounded,
+                let main = match (child.flex_factors, child.flex) {
+                    (Some(f), _) if f.grow > 0.0 || f.basis.is_some() => Mode::Loose,
+                    (Some(_), _) => Mode::Unbounded,
+                    (None, Some((_, FlexFit::Tight))) => Mode::Tight,
+                    (None, Some((_, FlexFit::Loose))) => Mode::Loose,
+                    (None, None) => Mode::Unbounded,
                 };
                 let ci = cross_index(*axis);
+                let cross = child.align_self.as_ref().unwrap_or(cross);
                 let cross = match (cross, own[ci]) {
                     (_, Mode::Unbounded) => Mode::Unbounded,
                     (CrossAxisAlignment::Stretch, _) => Mode::Tight,
@@ -478,20 +504,13 @@ impl LayoutSpec {
                 m[ci] = cross;
                 m
             }
-            LayoutKind::Stack { fit, .. } => match child.position {
-                Some(p) => {
-                    let w = child.width.is_some() || (p.left.is_some() && p.right.is_some());
-                    let h = child.height.is_some() || (p.top.is_some() && p.bottom.is_some());
-                    [w, h].map(|tight| if tight { Mode::Tight } else { Mode::Unbounded })
-                }
-                None => match fit {
-                    StackFit::Loose => own.map(Mode::loosen),
-                    StackFit::Expand => own.map(|m| match m {
-                        Mode::Unbounded => Mode::Unbounded,
-                        _ => Mode::Tight,
-                    }),
-                    StackFit::Passthrough => own,
-                },
+            LayoutKind::Stack { fit, .. } => match fit {
+                StackFit::Loose => own.map(Mode::loosen),
+                StackFit::Expand => own.map(|m| match m {
+                    Mode::Unbounded => Mode::Unbounded,
+                    _ => Mode::Tight,
+                }),
+                StackFit::Passthrough => own,
             },
             LayoutKind::Wrap { direction, .. } => {
                 let mut m = [Mode::Unbounded; 2];
@@ -522,6 +541,9 @@ impl LayoutSpec {
 
         let mut s = Style {
             flex_shrink: 0.0,
+            // Every node is the containing block of its positioned
+            // children (Taffy otherwise resolves them against the root).
+            position: Position::Relative,
             ..Style::default()
         };
         match &self.kind {
@@ -570,9 +592,6 @@ impl LayoutSpec {
                 // One grid cell holds every child; an auto track stretches
                 // to the stack's size, or fits its largest child.
                 s.display = Display::Grid;
-                // The containing block of its `Positioned` children (Taffy,
-                // like CSS, otherwise resolves them against the root).
-                s.position = Position::Relative;
                 s.justify_items = align_items(alignment.x);
                 s.align_items = align_items(alignment.y);
             }
@@ -682,10 +701,32 @@ impl LayoutSpec {
             s.grid_template_rows = track(1);
         }
 
+        if let (Some(p), Some(_)) = (self.position, parent) {
+            // Out of the parent's flow, at these insets from its padding
+            // box (each node is a containing block: Taffy's default
+            // position is relative).
+            s.position = Position::Absolute;
+            let inset = |v: Option<f32>| v.map_or(LengthPercentageAuto::auto(), length);
+            s.inset = Rect {
+                left: inset(p.left),
+                right: inset(p.right),
+                top: inset(p.top),
+                bottom: inset(p.bottom),
+            };
+            return s;
+        }
+
         match parent.map(|p| &p.kind) {
             Some(LayoutKind::Flex { axis, .. }) => {
                 let main = main_index(*axis);
-                if let Some((flex, fit)) = self.flex {
+                if let Some(f) = self.flex_factors {
+                    s.flex_grow = f.grow;
+                    s.flex_shrink = f.shrink;
+                    s.flex_basis = f.basis.map_or(Dimension::auto(), length);
+                    if f.shrink > 0.0 {
+                        set_min(&mut s, main, 0.0);
+                    }
+                } else if let Some((flex, fit)) = self.flex {
                     // Tight (Expanded), or loose with content that expands:
                     // take a `flex` share of the free space. Loose content
                     // that doesn't expand keeps its natural size, shrinking
@@ -702,11 +743,17 @@ impl LayoutSpec {
                     }
                     set_min(&mut s, main, 0.0);
                 }
+                if let Some(a) = self.align_self {
+                    s.align_self = Some(cross_align(a));
+                }
                 if fills[1 - main] {
                     s.align_self = Some(AlignSelf::STRETCH);
                 }
             }
             Some(LayoutKind::Wrap { direction, .. }) => {
+                if let Some(a) = self.align_self {
+                    s.align_self = Some(cross_align(a));
+                }
                 if fills[1 - main_index(*direction)] {
                     s.align_self = Some(AlignSelf::STRETCH);
                 }
@@ -716,34 +763,22 @@ impl LayoutSpec {
                     s.align_self = Some(AlignSelf::STRETCH);
                 }
             }
-            Some(LayoutKind::Stack { .. }) => match self.position {
-                Some(p) => {
-                    s.position = Position::Absolute;
-                    let inset = |v: Option<f32>| v.map_or(LengthPercentageAuto::auto(), length);
-                    s.inset = Rect {
-                        left: inset(p.left),
-                        right: inset(p.right),
-                        top: inset(p.top),
-                        bottom: inset(p.bottom),
-                    };
+            Some(LayoutKind::Stack { .. }) => {
+                s.grid_row = Line {
+                    start: line(1),
+                    end: GridPlacement::Auto,
+                };
+                s.grid_column = Line {
+                    start: line(1),
+                    end: GridPlacement::Auto,
+                };
+                if fills[0] {
+                    s.justify_self = Some(AlignSelf::STRETCH);
                 }
-                None => {
-                    s.grid_row = Line {
-                        start: line(1),
-                        end: GridPlacement::Auto,
-                    };
-                    s.grid_column = Line {
-                        start: line(1),
-                        end: GridPlacement::Auto,
-                    };
-                    if fills[0] {
-                        s.justify_self = Some(AlignSelf::STRETCH);
-                    }
-                    if fills[1] {
-                        s.align_self = Some(AlignSelf::STRETCH);
-                    }
+                if fills[1] {
+                    s.align_self = Some(AlignSelf::STRETCH);
                 }
-            },
+            }
             // Single-child boxes (and the root) are vertical flex
             // containers: fill vertically by growing, horizontally by
             // stretching.
@@ -759,6 +794,16 @@ impl LayoutSpec {
             }
         }
         s
+    }
+}
+
+fn cross_align(a: CrossAxisAlignment) -> taffy::AlignSelf {
+    match a {
+        CrossAxisAlignment::Start => taffy::AlignSelf::START,
+        CrossAxisAlignment::End => taffy::AlignSelf::END,
+        CrossAxisAlignment::Center => taffy::AlignSelf::CENTER,
+        CrossAxisAlignment::Stretch => taffy::AlignSelf::STRETCH,
+        CrossAxisAlignment::Baseline => taffy::AlignSelf::BASELINE,
     }
 }
 

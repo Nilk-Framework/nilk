@@ -224,6 +224,12 @@ object NilkWidgets {
             is NilkImage -> when (name) {
                 "src" -> view.setSrc(if (unset) null else s)
                 "fit" -> view.setFit(if (unset) NilkImage.SCALE_DOWN else i.toInt())
+                // Flutter's `color` with BlendMode.srcIn.
+                "tint" -> if (unset) {
+                    view.clearColorFilter()
+                } else {
+                    view.setColorFilter(i.toInt(), android.graphics.PorterDuff.Mode.SRC_IN)
+                }
             }
             is NilkScreen -> when (name) {
                 "title" -> view.title = if (unset) null else s

@@ -4,12 +4,15 @@ import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.ColorFilter
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.SweepGradient
 import android.graphics.drawable.Drawable
 import kotlin.math.max
 import kotlin.math.min
@@ -51,6 +54,52 @@ class NilkDecoration(density: Float, ints: IntArray, floats: FloatArray) : Drawa
     private val hasBorder get() = flags and 4 != 0
     private val hasRadius get() = flags and 8 != 0
     private val isCircle get() = flags and 16 != 0
+    /** 0 linear, 1 radial, 2 sweep. */
+    private val gradientKind get() = (flags shr 5) and 3
+
+    /** The gradient over [b] (at least two colors). */
+    private fun gradientShader(b: RectF): Shader {
+        fun x(a: Float) = b.centerX() + a * b.width() / 2
+        fun y(a: Float) = b.centerY() + a * b.height() / 2
+        return when (gradientKind) {
+            1 -> RadialGradient(
+                x(begin[0]), y(begin[1]),
+                // A fraction of the shorter side.
+                max(0.01f, end[0] * min(b.width(), b.height())),
+                gradientColors, stops, Shader.TileMode.CLAMP)
+            2 -> {
+                // Clockwise from 3 o'clock, like Android's; a partial
+                // sweep is its stops squeezed into the arc, turned to
+                // start at the start angle.
+                val cx = x(begin[0])
+                val cy = y(begin[1])
+                val arc = (end[1] - end[0]) / 360f
+                val positions = FloatArray(stops.size) { (stops[it] * arc).coerceIn(0f, 1f) }
+                SweepGradient(cx, cy, gradientColors, positions).apply {
+                    setLocalMatrix(Matrix().apply { setRotate(end[0], cx, cy) })
+                }
+            }
+            else -> LinearGradient(
+                x(begin[0]), y(begin[1]), x(end[0]), y(end[1]),
+                gradientColors, stops, Shader.TileMode.CLAMP)
+        }
+    }
+
+    /**
+     * Keeps what is drawn under it in a [w] by [h] box only where the
+     * gradient is opaque (`ShaderMask`): drawn into a layer, with DST_IN.
+     */
+    fun drawMask(canvas: Canvas, w: Float, h: Float) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+        val b = RectF(0f, 0f, w, h)
+        when {
+            gradientColors.size >= 2 -> p.shader = gradientShader(b)
+            gradientColors.size == 1 -> p.color = gradientColors[0]
+            else -> return
+        }
+        canvas.drawRect(b, p)
+    }
 
     /** Whether a shadow is blurred (needs a software layer before API 28). */
     val hasBlur: Boolean get() = (0 until shadowColors.size).any { shadows[4 * it + 2] > 0f }
@@ -94,11 +143,7 @@ class NilkDecoration(density: Float, ints: IntArray, floats: FloatArray) : Drawa
         paint.reset()
         paint.isAntiAlias = true
         if (hasGradient && gradientColors.size >= 2) {
-            fun x(a: Float) = b.centerX() + a * b.width() / 2
-            fun y(a: Float) = b.centerY() + a * b.height() / 2
-            paint.shader = LinearGradient(
-                x(begin[0]), y(begin[1]), x(end[0]), y(end[1]),
-                gradientColors, stops, Shader.TileMode.CLAMP)
+            paint.shader = gradientShader(b)
             canvas.drawPath(shape(b, 0f), paint)
         } else if (hasGradient && gradientColors.size == 1) {
             paint.color = gradientColors[0]

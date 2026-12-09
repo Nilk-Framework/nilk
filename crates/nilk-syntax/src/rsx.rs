@@ -38,7 +38,10 @@ pub const SINGLE_CHILD: &[&str] = &[
     "Align",
     "AspectRatio",
     "Center",
+    "ClipOval",
+    "ClipPath",
     "ClipRRect",
+    "ColorFiltered",
     "Container",
     "DecoratedBox",
     "Expanded",
@@ -48,9 +51,11 @@ pub const SINGLE_CHILD: &[&str] = &[
     "Padding",
     "Positioned",
     "SafeArea",
+    "ShaderMask",
     "SingleChildScrollView",
     "SizedBox",
     "Tab",
+    "Transform",
     "NavigationContainer",
 ];
 

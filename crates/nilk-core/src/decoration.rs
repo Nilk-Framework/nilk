@@ -267,20 +267,220 @@ impl LinearGradient {
 
     /// The stops, evenly spaced if unset, one per color.
     pub fn resolved_stops(&self) -> Vec<f32> {
-        match &self.stops {
-            Some(s) if s.len() == self.colors.len() => s.clone(),
-            _ => {
-                let n = self.colors.len();
-                (0..n)
-                    .map(|i| {
-                        if n < 2 {
-                            0.0
-                        } else {
-                            i as f32 / (n - 1) as f32
-                        }
-                    })
-                    .collect()
-            }
+        resolve_stops(&self.colors, &self.stops)
+    }
+}
+
+/// `stops` if there is one per color, else evenly spaced.
+fn resolve_stops(colors: &[Color], stops: &Option<Vec<f32>>) -> Vec<f32> {
+    match stops {
+        Some(s) if s.len() == colors.len() => s.clone(),
+        _ => {
+            let n = colors.len();
+            (0..n)
+                .map(|i| {
+                    if n < 2 {
+                        0.0
+                    } else {
+                        i as f32 / (n - 1) as f32
+                    }
+                })
+                .collect()
+        }
+    }
+}
+
+fn fmt_colors(
+    f: &mut fmt::Formatter<'_>,
+    colors: &[Color],
+    stops: &Option<Vec<f32>>,
+) -> fmt::Result {
+    let colors: Vec<String> = colors.iter().map(|c| c.to_string()).collect();
+    write!(f, "[{}]", colors.join(" "))?;
+    if let Some(stops) = stops {
+        write!(f, " stops {stops:?}")?;
+    }
+    Ok(())
+}
+
+/// Colors spreading out from `center` in circles; beyond `radius` the
+/// last color extends.
+///
+/// `RadialGradient::new([Colors::WHITE, Colors::BLUE]).radius(0.8)`
+#[derive(Clone, Debug, PartialEq)]
+pub struct RadialGradient {
+    /// In the box (`Alignment::CENTER`, the default, is its middle).
+    pub center: Alignment,
+    /// As a fraction of the box's shorter side (default 0.5).
+    pub radius: f32,
+    pub colors: Vec<Color>,
+    /// Where each color is, 0.0 (centre) to 1.0 (radius); `None`: evenly.
+    pub stops: Option<Vec<f32>>,
+}
+
+impl RadialGradient {
+    pub fn new(colors: impl IntoIterator<Item = Color>) -> RadialGradient {
+        RadialGradient {
+            center: Alignment::CENTER,
+            radius: 0.5,
+            colors: colors.into_iter().collect(),
+            stops: None,
+        }
+    }
+
+    pub fn center(mut self, center: Alignment) -> Self {
+        self.center = center;
+        self
+    }
+
+    /// As a fraction of the box's shorter side.
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+
+    /// One stop per color, increasing.
+    pub fn stops(mut self, stops: impl IntoIterator<Item = f32>) -> Self {
+        self.stops = Some(stops.into_iter().collect());
+        self
+    }
+
+    pub fn resolved_stops(&self) -> Vec<f32> {
+        resolve_stops(&self.colors, &self.stops)
+    }
+}
+
+impl fmt::Display for RadialGradient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "radial {},{} r{} ",
+            self.center.x, self.center.y, self.radius
+        )?;
+        fmt_colors(f, &self.colors, &self.stops)
+    }
+}
+
+/// Colors around `center`, clockwise from `start_angle` to `end_angle`
+/// (in degrees; 0 points right, as in Flutter, which uses radians).
+///
+/// `SweepGradient::new([Colors::RED, Colors::YELLOW, Colors::RED])`
+#[derive(Clone, Debug, PartialEq)]
+pub struct SweepGradient {
+    pub center: Alignment,
+    pub start_angle: f32,
+    /// Default 360: all the way round.
+    pub end_angle: f32,
+    pub colors: Vec<Color>,
+    pub stops: Option<Vec<f32>>,
+}
+
+impl SweepGradient {
+    pub fn new(colors: impl IntoIterator<Item = Color>) -> SweepGradient {
+        SweepGradient {
+            center: Alignment::CENTER,
+            start_angle: 0.0,
+            end_angle: 360.0,
+            colors: colors.into_iter().collect(),
+            stops: None,
+        }
+    }
+
+    pub fn center(mut self, center: Alignment) -> Self {
+        self.center = center;
+        self
+    }
+
+    /// In degrees, clockwise from pointing right.
+    pub fn start_angle(mut self, degrees: f32) -> Self {
+        self.start_angle = degrees;
+        self
+    }
+
+    /// In degrees, clockwise from pointing right.
+    pub fn end_angle(mut self, degrees: f32) -> Self {
+        self.end_angle = degrees;
+        self
+    }
+
+    /// One stop per color, increasing.
+    pub fn stops(mut self, stops: impl IntoIterator<Item = f32>) -> Self {
+        self.stops = Some(stops.into_iter().collect());
+        self
+    }
+
+    pub fn resolved_stops(&self) -> Vec<f32> {
+        resolve_stops(&self.colors, &self.stops)
+    }
+}
+
+impl fmt::Display for SweepGradient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "sweep {},{} {}..{} ",
+            self.center.x, self.center.y, self.start_angle, self.end_angle
+        )?;
+        fmt_colors(f, &self.colors, &self.stops)
+    }
+}
+
+/// A [`BoxDecoration`]'s gradient fill: linear, radial or sweep. Each of
+/// them converts into one, so `.gradient(..)` takes any.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Gradient {
+    Linear(LinearGradient),
+    Radial(RadialGradient),
+    Sweep(SweepGradient),
+}
+
+impl Gradient {
+    pub fn colors(&self) -> &[Color] {
+        match self {
+            Gradient::Linear(g) => &g.colors,
+            Gradient::Radial(g) => &g.colors,
+            Gradient::Sweep(g) => &g.colors,
+        }
+    }
+
+    pub fn stops(&self) -> &Option<Vec<f32>> {
+        match self {
+            Gradient::Linear(g) => &g.stops,
+            Gradient::Radial(g) => &g.stops,
+            Gradient::Sweep(g) => &g.stops,
+        }
+    }
+
+    /// The stops, evenly spaced if unset, one per color.
+    pub fn resolved_stops(&self) -> Vec<f32> {
+        resolve_stops(self.colors(), self.stops())
+    }
+}
+
+impl From<LinearGradient> for Gradient {
+    fn from(g: LinearGradient) -> Gradient {
+        Gradient::Linear(g)
+    }
+}
+
+impl From<RadialGradient> for Gradient {
+    fn from(g: RadialGradient) -> Gradient {
+        Gradient::Radial(g)
+    }
+}
+
+impl From<SweepGradient> for Gradient {
+    fn from(g: SweepGradient) -> Gradient {
+        Gradient::Sweep(g)
+    }
+}
+
+impl fmt::Display for Gradient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Gradient::Linear(g) => g.fmt(f),
+            Gradient::Radial(g) => g.fmt(f),
+            Gradient::Sweep(g) => g.fmt(f),
         }
     }
 }
@@ -327,7 +527,7 @@ pub enum BoxShape {
 pub struct BoxDecoration {
     pub color: Option<Color>,
     /// Drawn instead of `color` when both are set.
-    pub gradient: Option<LinearGradient>,
+    pub gradient: Option<Gradient>,
     pub border: Option<Border>,
     pub border_radius: Option<BorderRadius>,
     /// Painted in order, under the box.
@@ -345,8 +545,9 @@ impl BoxDecoration {
         self
     }
 
-    pub fn gradient(mut self, gradient: LinearGradient) -> Self {
-        self.gradient = Some(gradient);
+    /// A `LinearGradient`, `RadialGradient` or `SweepGradient`.
+    pub fn gradient(mut self, gradient: impl Into<Gradient>) -> Self {
+        self.gradient = Some(gradient.into());
         self
     }
 

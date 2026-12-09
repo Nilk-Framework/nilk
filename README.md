@@ -1093,12 +1093,29 @@ cargo nilk run android --app examples/todo   # the rsx! todo app
 | `Button onPress` | `Button on_press` | `Button` (`on_press` is `on_pressed`) |
 | `StyleSheet.create({..})` | `StyleSheet! { name { entry: { prop: value } } }` | a `static` of `Style`s, built once |
 
-`Style` covers `flex_direction`, `justify_content`, `align_items`, `gap`,
-`padding*` and `margin*` (all sides, `_horizontal`, `_vertical`, and each
-side; the most specific wins), `width`, `height`, `flex`,
-`background_color`, `border_radius`, `border_width`, `border_color`,
-`opacity`, and for text `color`, `font_size`, `font_weight` and
-`text_align`. Property names are snake_case; values are Rust expressions
+`Style` covers:
+
+- **Flex:** `flex_direction`, `justify_content`, `align_items`,
+  `align_self`, `gap`, `flex`, `flex_grow`, `flex_shrink`, `flex_basis`,
+  `flex_wrap`.
+- **Position:** `position` (`Position::Absolute`), `top`, `left`, `right`,
+  `bottom`.
+- **Spacing:** `padding*` and `margin*` (all sides, `_horizontal`,
+  `_vertical`, and each side; the most specific wins).
+- **Size:** `width`, `height`, `min_*`, `max_*`, `aspect_ratio`.
+- **Box:** `background_color`, `opacity`, `overflow`.
+- **Borders:** `border_width`, `border_color`, `border_radius`, and each
+  per side or corner.
+- **Shadows:** `shadow_color`, `shadow_offset`, `shadow_opacity`,
+  `shadow_radius`, `elevation`.
+- **Transform:** `transform` (a `ViewTransform`), `z_index`.
+- **Text:** `color`, `font_size`, `font_weight`, `font_style`,
+  `font_family`, `letter_spacing`, `line_height`, `text_align`,
+  `text_decoration_line`, `text_decoration_color`,
+  `text_decoration_style`, `text_transform`, `text_shadow_color`,
+  `text_shadow_offset`, `text_shadow_radius`.
+
+Property names are snake_case; values are Rust expressions
 (`AlignItems::Center`, `Colors::WHITE`, `FontWeight::BOLD`).
 
 ### Differences from React Native

@@ -46,8 +46,12 @@ fn title_style() -> TextStyle {
 | `font_style` | `FontStyle::Normal` or `Italic`. |
 | `letter_spacing` | Extra space between letters, in logical pixels. |
 | `height` | Line height, as a multiple of the font size. |
-| `decoration` | `TextDecoration::None`, `Underline` or `LineThrough`. |
+| `decoration` | `TextDecoration::None`, `Underline`, `LineThrough` or `UnderlineLineThrough`. |
+| `decoration_color` | The decoration's color (the text's by default). |
+| `decoration_style` | `TextDecorationStyle::Solid` (the default), `Double`, `Dotted`, `Dashed` or `Wavy` (solid on iOS). |
 | `font_family` | A font name the platform knows. |
+| `word_spacing` | Extra space after each space, in logical pixels. |
+| `shadow` | One `TextShadow`, with `color`, `offset` and `blur_radius`. |
 
 `a.merge(&b)` returns `a` with every property that `b` sets replaced, so
 you can keep a base style and vary it. A `TextSpan` in rich text takes its
@@ -96,7 +100,7 @@ fn Card(title: String) -> Widget {
 | Setter | |
 |---|---|
 | `color` | A solid background. |
-| `gradient` | A `LinearGradient::new(colors)`, with optional `begin` and `end` (`Alignment`s, `CENTER_LEFT` to `CENTER_RIGHT` by default) and `stops` (0.0 to 1.0, spread evenly by default). |
+| `gradient` | A `LinearGradient::new(colors)`, with optional `begin` and `end` (`Alignment`s, `CENTER_LEFT` to `CENTER_RIGHT` by default) and `stops` (0.0 to 1.0, spread evenly by default). Or a `RadialGradient` (`center`, and `radius` as a fraction of the shorter side, 0.5 by default), or a `SweepGradient` (`center`, `start_angle` and `end_angle` in degrees, clockwise from pointing right). |
 | `border` | `Border::all(color, width)`, `Border::from_side(side)`, `Border::symmetric(vertical, horizontal)`, or `Border::new()` with `.top(..)`, `.right(..)`, `.bottom(..)` and `.left(..)`. Each side is a `BorderSide::new(color, width)`, or `BorderSide::NONE`. |
 | `border_radius` | `BorderRadius::circular(r)`, or `BorderRadius::only(top_left, top_right, bottom_right, bottom_left)`. |
 | `box_shadow` | A list of `BoxShadow`s, each with `color`, `offset`, `blur_radius` and `spread_radius`. |
@@ -105,6 +109,24 @@ fn Card(title: String) -> Widget {
 A border insets the box's child, as it does in Flutter. On Android a
 decoration is drawn by a `Drawable`; on iOS by `CALayer` properties and a
 gradient layer.
+
+## Clipping, masks, filters and transforms
+
+| Widget | |
+|---|---|
+| `ClipRRect` | Clips its child to its box, with `border_radius` corners. |
+| `ClipOval` | Clips its child to the ellipse filling its box. |
+| `ClipPath` | Clips its child to a `ShapePath`, whose points are fractions of the box (0.0 to 1.0), so it scales: `ShapePath::new().move_to(0.5, 0.0).line_to(1.0, 1.0).line_to(0.0, 1.0).close()`. It also has `quad_to` and `cubic_to`. Android 12 and older clip it without anti-aliasing. |
+| `ShaderMask` | Shows its child only where a `gradient` is opaque, to fade an edge, say (Flutter's `ShaderMask` with `BlendMode.dstIn`). |
+| `ColorFiltered` | Changes its child's colors: `ColorFilter::grayscale()`, `ColorFilter::mode(color, BlendMode::..)` or `ColorFilter::matrix([..])`. Android only for now; iOS draws the child unchanged. |
+| `Transform` | Moves, scales and rotates its child as drawn, without changing the layout: `translate`, `scale`, `rotate` (in degrees), `z_index`, or a whole `ViewTransform` (which also has `rotate_x` and `rotate_y`). |
+
+An `Image` takes `color` (or `tint_color`) to paint its opaque pixels one
+color, for icons, and `resize_mode` (`ResizeMode::Cover`, `Contain`,
+`Stretch`, `Center`) as another name for `fit`.
+
+There is no `BackdropFilter`: Android has no way to blur what is behind a
+view.
 
 ## StyleSheet!
 
@@ -141,11 +163,15 @@ The properties a `Style` has:
 
 | Group | Properties |
 |---|---|
-| Flex | `flex_direction` (`FlexDirection::Column`, the default, or `Row`), `justify_content`, `align_items`, `gap`, `flex` |
+| Flex | `flex_direction` (`FlexDirection::Column`, the default, or `Row`), `justify_content`, `align_items`, `align_self`, `gap`, `flex`, `flex_grow`, `flex_shrink`, `flex_basis`, `flex_wrap` (`FlexWrap::Wrap`) |
+| Position | `position` (`Position::Absolute` takes the view out of the flow), `top`, `left`, `right`, `bottom` (from the parent's padding box) |
 | Spacing | `padding`, `padding_horizontal`, `padding_vertical`, `padding_left`, `padding_top`, `padding_right`, `padding_bottom`, and the same for `margin` |
-| Size | `width`, `height` |
-| Box | `background_color`, `border_radius`, `border_width`, `border_color`, `opacity` |
-| Text | `color`, `font_size`, `font_weight`, `text_align` |
+| Size | `width`, `height`, `min_width`, `max_width`, `min_height`, `max_height`, `aspect_ratio` |
+| Box | `background_color`, `opacity`, `overflow` (`Overflow::Hidden` clips the children) |
+| Borders | `border_width`, `border_color`, `border_radius`, and per side or corner: `border_top_width` (`_right`, `_bottom`, `_left`), `border_top_color`, `border_top_left_radius` (`_top_right`, `_bottom_right`, `_bottom_left`) |
+| Shadow | `shadow_color`, `shadow_offset` (an `Offset`), `shadow_opacity` (drawn while above 0, as on iOS), `shadow_radius`, `elevation` (a Material-style shadow, on every platform) |
+| Transform | `transform` (a `ViewTransform`: `ViewTransform::new().rotate(45).scale(1.2)`), `z_index` |
+| Text | `color`, `font_size`, `font_weight`, `font_style`, `font_family`, `letter_spacing`, `line_height` (in logical pixels), `text_align`, `text_decoration_line`, `text_decoration_color`, `text_decoration_style`, `text_transform` (`TextTransform::Uppercase`, `Lowercase`, `Capitalize`), `text_shadow_color`, `text_shadow_offset`, `text_shadow_radius` |
 
 `JustifyContent` and `AlignItems` are other names for
 `MainAxisAlignment` and `CrossAxisAlignment`, so they take the same values.
@@ -157,9 +183,9 @@ component keeps its state (see [Hot reload](/docs/hot-reload)).
 Differences from React Native:
 
 - An element takes one `Style`, not an array (`style={[a, b]}`).
-- There are no percentages, `position: absolute`, `flexWrap` or shadows.
-  Use the Flutter-style widgets for those: `Stack` and `Positioned`,
-  `Wrap`, and `BoxDecoration`. All three syntaxes mix freely.
+- There are no percentages yet.
+- `shadow_*` draws on Android too (React Native draws it only on iOS),
+  and `elevation` draws on iOS too.
 
 ## Dark mode
 

@@ -936,14 +936,14 @@ impl VirtualDom {
     /// wish changed are added to `restyle`.
     fn update_wants(&mut self, mut node: NodeId, restyle: &mut BTreeSet<NodeId>) {
         while let Some(data) = self.nodes.get(&node) {
-            let in_stack = matches!(data.spec.kind, LayoutKind::Stack { .. });
             let wants = [0, 1].map(|a| {
                 data.spec.size(a).is_none()
                     && (data.spec.wants_fill(a)
                         || (data.spec.passes_fill(a)
                             && data.children.iter().any(|c| {
                                 let c = &self.nodes[c];
-                                c.wants[a] && !(in_stack && c.spec.position.is_some())
+                                // Positioned children are out of the flow.
+                                c.wants[a] && c.spec.position.is_none()
                             })))
             });
             let parent = data.parent;
@@ -1829,6 +1829,11 @@ fn flattenable(e: &VElement) -> bool {
             StyleProp::Opacity(o) => *o >= 1.0,
             StyleProp::Clip(r) => r.is_none(),
             StyleProp::Decoration(d) => d.is_empty(),
+            StyleProp::Transform(t) => t.is_identity(),
+            StyleProp::ZIndex(z) => *z == 0,
+            StyleProp::ClipShape(s) => s.is_none(),
+            StyleProp::ShaderMask(g) => g.is_none(),
+            StyleProp::ColorFilter(f) => f.is_none(),
         })
 }
 
