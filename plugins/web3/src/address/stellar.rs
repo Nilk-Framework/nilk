@@ -165,7 +165,10 @@ mod tests {
 
     // Valid and invalid vectors from SEP-23.
     const G: &str = "GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ";
+    /// `G` with the ID 2^63.
     const M: &str = "MA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVAAAAAAAAAAAAAJLK";
+    /// `G` with the ID 0.
+    const M0: &str = "MA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJUAAAAAAAAAAAACJUQ";
 
     #[test]
     fn crc16_matches_the_xmodem_check_value() {
@@ -182,11 +185,15 @@ mod tests {
         match &muxed {
             StellarAccount::Muxed { key, id } => {
                 assert_eq!(key, account.key());
-                assert_eq!(*id, 0);
+                assert_eq!(*id, 1 << 63);
             }
             other => panic!("expected muxed, got {other:?}"),
         }
         assert_eq!(encode(&muxed), M);
+
+        let zero = decode(M0).unwrap();
+        assert!(matches!(&zero, StellarAccount::Muxed { id: 0, .. }));
+        assert_eq!(encode(&zero), M0);
     }
 
     #[test]

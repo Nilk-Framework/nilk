@@ -8,10 +8,14 @@ use std::marker::PhantomData;
 
 use crate::backend::EventKind;
 
+// The initializers are already `const`; clippy 1.100 still flags them on
+// Android.
 thread_local! {
     /// The serial of the user event being handled, or 0.
+    #[allow(clippy::missing_const_for_thread_local)]
     static CURRENT: Cell<u64> = const { Cell::new(0) };
     /// The last serial given out.
+    #[allow(clippy::missing_const_for_thread_local)]
     static SERIAL: Cell<u64> = const { Cell::new(0) };
 }
 
