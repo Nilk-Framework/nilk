@@ -1,7 +1,10 @@
 package dev.nilk
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.View
+import android.widget.EditText
 import android.widget.TextView
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -9,7 +12,8 @@ import java.nio.ByteOrder
 /**
  * Applies the command buffers Rust sends once per flush (one JNI call each):
  * the format is documented in `nilk_core::commands`. The views live here,
- * by node id, for as long as Rust keeps them.
+ * by node id, for as long as Rust keeps them; only the main thread touches
+ * them. With the runtime on its own thread, buffers arrive through [post].
  */
 object NilkCommands {
     private const val RESET = 0
@@ -32,7 +36,7 @@ object NilkCommands {
     private const val REQUEST_FLUSH = 17
 
     /** Ints per text style, as `NilkView.applyText` takes them. */
-    private const val STYLE_INTS = 8
+    private const val STYLE_INTS = 15
 
     /** `EventKind` order (the wire's codes) to [NilkEvents] codes; -1: none. */
     private val EVENTS = intArrayOf(
@@ -45,12 +49,73 @@ object NilkCommands {
     private val views = HashMap<Long, View>()
     private val names = ArrayList<String>()
     private var scratch = ByteArray(256)
+    private val main = Handler(Looper.getMainLooper())
+
+    /**
+     * The last event batch Rust had handled when it made the buffer being
+     * applied ([NilkEvents.seq]); a text field edited after it keeps its
+     * text (Rust will see the edit). Not threaded: Rust always has.
+     */
+    private var appliedSeq = Long.MAX_VALUE
 
     /** Forgets every view and name (the activity stopped). */
     @JvmStatic
     fun reset() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            // From the runtime's thread: after the buffers posted before.
+            main.post { reset() }
+            return
+        }
         views.clear()
         names.clear()
+    }
+
+    /**
+     * Called by Rust on the runtime's own thread at the end of each call:
+     * the call's buffer ([bytes]), the last resize ([generation]) and event
+     * batch ([seq]) it handled, whether its layout is final ([complete]: no
+     * measurement missing), and whether Rust wants another flush ([again]).
+     * The main thread applies the buffer, then measures controls [nodes]
+     * (at most [widths] wide; negative: no limit) and [screens] (for the
+     * safe area's [top] and [bottom]) and sends the results back.
+     */
+    @JvmStatic
+    fun post(
+        activity: NilkActivity, bytes: ByteArray, generation: Int, seq: Long,
+        complete: Boolean, again: Boolean,
+        nodes: LongArray, widths: FloatArray, screens: LongArray, top: Float, bottom: Float,
+    ) {
+        activity.framePosted()
+        if (again) activity.requestFlush()
+        main.post {
+            activity.applyFrame(bytes, generation, seq, complete, nodes, widths, screens, top, bottom)
+        }
+    }
+
+    /** Applies a buffer [post]ed by the runtime's thread (main thread). */
+    fun applyPosted(activity: NilkActivity, bytes: ByteArray, seq: Long) {
+        appliedSeq = seq
+        try {
+            apply(activity, ByteBuffer.wrap(bytes), bytes.size)
+        } finally {
+            appliedSeq = Long.MAX_VALUE
+        }
+    }
+
+    /** [measureNode] for each of [nodes]; a node gone measures 0x0. */
+    fun measureNodes(nodes: LongArray, widths: FloatArray): LongArray =
+        LongArray(nodes.size) { i ->
+            views[nodes[i]]?.let { NilkView.measure(it, widths[i]) } ?: 0L
+        }
+
+    /** [screenInsets] for each of [screens], four floats each. */
+    fun screensInsets(screens: LongArray, top: Float, bottom: Float): FloatArray {
+        val out = FloatArray(4 * screens.size)
+        for (i in screens.indices) {
+            val v = views[screens[i]] ?: continue
+            NilkNav.screenInsets(v, top, bottom).copyInto(out, 4 * i)
+        }
+        return out
     }
 
     /** The view of node [id]. */
@@ -105,11 +170,19 @@ object NilkCommands {
                     views[id] = NilkWidgets.create(activity, buf.get().toInt())
                 }
                 PROP -> {
-                    val v = view(buf.long)
+                    val id = buf.long
+                    val v = view(id)
                     val name = names[buf.short.toInt() and 0xFFFF]
                     when (val tag = buf.get().toInt()) {
                         0 -> NilkWidgets.setProp(v, name, 0, null, 0, false)
-                        1 -> NilkWidgets.setProp(v, name, 1, str(buf), 0, false)
+                        1 -> {
+                            val value = str(buf)
+                            // Typed into since Rust made this buffer: keep
+                            // what the user typed; Rust answers that edit.
+                            val stale = name == "value" && v is EditText &&
+                                NilkEvents.editSeq(id) > appliedSeq
+                            if (!stale) NilkWidgets.setProp(v, name, 1, value, 0, false)
+                        }
                         2 -> NilkWidgets.setProp(v, name, 2, null, buf.long, false)
                         // As the per-call bridge did: floats arrive truncated.
                         3 -> NilkWidgets.setProp(v, name, 3, null, buf.double.toLong(), false)
@@ -129,6 +202,48 @@ object NilkCommands {
                         3 -> {
                             val (ints, floats) = decoration(buf)
                             NilkView.setDecoration(v, ints, floats)
+                        }
+                        4 -> NilkView.setTransform(
+                            v, buf.float, buf.float, buf.float, buf.float,
+                            buf.float, buf.float, buf.float,
+                        )
+                        5 -> NilkView.setZIndex(v, buf.int)
+                        6 -> {
+                            val kind = buf.get().toInt()
+                            if (kind == 2) {
+                                val n = buf.int
+                                val verbs = ByteArray(n)
+                                val points = ArrayList<Float>()
+                                for (i in 0 until n) {
+                                    val verb = buf.get()
+                                    verbs[i] = verb
+                                    val count = when (verb.toInt()) {
+                                        0, 1 -> 2
+                                        2 -> 4
+                                        3 -> 6
+                                        else -> 0
+                                    }
+                                    repeat(count) { points.add(buf.float) }
+                                }
+                                NilkView.setClipShape(v, kind, verbs, points.toFloatArray())
+                            } else {
+                                NilkView.setClipShape(v, kind, null, null)
+                            }
+                        }
+                        7 -> if (buf.get().toInt() != 0) {
+                            val (ints, floats) = decoration(buf)
+                            NilkView.setShaderMask(v, ints, floats)
+                        } else {
+                            NilkView.setShaderMask(v, null, null)
+                        }
+                        8 -> when (val kind = buf.get().toInt()) {
+                            1 -> {
+                                val color = buf.int
+                                NilkView.setColorFilter(v, kind, color, buf.get().toInt(), null)
+                            }
+                            2 -> NilkView.setColorFilter(
+                                v, kind, 0, 0, FloatArray(20) { buf.float })
+                            else -> NilkView.setColorFilter(v, 0, 0, 0, null)
                         }
                         else -> error("bad style slot $slot")
                     }
@@ -209,10 +324,12 @@ object NilkCommands {
     private class Style(val ints: IntArray, val family: String?)
 
     private fun style(buf: ByteBuffer): Style {
-        val mask = buf.get().toInt() and 0xFF
+        val mask = buf.short.toInt() and 0xFFFF
         val ints = IntArray(STYLE_INTS)
-        // Bits 0-6 are the same fields, in the same order, as applyText's mask.
-        ints[0] = mask and 0x7F
+        // applyText's mask: the wire's bits without bit 7 (the family, kept
+        // apart), so bit k says field k + 1 is set (the shadow, bit 10,
+        // sets fields 11-14).
+        ints[0] = (mask and 0x7F) or ((mask shr 1) and 0x780)
         if (mask and 1 != 0) ints[1] = buf.int
         if (mask and 2 != 0) ints[2] = buf.int // f32 bits
         if (mask and 4 != 0) ints[3] = buf.short.toInt() and 0xFFFF
@@ -221,6 +338,13 @@ object NilkCommands {
         if (mask and 32 != 0) ints[6] = buf.int // f32 bits
         if (mask and 64 != 0) ints[7] = buf.get().toInt()
         val family = if (mask and 128 != 0) str(buf) else null
+        if (mask and 256 != 0) ints[8] = buf.int // f32 bits
+        if (mask and 512 != 0) ints[9] = buf.int
+        if (mask and 1024 != 0) ints[10] = buf.get().toInt()
+        if (mask and 2048 != 0) {
+            ints[11] = buf.int
+            for (k in 12..14) ints[k] = buf.int // f32 bits: dx, dy, blur
+        }
         return Style(ints, family)
     }
 
@@ -228,9 +352,10 @@ object NilkCommands {
     private fun merge(base: Style, run: Style): Style {
         val out = base.ints.copyOf()
         val mask = run.ints[0]
-        for (k in 0 until STYLE_INTS - 1) {
+        for (k in 0 until 10) {
             if (mask and (1 shl k) != 0) out[k + 1] = run.ints[k + 1]
         }
+        if (mask and (1 shl 10) != 0) run.ints.copyInto(out, 11, 11, 15)
         out[0] = base.ints[0] or mask
         return Style(out, run.family ?: base.family)
     }
@@ -276,7 +401,11 @@ object NilkCommands {
         var begin = floatArrayOf(0f, 0f, 0f, 0f)
         var gradientColors = IntArray(0)
         var stops: FloatArray? = null
+        // 0 linear (begin, end), 1 radial (centre, radius), 2 sweep
+        // (centre, start and end angles).
+        var kind = 0
         if (mask and 2 != 0) {
+            kind = buf.get().toInt()
             begin = floatArrayOf(buf.float, buf.float, buf.float, buf.float)
             gradientColors = IntArray(buf.int) { buf.int }
             if (buf.get().toInt() != 0) stops = FloatArray(buf.int) { buf.float }
@@ -311,7 +440,8 @@ object NilkCommands {
             return Pair(IntArray(0), FloatArray(0))
         }
 
-        val flags = (mask and 1) or (mask and 2) or (mask and 4) or (mask and 8) or (mask and 16)
+        val flags = (mask and 1) or (mask and 2) or (mask and 4) or (mask and 8) or (mask and 16) or
+            (kind shl 5)
         val ints = IntArray(8 + gradientColors.size + shadows)
         ints[0] = flags
         ints[1] = color ?: 0

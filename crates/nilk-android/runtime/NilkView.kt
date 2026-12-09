@@ -1,6 +1,8 @@
 package dev.nilk
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.DashPathEffect
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
@@ -27,8 +29,10 @@ import kotlin.math.roundToInt
  * layout); it does no layout of its own. Frames arrive in logical pixels
  * (dp) through [setFrames] and are converted to physical pixels here.
  *
- * The root instance reports its size to Rust from [onMeasure], and Rust lays
- * out synchronously, so the first frame drawn is already laid out.
+ * The root instance reports its size to Rust from [onMeasure]. With the
+ * runtime on the main thread, Rust lays out synchronously, so the first frame
+ * drawn is already laid out; on its own thread, [NilkActivity] holds drawing
+ * until the layout for the new size arrives.
  */
 open class NilkView(context: Context) : ViewGroup(context) {
     /** Set on the root view by Rust (`mount_root`). */
@@ -63,10 +67,76 @@ open class NilkView(context: Context) : ViewGroup(context) {
         clipChildren = false
         clipToPadding = false
     }
-    /** A child's frame, in physical pixels. */
+    /** A child's frame, in physical pixels, and its drawing order. */
     class Frame : LayoutParams(0, 0) {
         var x = 0
         var y = 0
+        /** `StyleProp::ZIndex`: higher draws (and takes touches) on top. */
+        var z = 0
+    }
+
+    /** A `ShapePath` (verbs, points) clipped on the canvas, before API 33. */
+    var canvasClip: Pair<ByteArray, FloatArray>? = null
+
+    /** A `ShaderMask`: its gradient, drawn over the view with DST_IN. */
+    var shaderMask: NilkDecoration? = null
+
+    /**
+     * A view group without a background skips [draw] (it goes straight to
+     * dispatchDraw): not while [draw] has a clip or mask to apply.
+     */
+    fun drawsEffects() {
+        setWillNotDraw(canvasClip == null && shaderMask == null && background == null)
+        invalidate()
+    }
+
+    override fun draw(canvas: android.graphics.Canvas) {
+        val clip = canvasClip
+        val mask = shaderMask
+        if (clip == null && mask == null) {
+            super.draw(canvas)
+            return
+        }
+        val saved = if (mask != null) {
+            canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
+        } else {
+            canvas.save()
+        }
+        if (clip != null) canvas.clipPath(shapePath(clip.first, clip.second, width, height))
+        super.draw(canvas)
+        mask?.drawMask(canvas, width.toFloat(), height.toFloat())
+        canvas.restoreToCount(saved)
+    }
+
+    /** Children by drawing order, while one has a z index (else null). */
+    private var zOrder: IntArray? = null
+
+    /** A child's z index changed, or a child with one came or went. */
+    private fun zChanged() {
+        zOrder = null
+        val any = (0 until childCount).any { (getChildAt(it).layoutParams as? Frame)?.z != 0 }
+        // Touches follow the drawing order too.
+        isChildrenDrawingOrderEnabled = any
+        invalidate()
+    }
+
+    override fun onViewAdded(child: View) {
+        super.onViewAdded(child)
+        if (isChildrenDrawingOrderEnabled || (child.layoutParams as? Frame)?.z != 0) zChanged()
+    }
+
+    override fun onViewRemoved(child: View) {
+        super.onViewRemoved(child)
+        if (isChildrenDrawingOrderEnabled) zChanged()
+    }
+
+    override fun getChildDrawingOrder(childCount: Int, drawingPosition: Int): Int {
+        val order = zOrder?.takeIf { it.size == childCount }
+            ?: (0 until childCount)
+                .sortedBy { (getChildAt(it).layoutParams as? Frame)?.z ?: 0 } // stable
+                .toIntArray()
+                .also { zOrder = it }
+        return order[drawingPosition]
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -76,7 +146,8 @@ open class NilkView(context: Context) : ViewGroup(context) {
             lastWidth = w
             lastHeight = h
             val d = resources.displayMetrics.density
-            // Rust lays out now and updates the children's frames below.
+            // Rust lays out (now, or on its thread) and updates the
+            // children's frames.
             (context as NilkActivity).onRootResized(w / d, h / d, d, insets)
         }
         for (i in 0 until childCount) {
@@ -207,6 +278,37 @@ open class NilkView(context: Context) : ViewGroup(context) {
         }
 
         /**
+         * Moves, scales and rotates [view] around its centre as drawn
+         * (`StyleProp::Transform`); translations in dp, angles in degrees.
+         */
+        @JvmStatic
+        fun setTransform(
+            view: View, tx: Float, ty: Float, sx: Float, sy: Float,
+            r: Float, rx: Float, ry: Float,
+        ) {
+            val d = view.resources.displayMetrics.density
+            view.translationX = tx * d
+            view.translationY = ty * d
+            view.scaleX = sx
+            view.scaleY = sy
+            view.rotation = r
+            view.rotationX = rx
+            view.rotationY = ry
+            // A 3D turn seen from about as far as on iOS (React Native's
+            // choice too).
+            if (rx != 0f || ry != 0f) view.cameraDistance = 8000f * d
+        }
+
+        /** Drawing order among [view]'s siblings (`StyleProp::ZIndex`). */
+        @JvmStatic
+        fun setZIndex(view: View, z: Int) {
+            val f = (view.layoutParams as? Frame) ?: Frame().also { view.layoutParams = it }
+            if (f.z == z) return
+            f.z = z
+            (view.parent as? NilkView)?.zChanged()
+        }
+
+        /**
          * Clips [view] and its children to its bounds with these corner
          * radii in dp ([clip] false: no clipping). Different radii need API
          * 33; older versions use the largest one.
@@ -239,6 +341,135 @@ open class NilkView(context: Context) : ViewGroup(context) {
         }
 
         /**
+         * Clips [view] and its children to a `ClipShape`: [kind] 0 none,
+         * 1 oval, 2 a path of [verbs] (0 move, 1 line, 2 quad, 3 cubic,
+         * 4 close) with their [points] in fractions of the view's size (no
+         * verbs: the whole view). Outlines clip paths only from API 33:
+         * before that a [NilkView] clips its canvas (without anti-aliasing).
+         */
+        @JvmStatic
+        fun setClipShape(view: View, kind: Int, verbs: ByteArray?, points: FloatArray?) {
+            (view as? NilkView)?.canvasClip = null
+            when {
+                kind == 0 -> {
+                    view.clipToOutline = false
+                    view.outlineProvider = ViewOutlineProvider.BACKGROUND
+                }
+                kind == 1 -> {
+                    view.outlineProvider = object : ViewOutlineProvider() {
+                        override fun getOutline(v: View, o: Outline) {
+                            o.setOval(0, 0, v.width, v.height)
+                        }
+                    }
+                    view.clipToOutline = true
+                }
+                verbs == null || verbs.isEmpty() -> {
+                    view.outlineProvider = object : ViewOutlineProvider() {
+                        override fun getOutline(v: View, o: Outline) {
+                            o.setRect(0, 0, v.width, v.height)
+                        }
+                    }
+                    view.clipToOutline = true
+                }
+                Build.VERSION.SDK_INT >= 33 -> {
+                    view.outlineProvider = object : ViewOutlineProvider() {
+                        override fun getOutline(v: View, o: Outline) {
+                            o.setPath(shapePath(verbs, points!!, v.width, v.height))
+                        }
+                    }
+                    view.clipToOutline = true
+                }
+                else -> {
+                    view.clipToOutline = false
+                    view.outlineProvider = ViewOutlineProvider.BACKGROUND
+                    (view as? NilkView)?.canvasClip = verbs to points!!
+                }
+            }
+            view.invalidateOutline()
+            (view as? NilkView)?.drawsEffects()
+        }
+
+        /** A `ShaderMask` (its gradient as a decoration) on [view]; null removes it. */
+        @JvmStatic
+        fun setShaderMask(view: View, ints: IntArray?, floats: FloatArray?) {
+            val nv = view as? NilkView ?: return
+            nv.shaderMask = if (ints == null || ints.isEmpty()) {
+                null
+            } else {
+                NilkDecoration(view.resources.displayMetrics.density, ints, floats!!)
+            }
+            nv.drawsEffects()
+        }
+
+        /**
+         * A `ColorFilter` on [view] and its children, as its layer's paint:
+         * [kind] 0 none, 1 [color] blended with mode [mode] (Flutter's and
+         * Android's `BlendMode` order), 2 a 5x4 [matrix].
+         */
+        @JvmStatic
+        fun setColorFilter(view: View, kind: Int, color: Int, mode: Int, matrix: FloatArray?) {
+            val filter: android.graphics.ColorFilter? = when (kind) {
+                1 -> if (Build.VERSION.SDK_INT >= 29) {
+                    android.graphics.BlendModeColorFilter(
+                        color, android.graphics.BlendMode.values()[mode])
+                } else {
+                    android.graphics.PorterDuffColorFilter(color, porterDuff(mode))
+                }
+                2 -> android.graphics.ColorMatrixColorFilter(matrix!!)
+                else -> null
+            }
+            if (filter == null) {
+                view.setLayerType(View.LAYER_TYPE_NONE, null)
+            } else {
+                view.setLayerType(View.LAYER_TYPE_HARDWARE,
+                    Paint().apply { colorFilter = filter })
+            }
+        }
+
+        /** A `BlendMode` code as the closest PorterDuff mode (before API 29). */
+        private fun porterDuff(mode: Int): android.graphics.PorterDuff.Mode {
+            val m = android.graphics.PorterDuff.Mode::class.java.enumConstants!!
+            fun named(n: String) = m.first { it.name == n }
+            return when (mode) {
+                in 0..11 -> named(listOf("CLEAR", "SRC", "DST", "SRC_OVER", "DST_OVER",
+                    "SRC_IN", "DST_IN", "SRC_OUT", "DST_OUT", "SRC_ATOP", "DST_ATOP",
+                    "XOR")[mode])
+                12 -> named("ADD")
+                13 -> named("MULTIPLY") // PorterDuff's MULTIPLY is Flutter's modulate.
+                14 -> named("SCREEN")
+                15 -> named("OVERLAY")
+                16 -> named("DARKEN")
+                17 -> named("LIGHTEN")
+                else -> named("SRC_ATOP")
+            }
+        }
+
+        /** A `ShapePath` scaled to a [w] by [h] pixel box. */
+        fun shapePath(verbs: ByteArray, p: FloatArray, w: Int, h: Int): Path {
+            val path = Path()
+            val sx = w.toFloat()
+            val sy = h.toFloat()
+            var k = 0
+            for (verb in verbs) {
+                when (verb.toInt()) {
+                    0 -> { path.moveTo(p[k] * sx, p[k + 1] * sy); k += 2 }
+                    1 -> { path.lineTo(p[k] * sx, p[k + 1] * sy); k += 2 }
+                    2 -> {
+                        path.quadTo(p[k] * sx, p[k + 1] * sy, p[k + 2] * sx, p[k + 3] * sy)
+                        k += 4
+                    }
+                    3 -> {
+                        path.cubicTo(p[k] * sx, p[k + 1] * sy, p[k + 2] * sx, p[k + 3] * sy,
+                            p[k + 4] * sx, p[k + 5] * sy)
+                        k += 6
+                    }
+                    else -> path.close()
+                }
+            }
+            return path
+        }
+
+        /**
          * Paints a `BoxDecoration` (encoded by Rust) as [view]'s background;
          * empty arrays remove it.
          */
@@ -256,17 +487,27 @@ open class NilkView(context: Context) : ViewGroup(context) {
             view.background = d
         }
 
-        private var measurer: TextView? = null
+        /**
+         * The TextView that measures text, per thread: the main thread's,
+         * or the runtime's own thread's (where it is never attached to a
+         * window, like the views `AsyncLayoutInflater` inflates off the
+         * main thread), with the [fontGeneration] it was made in.
+         */
+        private val measurer = ThreadLocal<Pair<Int, TextView>>()
+        /** Bumped by the main thread when fonts change: measurers are remade. */
+        @Volatile
+        private var fontGeneration = 0
         /** Width of [PROBE] when text was last measured (NaN: not yet). */
+        @Volatile
         private var measuredProbe = Float.NaN
         private const val PROBE = "Mwil 0123"
 
         private fun probe(t: TextView) = android.text.Layout.getDesiredWidth(PROBE, t.paint)
 
-        /** Whether text would now measure differently; resets the measurer if so. */
+        /** Whether text would now measure differently; resets the measurers if so. */
         fun fontsChanged(context: Context): Boolean {
             if (measuredProbe.isNaN() || probe(newText(context)) == measuredProbe) return false
-            measurer = null
+            fontGeneration++
             measuredProbe = Float.NaN
             return true
         }
@@ -274,7 +515,7 @@ open class NilkView(context: Context) : ViewGroup(context) {
         /** A TextView configured like the ones Rust creates for `Text`. */
         @JvmStatic
         fun newText(context: Context): TextView {
-            val t = TextView(context)
+            val t = NilkText(context)
             t.setTextSize(TypedValue.COMPLEX_UNIT_SP, DEFAULT_TEXT_SP)
             return t
         }
@@ -289,18 +530,21 @@ open class NilkView(context: Context) : ViewGroup(context) {
             context: Context, runs: Array<String>, families: Array<String?>,
             styles: IntArray, params: IntArray, maxWidthDp: Float,
         ): Long {
-            val tv = measurer ?: newText(context.applicationContext).also {
-                // TextView.setText reads its LayoutParams once it has been
-                // measured, and this one is never attached to a parent.
-                it.layoutParams = Frame()
-                measurer = it
-            }
+            val generation = fontGeneration
+            val tv = measurer.get()?.takeIf { it.first == generation }?.second
+                ?: newText(context.applicationContext).also {
+                    // TextView.setText reads its LayoutParams once it has been
+                    // measured, and this one is never attached to a parent.
+                    it.layoutParams = Frame()
+                    measurer.set(generation to it)
+                }
             applyText(tv, runs, families, styles, params)
             if (measuredProbe.isNaN()) measuredProbe = probe(newText(tv.context))
             return measure(tv, maxWidthDp)
         }
 
         /** Default text colors of a fresh TextView (to restore them). */
+        @Volatile
         private var defaultColors: android.content.res.ColorStateList? = null
 
         /**
@@ -328,7 +572,15 @@ open class NilkView(context: Context) : ViewGroup(context) {
             } else {
                 tv.setLineSpacing(0f, 1f)
             }
-            tv.paintFlags = decorate(tv.paintFlags, base.decoration)
+            tv.paintFlags = decorate(tv.paintFlags,
+                if (base.drawsDecoration) 0 else base.decoration)
+            val sh = base.shadow
+            if (sh != null) {
+                tv.setShadowLayer(shadowRadius(ctx, sh), sp(ctx, sh[0]), sp(ctx, sh[1]),
+                    base.shadowColor)
+            } else {
+                tv.setShadowLayer(0f, 0f, 0f, 0)
+            }
 
             tv.gravity = Gravity.TOP or when (params[0]) {
                 0 -> Gravity.LEFT
@@ -354,6 +606,7 @@ open class NilkView(context: Context) : ViewGroup(context) {
             // typeface with the system font after it is set.
             val plainFont = base.weight == 400 && !base.italic && base.family == null
             val plain = runs.size == 1 && families[1] == families[0] && plainFont &&
+                base.wordSpacing == null && !base.drawsDecoration &&
                 (0 until STYLE_INTS).all { styles[it] == styles[STYLE_INTS + it] }
             if (plain) {
                 tv.text = runs[0]
@@ -362,19 +615,37 @@ open class NilkView(context: Context) : ViewGroup(context) {
                 for (i in runs.indices) {
                     val start = sb.length
                     sb.append(runs[i])
-                    sb.setSpan(RunSpan(ctx, Style(styles, i + 1, families[i + 1])),
+                    val style = Style(styles, i + 1, families[i + 1])
+                    sb.setSpan(RunSpan(ctx, style),
                         start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    // After the RunSpan, which sets the letter spacing.
+                    style.wordSpacing?.let { ws ->
+                        val span = sp(ctx, ws)
+                        for (k in start until sb.length) {
+                            if (sb[k] == ' ') {
+                                sb.setSpan(WordSpaceSpan(span), k, k + 1,
+                                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            }
+                        }
+                    }
+                    if (style.drawsDecoration) {
+                        sb.setSpan(DecorSpan(style.decoration, style.decorationColor,
+                            style.decorationStyle, sp(ctx, style.size ?: DEFAULT_TEXT_SP)),
+                            start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
                 }
                 tv.text = sb
             }
         }
 
-        private const val STYLE_INTS = 8
+        private const val STYLE_INTS = 15
 
         /**
          * A text style decoded from ints: `[mask, color, size, weight,
-         * italic, letter spacing, height, decoration]`, where mask bit
-         * `1 << k` says field `k + 1` is set and floats are their bits.
+         * italic, letter spacing, height, decoration, word spacing,
+         * decoration color, decoration style, shadow color, shadow dx, dy,
+         * blur]`, where mask bit `1 << k` says field `k + 1` is set (bit 10:
+         * the whole shadow) and floats are their bits.
          */
         private class Style(private val a: IntArray, index: Int, val family: String?) {
             private val o = index * STYLE_INTS
@@ -386,10 +657,24 @@ open class NilkView(context: Context) : ViewGroup(context) {
             val letterSpacing: Float? = if (has(4)) Float.fromBits(a[o + 5]) else null
             val height: Float? = if (has(5)) Float.fromBits(a[o + 6]) else null
             val decoration = if (has(6)) a[o + 7] else 0
+            val wordSpacing: Float? = if (has(7)) Float.fromBits(a[o + 8]) else null
+            val decorationColor: Int? = if (has(8)) a[o + 9] else null
+            val decorationStyle = if (has(9)) a[o + 10] else 0
+            /** dx, dy and blur radius, in dp; its color is [shadowColor]. */
+            val shadow: FloatArray? = if (has(10)) {
+                floatArrayOf(Float.fromBits(a[o + 12]), Float.fromBits(a[o + 13]),
+                    Float.fromBits(a[o + 14]))
+            } else null
+            val shadowColor = a[o + 11]
+            /** Whether [NilkText] draws the decoration (the paint can't). */
+            val drawsDecoration = decoration != 0 && (decorationColor != null || decorationStyle != 0)
         }
 
         private fun sp(ctx: Context, v: Float) =
             TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, ctx.resources.displayMetrics)
+
+        /** A radius of 0 removes a shadow layer: a sharp shadow gets a tiny one. */
+        private fun shadowRadius(ctx: Context, sh: FloatArray) = maxOf(0.01f, sp(ctx, sh[2]))
 
         private fun typeface(s: Style): Typeface {
             val family = s.family?.let { Typeface.create(it, Typeface.NORMAL) } ?: Typeface.DEFAULT
@@ -407,6 +692,7 @@ open class NilkView(context: Context) : ViewGroup(context) {
             return cleared or when (decoration) {
                 1 -> Paint.UNDERLINE_TEXT_FLAG
                 2 -> Paint.STRIKE_THRU_TEXT_FLAG
+                3 -> Paint.UNDERLINE_TEXT_FLAG or Paint.STRIKE_THRU_TEXT_FLAG
                 else -> 0
             }
         }
@@ -418,7 +704,11 @@ open class NilkView(context: Context) : ViewGroup(context) {
             private val typeface = typeface(s)
             private val letterSpacing = (s.letterSpacing ?: 0f) / size
             private val color = s.color
-            private val decoration = s.decoration
+            private val decoration = if (s.drawsDecoration) 0 else s.decoration
+            private val shadow = s.shadow?.let {
+                floatArrayOf(shadowRadius(ctx, it), sp(ctx, it[0]), sp(ctx, it[1]))
+            }
+            private val shadowColor = s.shadowColor
 
             override fun updateMeasureState(p: TextPaint) {
                 p.textSize = sizePx
@@ -429,9 +719,22 @@ open class NilkView(context: Context) : ViewGroup(context) {
             override fun updateDrawState(p: TextPaint) {
                 updateMeasureState(p)
                 color?.let { p.color = it }
-                p.isUnderlineText = decoration == 1
-                p.isStrikeThruText = decoration == 2
+                p.isUnderlineText = decoration == 1 || decoration == 3
+                p.isStrikeThruText = decoration == 2 || decoration == 3
+                shadow?.let { p.setShadowLayer(it[0], it[1], it[2], shadowColor) }
             }
+        }
+
+        /**
+         * Extra space after a space character: letter spacing on it alone
+         * (`Paint.setWordSpacing` needs API 34).
+         */
+        private class WordSpaceSpan(private val px: Float) : MetricAffectingSpan() {
+            override fun updateMeasureState(p: TextPaint) {
+                p.letterSpacing += px / p.textSize
+            }
+
+            override fun updateDrawState(p: TextPaint) = updateMeasureState(p)
         }
 
         /** Natural size of [view] at most [maxWidthDp] wide, packed as above. */
@@ -473,5 +776,93 @@ open class NilkView(context: Context) : ViewGroup(context) {
         private fun pack(w: Float, h: Float): Long =
             (java.lang.Float.floatToRawIntBits(w).toLong() shl 32) or
                 (java.lang.Float.floatToRawIntBits(h).toLong() and 0xffffffffL)
+    }
+}
+
+/**
+ * A text decoration the paint can't draw (a color of its own, or a double,
+ * dotted, dashed or wavy line): [NilkText] draws it over its text.
+ * [kind] is the decoration (1 underline, 2 line-through, 3 both), [style]
+ * the line (0 solid, 1 double, 2 dotted, 3 dashed, 4 wavy), [sizePx] the
+ * text size it is placed by.
+ */
+class DecorSpan(val kind: Int, val color: Int?, val style: Int, val sizePx: Float)
+
+/** A TextView that also draws its [DecorSpan]s. */
+class NilkText(context: Context) : TextView(context) {
+    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val path = Path()
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val text = text as? Spanned ?: return
+        val spans = text.getSpans(0, text.length, DecorSpan::class.java)
+        if (spans.isEmpty()) return
+        val layout = layout ?: return
+        canvas.save()
+        canvas.translate((compoundPaddingLeft - scrollX).toFloat(),
+            (extendedPaddingTop - scrollY).toFloat())
+        for (span in spans) {
+            val start = text.getSpanStart(span)
+            val end = text.getSpanEnd(span)
+            if (start >= end) continue
+            // Skia's standard metrics: underline 1/9 em below the baseline,
+            // strike 6/21 em above, both 1/18 em thick.
+            val t = maxOf(1f, span.sizePx / 18f)
+            linePaint.strokeWidth = t
+            linePaint.color = span.color ?: currentTextColor
+            linePaint.pathEffect = when (span.style) {
+                2 -> DashPathEffect(floatArrayOf(0f, 2 * t), 0f)
+                3 -> DashPathEffect(floatArrayOf(4 * t, 2 * t), 0f)
+                else -> null
+            }
+            linePaint.strokeCap = if (span.style == 2) Paint.Cap.ROUND else Paint.Cap.BUTT
+            for (line in layout.getLineForOffset(start)..layout.getLineForOffset(end - 1)) {
+                val lineEnd = layout.getLineEnd(line)
+                val s = maxOf(start, layout.getLineStart(line))
+                var e = minOf(end, lineEnd)
+                // Not under the spaces (or newline) a line breaks after.
+                if (e == lineEnd) while (e > s && text[e - 1].isWhitespace()) e--
+                if (e <= s) continue
+                val x1 = layout.getPrimaryHorizontal(s)
+                val x2 = if (e == lineEnd) layout.getLineRight(line) else layout.getPrimaryHorizontal(e)
+                val left = minOf(x1, x2)
+                val right = maxOf(x1, x2)
+                val baseline = layout.getLineBaseline(line).toFloat()
+                if (span.kind == 1 || span.kind == 3) {
+                    drawLine(canvas, span.style, left, right, baseline + span.sizePx / 9f, t, 1f)
+                }
+                if (span.kind == 2 || span.kind == 3) {
+                    drawLine(canvas, span.style, left, right, baseline - span.sizePx * 6f / 21f, t, -1f)
+                }
+            }
+        }
+        canvas.restore()
+    }
+
+    /** A line at [y]; a double one adds its second line away from the text ([away]). */
+    private fun drawLine(canvas: Canvas, style: Int, left: Float, right: Float, y: Float,
+                         t: Float, away: Float) {
+        when (style) {
+            1 -> {
+                canvas.drawLine(left, y, right, y, linePaint)
+                canvas.drawLine(left, y + away * 2 * t, right, y + away * 2 * t, linePaint)
+            }
+            4 -> {
+                // Half waves 3t long, t high either side of the line.
+                path.reset()
+                path.moveTo(left, y)
+                var x = left
+                var up = true
+                while (x < right) {
+                    val next = minOf(right, x + 3 * t)
+                    path.quadTo((x + next) / 2, if (up) y - 2 * t else y + 2 * t, next, y)
+                    x = next
+                    up = !up
+                }
+                canvas.drawPath(path, linePaint)
+            }
+            else -> canvas.drawLine(left, y, right, y, linePaint)
+        }
     }
 }

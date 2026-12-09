@@ -12,6 +12,7 @@ use crate::backend::{Backend, EventKind, NodeId, NodeKind, PropValue};
 use crate::hooks::{self, HookSlot};
 use crate::layout::{EdgeInsets, LayoutKind, LayoutSpec, Mode, Orientation, Rect, Size};
 use crate::reactive::{self, ObserverKey, ScopeId, Signal};
+use crate::style::StyleProp;
 use crate::text::{TextLayout, TextWidthBasis};
 use crate::widget::{
     AnyComponent, Event, Handler, Measure, VComponent, VElement, Widget, component,
@@ -321,6 +322,9 @@ impl VirtualDom {
         self.window_signal.set(window);
         // Bars may change height (a rotation).
         self.insets_dirty = true;
+        for &screen in self.screens.keys() {
+            b.forget_measure(screen, false);
+        }
         let Some(root) = self.root_node else {
             return;
         };
@@ -340,12 +344,40 @@ impl VirtualDom {
     pub fn remeasure(&mut self, b: &mut dyn Backend) {
         self.text_cache.clear();
         for data in self.nodes.values() {
-            if self.taffy.get_node_context(data.taffy).is_some() {
-                let _ = self.taffy.mark_dirty(data.taffy);
+            match self.taffy.get_node_context(data.taffy) {
+                Some(NodeCtx::Native(node)) => {
+                    b.forget_measure(*node, false);
+                    let _ = self.taffy.mark_dirty(data.taffy);
+                }
+                Some(_) => {
+                    let _ = self.taffy.mark_dirty(data.taffy);
+                }
+                None => {}
             }
         }
         self.layout_dirty = true;
         self.schedule(b);
+    }
+
+    /// The platform has a new natural size for control `node`, measured
+    /// after the backend answered [`Backend::measure_node`] from what it
+    /// knew (a backend whose platform measures on another thread): the next
+    /// [`flush`](Self::flush) lays it out again. Call `flush` after
+    /// delivering the sizes.
+    pub fn native_size_changed(&mut self, node: NodeId) {
+        let Some(data) = self.nodes.get(&node) else {
+            return;
+        };
+        let _ = self.taffy.mark_dirty(data.taffy);
+        self.layout_dirty = true;
+    }
+
+    /// Like [`native_size_changed`](Self::native_size_changed), for
+    /// [`Backend::screen_insets`]: the next [`flush`](Self::flush) asks
+    /// every screen's insets again.
+    pub fn screen_insets_changed(&mut self) {
+        self.insets_dirty = true;
+        self.layout_dirty = true;
     }
 
     fn root_spec(&self) -> LayoutSpec {
@@ -904,14 +936,14 @@ impl VirtualDom {
     /// wish changed are added to `restyle`.
     fn update_wants(&mut self, mut node: NodeId, restyle: &mut BTreeSet<NodeId>) {
         while let Some(data) = self.nodes.get(&node) {
-            let in_stack = matches!(data.spec.kind, LayoutKind::Stack { .. });
             let wants = [0, 1].map(|a| {
                 data.spec.size(a).is_none()
                     && (data.spec.wants_fill(a)
                         || (data.spec.passes_fill(a)
                             && data.children.iter().any(|c| {
                                 let c = &self.nodes[c];
-                                c.wants[a] && !(in_stack && c.spec.position.is_some())
+                                // Positioned children are out of the flow.
+                                c.wants[a] && c.spec.position.is_none()
                             })))
             });
             let parent = data.parent;
@@ -1129,7 +1161,8 @@ impl VirtualDom {
     fn create_element(&mut self, b: &mut dyn Backend, e: &VElement, scope: ScopeId) -> NodeId {
         let id = self.alloc_node();
         e.id.set(Some(id));
-        if let Some(kind) = e.kind {
+        let native = needs_view(e);
+        if let Some(kind) = e.kind.filter(|_| native) {
             b.create_node(id, kind);
             crate::stats::count!(VIEWS_CREATED);
             self.native_children.insert(id, Vec::new());
@@ -1161,6 +1194,9 @@ impl VirtualDom {
                 }
             }
         } else {
+            if e.kind.is_some() {
+                log::debug!("{id} ({}) flattened: no native view", e.tag);
+            }
             // Layout-only elements: core-side handlers (`Layout`) only.
             for (event, handler) in &e.listeners {
                 self.handlers.insert((id, *event), (scope, handler.clone()));
@@ -1194,7 +1230,7 @@ impl VirtualDom {
             NodeData {
                 parent: None,
                 children: Vec::new(),
-                native: e.kind.is_some(),
+                native,
                 taffy,
                 spec: e.layout.clone(),
                 modes: None,
@@ -1255,18 +1291,26 @@ impl VirtualDom {
                     for (event, _) in &e.listeners {
                         self.handlers.remove(&(id, *event));
                     }
-                    if let Some(data) = self.nodes.remove(&id) {
-                        let _ = self.taffy.remove(data.taffy);
-                    }
+                    let native = match self.nodes.remove(&id) {
+                        Some(data) => {
+                            let _ = self.taffy.remove(data.taffy);
+                            data.native
+                        }
+                        None => false,
+                    };
                     self.native_text.remove(&id);
                     self.field_values.remove(&id);
                     self.reported_layout.remove(&id);
                     self.fresh_layout.remove(&id);
                     self.content_sizes.remove(&id);
-                    if self.screens.remove(&id).is_some() {
+                    let screen = self.screens.remove(&id).is_some();
+                    if screen {
                         crate::navigation::screen_destroyed(id);
                     }
-                    if e.kind.is_some() {
+                    if native && (screen || e.measure == Measure::Native) {
+                        b.forget_measure(id, true);
+                    }
+                    if native {
                         self.native_children.remove(&id);
                         b.destroy_node(id);
                         crate::stats::count!(VIEWS_DESTROYED);
@@ -1344,6 +1388,12 @@ impl VirtualDom {
         if let Some(attach) = &n.attach {
             attach(id);
         }
+        // A flattened node that now needs a view gets one below (with all
+        // of `n` applied), and one that no longer needs its view loses it:
+        // only a node keeping its view is patched.
+        let had_view = self.nodes.get(&id).is_some_and(|d| d.native);
+        let needs = needs_view(n);
+        let patch = had_view && needs;
         let mut remeasure = false;
         let native_text = self.native_text.remove(&id);
         for (name, value) in &n.props {
@@ -1355,7 +1405,9 @@ impl VirtualDom {
                 _ => o.props.iter().any(|(k, v)| k == name && v == value),
             };
             if !unchanged {
-                b.set_prop(id, name, value);
+                if patch {
+                    b.set_prop(id, name, value);
+                }
                 remeasure = true;
             }
             if let ("value", PropValue::Str(v)) = (*name, value) {
@@ -1367,20 +1419,24 @@ impl VirtualDom {
         }
         for (name, _) in &o.props {
             if !n.props.iter().any(|(k, _)| k == name) {
-                b.set_prop(id, name, &PropValue::Unset);
+                if patch {
+                    b.set_prop(id, name, &PropValue::Unset);
+                }
                 remeasure = true;
             }
         }
         // Resets first: a new prop may replace what a removed one drew
         // (a decoration replacing a background color).
-        for prop in &o.styles {
-            if !n.styles.iter().any(|p| p.slot() == prop.slot()) {
-                b.set_style_prop(id, &prop.reset());
+        if patch {
+            for prop in &o.styles {
+                if !n.styles.iter().any(|p| p.slot() == prop.slot()) {
+                    b.set_style_prop(id, &prop.reset());
+                }
             }
-        }
-        for prop in &n.styles {
-            if !o.styles.contains(prop) {
-                b.set_style_prop(id, prop);
+            for prop in &n.styles {
+                if !o.styles.contains(prop) {
+                    b.set_style_prop(id, prop);
+                }
             }
         }
 
@@ -1400,6 +1456,12 @@ impl VirtualDom {
         {
             // A header shown or hidden, a screen made modal: bars move.
             self.insets_dirty = true;
+            for &screen in self.screens.keys() {
+                b.forget_measure(screen, false);
+            }
+        }
+        if remeasure && n.measure == Measure::Native {
+            b.forget_measure(id, false);
         }
         if let Some(data) = self.nodes.get_mut(&id) {
             if o.layout != n.layout {
@@ -1429,7 +1491,7 @@ impl VirtualDom {
 
         // Handlers are swapped in the routing table; the native side only
         // hears about events being added or removed.
-        let native = n.kind.is_some();
+        let native = patch;
         for (event, handler) in &n.listeners {
             self.handlers.insert((id, *event), (scope, handler.clone()));
             if *event == EventKind::Layout {
@@ -1452,7 +1514,93 @@ impl VirtualDom {
             }
         }
 
+        match (had_view, needs) {
+            (false, true) => self.promote(b, id, n),
+            (true, false) => self.demote(b, id, n),
+            _ => {}
+        }
+
         self.diff_children(b, &o.children, &n.children, scope, id, None);
+    }
+
+    /// Gives flattened node `id` a native view with everything `e` sets.
+    /// Its native descendants leave the ancestor's view now and enter its
+    /// own at commit.
+    fn promote(&mut self, b: &mut dyn Backend, id: NodeId, e: &VElement) {
+        let Some(kind) = e.kind else {
+            return;
+        };
+        log::debug!("{id} ({}) needs a native view: created", e.tag);
+        let mut moved = Vec::new();
+        for &c in &self.nodes[&id].children {
+            self.flatten_natives(c, &mut moved);
+        }
+        if let Some(container) = self.native_container(id) {
+            if let Some(list) = self.native_children.get_mut(&container) {
+                for v in &moved {
+                    if let Some(pos) = list.iter().position(|c| c == v) {
+                        list.remove(pos);
+                        b.remove_child(container, *v);
+                    }
+                }
+            }
+            // It goes where its children were.
+            self.dirty_native.insert(container);
+        }
+        b.create_node(id, kind);
+        crate::stats::count!(VIEWS_CREATED);
+        for (name, value) in &e.props {
+            b.set_prop(id, name, value);
+        }
+        for prop in &e.styles {
+            b.set_style_prop(id, prop);
+        }
+        for (event, _) in &e.listeners {
+            if *event != EventKind::Layout {
+                b.set_event_handler(id, *event, true);
+            }
+        }
+        self.native_children.insert(id, Vec::new());
+        self.dirty_native.insert(id);
+        self.set_native(id, true, &moved);
+    }
+
+    /// Takes node `id`'s native view away: its native children move up to
+    /// the nearest native ancestor (at commit), and the view is destroyed.
+    fn demote(&mut self, b: &mut dyn Backend, id: NodeId, e: &VElement) {
+        log::debug!("{id} ({}) no longer needs a native view: flattened", e.tag);
+        let moved = self.native_children.remove(&id).unwrap_or_default();
+        for &c in &moved {
+            b.remove_child(id, c);
+        }
+        let parent = self.nodes.get(&id).and_then(|d| d.parent);
+        if let Some(container) = parent.and_then(|p| self.native_container(p)) {
+            if let Some(list) = self.native_children.get_mut(&container)
+                && let Some(pos) = list.iter().position(|&c| c == id)
+            {
+                list.remove(pos);
+                b.remove_child(container, id);
+            }
+            self.dirty_native.insert(container);
+        }
+        b.destroy_node(id);
+        crate::stats::count!(VIEWS_DESTROYED);
+        self.set_native(id, false, &moved);
+    }
+
+    /// Records whether `id` has a view; it and the native views that moved
+    /// get their frames sent again, relative to their new parents.
+    fn set_native(&mut self, id: NodeId, native: bool, moved: &[NodeId]) {
+        if let Some(data) = self.nodes.get_mut(&id) {
+            data.native = native;
+            data.frame = None;
+        }
+        for v in moved {
+            if let Some(data) = self.nodes.get_mut(v) {
+                data.frame = None;
+            }
+        }
+        self.layout_dirty = true;
     }
 
     fn diff_component(
@@ -1657,6 +1805,38 @@ impl Drop for VirtualDom {
 
 /// Inserts (or moves) native view `child` into `parent` before `before`,
 /// keeping the mirror `list` of `parent`'s children in sync.
+/// Whether `e` gets a native view: every element of a native kind does,
+/// except a plain view that paints, clips and hears nothing while view
+/// flattening is on ([`crate::debug::set_view_flattening`]).
+fn needs_view(e: &VElement) -> bool {
+    match e.kind {
+        None => false,
+        Some(NodeKind::View) => !crate::debug::view_flattening() || !flattenable(e),
+        Some(_) => true,
+    }
+}
+
+/// A view that would paint, clip and hear nothing: no props, no native
+/// listeners (`Layout` is the core's), no platform hook, and only styles
+/// at their native defaults.
+fn flattenable(e: &VElement) -> bool {
+    e.attach.is_none()
+        && e.props.is_empty()
+        && e.text.is_none()
+        && e.listeners.iter().all(|(k, _)| *k == EventKind::Layout)
+        && e.styles.iter().all(|s| match s {
+            StyleProp::Background(c) => c.0 >> 24 == 0,
+            StyleProp::Opacity(o) => *o >= 1.0,
+            StyleProp::Clip(r) => r.is_none(),
+            StyleProp::Decoration(d) => d.is_empty(),
+            StyleProp::Transform(t) => t.is_identity(),
+            StyleProp::ZIndex(z) => *z == 0,
+            StyleProp::ClipShape(s) => s.is_none(),
+            StyleProp::ShaderMask(g) => g.is_none(),
+            StyleProp::ColorFilter(f) => f.is_none(),
+        })
+}
+
 fn native_insert(
     b: &mut dyn Backend,
     list: &mut Vec<NodeId>,

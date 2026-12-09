@@ -13,9 +13,9 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_core_foundation::CGPoint;
 use objc2_foundation::{NSData, NSObjectProtocol, NSString, NSURL};
 use objc2_ui_kit::{
-    UIGestureRecognizer, UIGestureRecognizerState, UIImage, UIImageView, UIPanGestureRecognizer,
-    UIScrollView, UIScrollViewDelegate, UITextField, UITextFieldDelegate, UIView,
-    UIViewContentMode,
+    UIGestureRecognizer, UIGestureRecognizerState, UIImage, UIImageRenderingMode, UIImageView,
+    UIPanGestureRecognizer, UIScrollView, UIScrollViewDelegate, UITextField, UITextFieldDelegate,
+    UIView, UIViewContentMode,
 };
 
 use crate::STATE;
@@ -348,7 +348,7 @@ fn deliver(node: NodeId, src: String, bytes: Result<Option<Vec<u8>>, String>) {
         }
         Some(match &image {
             Ok(image) => {
-                img.view.setImage(Some(image));
+                show_image(&img.view, Some(image), img.tinted);
                 // SAFETY: `size` has no preconditions (it is a property).
                 let size = unsafe { image.size() };
                 let natural = Size::new(size.width as f32, size.height as f32);
@@ -372,6 +372,19 @@ pub(crate) struct ImageNode {
     pub fit: i64,
     /// The image's size in image pixels (shown one per point at scale 1).
     pub natural: Option<Size>,
+    /// Whether a tint color is set: the image is then drawn as a template.
+    pub tinted: bool,
+}
+
+/// `image` as shown by a view tinted (`tinted`) or not.
+pub(crate) fn show_image(view: &UIImageView, image: Option<&UIImage>, tinted: bool) {
+    let mode = if tinted {
+        UIImageRenderingMode::AlwaysTemplate
+    } else {
+        UIImageRenderingMode::Automatic
+    };
+    let image = image.map(|i| i.imageWithRenderingMode(mode));
+    view.setImage(image.as_deref());
 }
 
 /// Flutter's `BoxFit` as the content mode for the view's current size.

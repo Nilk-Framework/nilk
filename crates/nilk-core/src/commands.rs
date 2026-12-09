@@ -49,15 +49,25 @@
 //! - Prop tags: 0 unset, 1 `str`, 2 `i64`, 3 `f64`, 4 `bool`.
 //! - Style slots: 0 background (`u32` ARGB), 1 opacity (`f32`), 2 clip
 //!   (`bool` present, then `f32` top-left, top-right, bottom-right,
-//!   bottom-left radius), 3 decoration (below).
+//!   bottom-left radius), 3 decoration (below), 4 transform (seven `f32`:
+//!   translate x, y, scale x, y, rotate, rotate x, y), 5 z index (`u32`
+//!   of an `i32`), 6 clip shape (`u8` 0 none, 1 oval, 2 path: a `u32`
+//!   verb count, then each `u8` verb (0 move, 1 line, 2 quad, 3 cubic,
+//!   4 close) and its 2, 2, 4, 6 or 0 `f32`s), 7 shader mask (`bool`
+//!   present, then a decoration with only its gradient), 8 color filter
+//!   (`u8` 0 none, 1 mode: `u32` ARGB and `u8` blend mode in `BlendMode`'s
+//!   order; 2 matrix: 20 `f32`).
 //! - Event kinds: in [`EventKind`]'s order, from 0 (Press) to 13
 //!   (TabSelect).
 //! - Transitions: 0 none, 1 push, 2 pop.
 //!
-//! A text style is a `u8` mask of the fields present (bit 0 color, 1 size,
-//! 2 weight, 3 italic, 4 letter spacing, 5 height, 6 decoration, 7 family)
+//! A text style is a `u16` mask of the fields present (bit 0 color, 1 size,
+//! 2 weight, 3 italic, 4 letter spacing, 5 height, 6 decoration, 7 family,
+//! 8 word spacing, 9 decoration color, 10 decoration style, 11 shadow)
 //! and then those fields: `u32` ARGB, `f32`, `u16`, `bool`, `f32`, `f32`,
-//! `u8` (0 none, 1 underline, 2 line-through), `str`.
+//! `u8` (0 none, 1 underline, 2 line-through, 3 both), `str`, `f32`,
+//! `u32` ARGB, `u8` (0 solid, 1 double, 2 dotted, 3 dashed, 4 wavy), and
+//! `u32` ARGB with `f32` dx, dy and blur radius.
 //!
 //! A text layout is its paragraph style, a `u32` run count, each run's
 //! `str` text and style, then `u8` align (0 left, 1 right, 2 center,
@@ -88,13 +98,26 @@ use std::sync::Arc;
 
 use crate::backend::{Backend, EventKind, NodeId, NodeKind, PropValue, Transition};
 use crate::decoration::{
-    Border, BorderSide, BoxDecoration, BoxShadow, BoxShape, LinearGradient, Offset,
+    Border, BorderSide, BoxDecoration, BoxShadow, BoxShape, Gradient, LinearGradient, Offset,
+    RadialGradient, SweepGradient,
 };
 use crate::layout::{Alignment, EdgeInsets, Rect, Size};
-use crate::style::{BorderRadius, Color, StyleProp};
+use crate::style::{
+    BlendMode, BorderRadius, ClipShape, Color, ColorFilter, PathVerb, ShapePath, StyleProp,
+};
+
+/// `BlendMode`s by their `u8` code (declaration order).
+const BLEND_MODES: [BlendMode; 29] = {
+    use BlendMode::*;
+    [
+        Clear, Src, Dst, SrcOver, DstOver, SrcIn, DstIn, SrcOut, DstOut, SrcATop, DstATop, Xor,
+        Plus, Modulate, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight,
+        SoftLight, Difference, Exclusion, Multiply, Hue, Saturation, Color, Luminosity,
+    ]
+};
 use crate::text::{
-    FontStyle, FontWeight, TextAlign, TextDecoration, TextLayout, TextOverflow, TextRun, TextStyle,
-    TextWidthBasis,
+    FontStyle, FontWeight, TextAlign, TextDecoration, TextDecorationStyle, TextLayout,
+    TextOverflow, TextRun, TextShadow, TextStyle, TextWidthBasis,
 };
 
 /// `texts` encoded as a batch to measure (see the module docs).
@@ -186,6 +209,8 @@ pub mod op {
 pub struct CommandBuffer {
     bytes: Vec<u8>,
     names: HashMap<String, u16>,
+    /// A detached batch asked for a flush (see [`CommandBuffer::batch_detached`]).
+    flush_requested: bool,
 }
 
 impl Default for CommandBuffer {
@@ -201,6 +226,7 @@ impl CommandBuffer {
         CommandBuffer {
             bytes: vec![op::RESET],
             names: HashMap::new(),
+            flush_requested: false,
         }
     }
 
@@ -212,13 +238,39 @@ impl CommandBuffer {
     /// Wraps `target`: changes made through the result are buffered, and
     /// applied with one call when it is flushed or dropped.
     pub fn batch<'a>(&'a mut self, target: &'a mut dyn Backend) -> Batched<'a> {
-        Batched { buf: self, target }
+        Batched {
+            buf: self,
+            target,
+            detached: false,
+        }
+    }
+
+    /// Like [`batch`](Self::batch), for a target that applies the buffer on
+    /// another thread than the one it is encoded on. All the changes go out
+    /// in one buffer, at the flush: measuring a control or a screen's insets
+    /// doesn't apply what is buffered first (the target answers from what
+    /// it knows), so the other thread never shows a half-made change. And
+    /// [`request_flush`](Backend::request_flush) is not sent to the target
+    /// but noted, for [`take_flush_request`](Self::take_flush_request): the
+    /// encoding thread schedules its own next flush.
+    pub fn batch_detached<'a>(&'a mut self, target: &'a mut dyn Backend) -> Batched<'a> {
+        Batched {
+            buf: self,
+            target,
+            detached: true,
+        }
+    }
+
+    /// Whether a detached batch asked for a flush since the last call.
+    pub fn take_flush_request(&mut self) -> bool {
+        std::mem::take(&mut self.flush_requested)
     }
 
     fn encoder() -> CommandBuffer {
         CommandBuffer {
             bytes: Vec::new(),
             names: HashMap::new(),
+            flush_requested: false,
         }
     }
 
@@ -276,11 +328,15 @@ impl CommandBuffer {
             s.height.is_some(),
             s.decoration.is_some(),
             s.font_family.is_some(),
+            s.word_spacing.is_some(),
+            s.decoration_color.is_some(),
+            s.decoration_style.is_some(),
+            s.shadow.is_some(),
         ]
         .iter()
         .enumerate()
-        .fold(0u8, |m, (i, &on)| m | ((on as u8) << i));
-        self.u8(mask);
+        .fold(0u16, |m, (i, &on)| m | ((on as u16) << i));
+        self.u16(mask);
         if let Some(c) = s.color {
             self.u32(c.0);
         }
@@ -304,10 +360,32 @@ impl CommandBuffer {
                 TextDecoration::None => 0,
                 TextDecoration::Underline => 1,
                 TextDecoration::LineThrough => 2,
+                TextDecoration::UnderlineLineThrough => 3,
             });
         }
         if let Some(f) = &s.font_family {
             self.str(f);
+        }
+        if let Some(v) = s.word_spacing {
+            self.f32(v);
+        }
+        if let Some(c) = s.decoration_color {
+            self.u32(c.0);
+        }
+        if let Some(d) = s.decoration_style {
+            self.u8(match d {
+                TextDecorationStyle::Solid => 0,
+                TextDecorationStyle::Double => 1,
+                TextDecorationStyle::Dotted => 2,
+                TextDecorationStyle::Dashed => 3,
+                TextDecorationStyle::Wavy => 4,
+            });
+        }
+        if let Some(sh) = s.shadow {
+            self.u32(sh.color.0);
+            self.f32(sh.offset.dx);
+            self.f32(sh.offset.dy);
+            self.f32(sh.blur_radius);
         }
     }
 
@@ -357,15 +435,23 @@ impl CommandBuffer {
             self.u32(c.0);
         }
         if let Some(g) = &d.gradient {
-            for v in [g.begin.x, g.begin.y, g.end.x, g.end.y] {
+            // The kind, then four numbers: begin and end (linear), centre
+            // and radius (radial), centre and angles (sweep).
+            let (kind, v) = match g {
+                Gradient::Linear(g) => (0, [g.begin.x, g.begin.y, g.end.x, g.end.y]),
+                Gradient::Radial(g) => (1, [g.center.x, g.center.y, g.radius, 0.0]),
+                Gradient::Sweep(g) => (2, [g.center.x, g.center.y, g.start_angle, g.end_angle]),
+            };
+            self.u8(kind);
+            for v in v {
                 self.f32(v);
             }
-            self.len(g.colors.len());
-            for c in &g.colors {
+            self.len(g.colors().len());
+            for c in g.colors() {
                 self.u32(c.0);
             }
-            self.bool(g.stops.is_some());
-            if let Some(stops) = &g.stops {
+            self.bool(g.stops().is_some());
+            if let Some(stops) = g.stops() {
                 self.len(stops.len());
                 for &s in stops {
                     self.f32(s);
@@ -395,6 +481,8 @@ impl CommandBuffer {
 pub struct Batched<'a> {
     buf: &'a mut CommandBuffer,
     target: &'a mut dyn Backend,
+    /// See [`CommandBuffer::batch_detached`].
+    detached: bool,
 }
 
 impl Batched<'_> {
@@ -477,6 +565,69 @@ impl Backend for Batched<'_> {
                 b.u8(3);
                 b.decoration(d);
             }
+            StyleProp::Transform(t) => {
+                b.u8(4);
+                for v in t.values() {
+                    b.f32(v);
+                }
+            }
+            StyleProp::ZIndex(z) => {
+                b.u8(5);
+                b.u32(*z as u32);
+            }
+            StyleProp::ClipShape(shape) => {
+                b.u8(6);
+                match shape {
+                    None => b.u8(0),
+                    Some(ClipShape::Oval) => b.u8(1),
+                    Some(ClipShape::Path(p)) => {
+                        b.u8(2);
+                        b.len(p.verbs.len());
+                        for v in &p.verbs {
+                            let (tag, values): (u8, &[f32]) = match v {
+                                PathVerb::MoveTo(x, y) => (0, &[*x, *y]),
+                                PathVerb::LineTo(x, y) => (1, &[*x, *y]),
+                                PathVerb::QuadTo(a, c, x, y) => (2, &[*a, *c, *x, *y]),
+                                PathVerb::CubicTo(a, c, d, e, x, y) => {
+                                    (3, &[*a, *c, *d, *e, *x, *y])
+                                }
+                                PathVerb::Close => (4, &[]),
+                            };
+                            b.u8(tag);
+                            for v in values {
+                                b.f32(*v);
+                            }
+                        }
+                    }
+                }
+            }
+            StyleProp::ShaderMask(g) => {
+                b.u8(7);
+                b.bool(g.is_some());
+                if let Some(g) = g {
+                    b.decoration(&BoxDecoration {
+                        gradient: Some(g.clone()),
+                        ..BoxDecoration::default()
+                    });
+                }
+            }
+            StyleProp::ColorFilter(f) => {
+                b.u8(8);
+                match f {
+                    None => b.u8(0),
+                    Some(ColorFilter::Mode(c, m)) => {
+                        b.u8(1);
+                        b.u32(c.0);
+                        b.u8(*m as u8);
+                    }
+                    Some(ColorFilter::Matrix(m)) => {
+                        b.u8(2);
+                        for v in m {
+                            b.f32(*v);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -532,8 +683,14 @@ impl Backend for Batched<'_> {
 
     fn measure_node(&mut self, node: NodeId, max_width: Option<f32>) -> Size {
         // The view must exist and have its props.
-        self.flush();
+        if !self.detached {
+            self.flush();
+        }
         self.target.measure_node(node, max_width)
+    }
+
+    fn forget_measure(&mut self, node: NodeId, destroyed: bool) {
+        self.target.forget_measure(node, destroyed);
     }
 
     fn set_event_handler(&mut self, node: NodeId, event: EventKind, enabled: bool) {
@@ -579,7 +736,9 @@ impl Backend for Batched<'_> {
 
     fn screen_insets(&mut self, screen: NodeId) -> EdgeInsets {
         // The screen must exist, in its navigator.
-        self.flush();
+        if !self.detached {
+            self.flush();
+        }
         self.target.screen_insets(screen)
     }
 
@@ -597,7 +756,11 @@ impl Backend for Batched<'_> {
     }
 
     fn request_flush(&mut self) {
-        self.buf.u8(op::REQUEST_FLUSH);
+        if self.detached {
+            self.buf.flush_requested = true;
+        } else {
+            self.buf.u8(op::REQUEST_FLUSH);
+        }
     }
 
     fn waker(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
@@ -722,6 +885,47 @@ pub fn replay<B: Backend + ?Sized>(commands: &[u8], b: &mut B) {
                         StyleProp::Clip(present.then_some(radius))
                     }
                     3 => StyleProp::Decoration(r.decoration()),
+                    4 => StyleProp::Transform(crate::style::ViewTransform::from_values(
+                        std::array::from_fn(|_| r.f32()),
+                    )),
+                    5 => StyleProp::ZIndex(r.u32() as i32),
+                    6 => StyleProp::ClipShape(match r.u8() {
+                        0 => None,
+                        1 => Some(ClipShape::Oval),
+                        _ => {
+                            let n = r.u32() as usize;
+                            let verbs = (0..n)
+                                .map(|_| match r.u8() {
+                                    0 => PathVerb::MoveTo(r.f32(), r.f32()),
+                                    1 => PathVerb::LineTo(r.f32(), r.f32()),
+                                    2 => PathVerb::QuadTo(r.f32(), r.f32(), r.f32(), r.f32()),
+                                    3 => PathVerb::CubicTo(
+                                        r.f32(),
+                                        r.f32(),
+                                        r.f32(),
+                                        r.f32(),
+                                        r.f32(),
+                                        r.f32(),
+                                    ),
+                                    _ => PathVerb::Close,
+                                })
+                                .collect();
+                            Some(ClipShape::Path(ShapePath { verbs }))
+                        }
+                    }),
+                    7 => StyleProp::ShaderMask(if r.bool() {
+                        r.decoration().gradient
+                    } else {
+                        None
+                    }),
+                    8 => StyleProp::ColorFilter(match r.u8() {
+                        0 => None,
+                        1 => {
+                            let c = Color(r.u32());
+                            Some(ColorFilter::Mode(c, BLEND_MODES[r.u8() as usize]))
+                        }
+                        _ => Some(ColorFilter::Matrix(std::array::from_fn(|_| r.f32()))),
+                    }),
                     s => panic!("bad style slot {s}"),
                 };
                 b.set_style_prop(id, &prop);
@@ -844,8 +1048,8 @@ impl<'a> Reader<'a> {
     }
 
     fn text_style(&mut self) -> TextStyle {
-        let mask = self.u8();
-        let has = |bit: u8| mask & (1 << bit) != 0;
+        let mask = self.u16();
+        let has = |bit: u16| mask & (1 << bit) != 0;
         TextStyle {
             color: has(0).then(|| Color(self.u32())),
             font_size: has(1).then(|| self.f32()),
@@ -862,9 +1066,27 @@ impl<'a> Reader<'a> {
             decoration: has(6).then(|| match self.u8() {
                 1 => TextDecoration::Underline,
                 2 => TextDecoration::LineThrough,
+                3 => TextDecoration::UnderlineLineThrough,
                 _ => TextDecoration::None,
             }),
             font_family: has(7).then(|| self.str().to_owned()),
+            word_spacing: has(8).then(|| self.f32()),
+            decoration_color: has(9).then(|| Color(self.u32())),
+            decoration_style: has(10).then(|| match self.u8() {
+                1 => TextDecorationStyle::Double,
+                2 => TextDecorationStyle::Dotted,
+                3 => TextDecorationStyle::Dashed,
+                4 => TextDecorationStyle::Wavy,
+                _ => TextDecorationStyle::Solid,
+            }),
+            shadow: has(11).then(|| TextShadow {
+                color: Color(self.u32()),
+                offset: Offset {
+                    dx: self.f32(),
+                    dy: self.f32(),
+                },
+                blur_radius: self.f32(),
+            }),
         }
     }
 
@@ -925,25 +1147,35 @@ impl<'a> Reader<'a> {
         let has = |bit: u8| mask & (1 << bit) != 0;
         let color = has(0).then(|| Color(self.u32()));
         let gradient = has(1).then(|| {
-            let begin = Alignment {
-                x: self.f32(),
-                y: self.f32(),
-            };
-            let end = Alignment {
-                x: self.f32(),
-                y: self.f32(),
-            };
+            let kind = self.u8();
+            let v: [f32; 4] = std::array::from_fn(|_| self.f32());
             let n = self.u32() as usize;
             let colors = (0..n).map(|_| Color(self.u32())).collect();
             let stops = self.bool().then(|| {
                 let n = self.u32() as usize;
                 (0..n).map(|_| self.f32()).collect()
             });
-            LinearGradient {
-                begin,
-                end,
-                colors,
-                stops,
+            let point = |x, y| Alignment { x, y };
+            match kind {
+                0 => Gradient::Linear(LinearGradient {
+                    begin: point(v[0], v[1]),
+                    end: point(v[2], v[3]),
+                    colors,
+                    stops,
+                }),
+                1 => Gradient::Radial(RadialGradient {
+                    center: point(v[0], v[1]),
+                    radius: v[2],
+                    colors,
+                    stops,
+                }),
+                _ => Gradient::Sweep(SweepGradient {
+                    center: point(v[0], v[1]),
+                    start_angle: v[2],
+                    end_angle: v[3],
+                    colors,
+                    stops,
+                }),
             }
         });
         let border = has(2).then(|| {
@@ -1073,8 +1305,45 @@ mod tests {
         b.set_style_prop(n, &StyleProp::Background(Color(0)));
         b.set_style_prop(n, &StyleProp::Opacity(0.25));
         b.set_style_prop(n, &StyleProp::Clip(None));
+        b.set_style_prop(n, &StyleProp::ClipShape(Some(ClipShape::Oval)));
+        b.set_style_prop(
+            n,
+            &StyleProp::ClipShape(Some(ClipShape::Path(
+                ShapePath::new()
+                    .move_to(0.5, 0.0)
+                    .line_to(1.0, 1.0)
+                    .quad_to(0.5, 0.8, 0.0, 1.0)
+                    .cubic_to(0.1, 0.2, 0.3, 0.4, 0.5, 0.0)
+                    .close(),
+            ))),
+        );
+        b.set_style_prop(n, &StyleProp::ClipShape(None));
+        b.set_style_prop(
+            n,
+            &StyleProp::ShaderMask(Some(
+                LinearGradient::new([Color(0xFF00_0000), Color(0)]).into(),
+            )),
+        );
+        b.set_style_prop(n, &StyleProp::ShaderMask(None));
+        b.set_style_prop(
+            n,
+            &StyleProp::ColorFilter(Some(ColorFilter::Mode(Color(5), BlendMode::Luminosity))),
+        );
+        b.set_style_prop(n, &StyleProp::ColorFilter(Some(ColorFilter::grayscale())));
+        b.set_style_prop(n, &StyleProp::ColorFilter(None));
         b.set_style_prop(n, &StyleProp::Clip(Some(BorderRadius::circular(4.0))));
         b.set_style_prop(n, &StyleProp::Decoration(BoxDecoration::default()));
+        b.set_style_prop(
+            n,
+            &StyleProp::Transform(
+                crate::style::ViewTransform::new()
+                    .translate(3, -4)
+                    .scale_x(1.5)
+                    .rotate(30)
+                    .rotate_y(-10),
+            ),
+        );
+        b.set_style_prop(n, &StyleProp::ZIndex(-2));
         // Transparent, so `is_empty`: must still arrive as it was.
         b.set_style_prop(
             n,
@@ -1085,7 +1354,7 @@ mod tests {
             n,
             &StyleProp::Decoration(BoxDecoration {
                 color: Some(Color(0xFF00_FF00)),
-                gradient: Some(gradient.clone()),
+                gradient: Some(gradient.clone().into()),
                 border: Some(Border::all(Color(5), 2.0)),
                 border_radius: Some(BorderRadius::circular(8.0)),
                 box_shadow: vec![BoxShadow::default(), BoxShadow::default()],
@@ -1095,12 +1364,36 @@ mod tests {
         b.set_style_prop(
             n,
             &StyleProp::Decoration(BoxDecoration {
-                gradient: Some(LinearGradient {
-                    stops: Some(vec![0.0, 0.9]),
-                    ..gradient
-                }),
+                gradient: Some(
+                    LinearGradient {
+                        stops: Some(vec![0.0, 0.9]),
+                        ..gradient
+                    }
+                    .into(),
+                ),
                 ..BoxDecoration::default()
             }),
+        );
+        b.set_style_prop(
+            n,
+            &StyleProp::Decoration(
+                BoxDecoration::new().gradient(
+                    RadialGradient::new([Color(1), Color(2)])
+                        .center(Alignment::TOP_LEFT)
+                        .radius(0.8),
+                ),
+            ),
+        );
+        b.set_style_prop(
+            n,
+            &StyleProp::Decoration(
+                BoxDecoration::new().gradient(
+                    SweepGradient::new([Color(1), Color(2), Color(3)])
+                        .start_angle(90.0)
+                        .end_angle(270.0)
+                        .stops([0.0, 0.5, 1.0]),
+                ),
+            ),
         );
         b.set_text(n, "");
         b.set_text(n, "line\nline");
@@ -1111,7 +1404,11 @@ mod tests {
             font_style: Some(FontStyle::Italic),
             letter_spacing: Some(-1.0),
             height: Some(1.5),
-            decoration: Some(TextDecoration::LineThrough),
+            decoration: Some(TextDecoration::UnderlineLineThrough),
+            word_spacing: Some(3.0),
+            decoration_color: Some(Color(9)),
+            decoration_style: Some(TextDecorationStyle::Wavy),
+            shadow: Some(TextShadow::new().offset(Offset::new(1, 2)).blur_radius(4)),
             font_family: Some("serif".into()),
         };
         let mut layout = TextLayout {
@@ -1193,6 +1490,30 @@ mod tests {
                 "measure_node NodeId(1)",
             ]
         );
+    }
+
+    #[test]
+    fn a_detached_batch_sends_one_buffer_and_keeps_flush_requests() {
+        let mut log = Log::default();
+        let mut buf = CommandBuffer::new();
+        let mut b = buf.batch_detached(&mut log);
+        b.create_node(NodeId(1), NodeKind::Button);
+        // Answered from what the target knows: nothing is applied yet.
+        b.measure_node(NodeId(1), None);
+        b.screen_insets(NodeId(1));
+        b.request_flush();
+        b.set_prop(NodeId(1), "label", &PropValue::Str("OK".into()));
+        drop(b);
+        assert_eq!(
+            log.0,
+            [
+                "measure_node NodeId(1)",
+                "create NodeId(1) Button",
+                "prop NodeId(1) label Str(\"OK\")",
+            ]
+        );
+        assert!(buf.take_flush_request());
+        assert!(!buf.take_flush_request(), "taken once");
     }
 
     #[test]

@@ -11,6 +11,7 @@
 mod arena;
 mod backend;
 pub mod commands;
+pub mod debug;
 mod decoration;
 mod guard;
 mod hooks;
@@ -21,6 +22,7 @@ mod interactive;
 mod layout;
 mod layout_widgets;
 mod lifecycle;
+pub mod measure_cache;
 mod navigation;
 pub mod plugin;
 mod reactive;
@@ -35,7 +37,8 @@ mod widget;
 
 pub use backend::{Backend, EventKind, NodeId, NodeKind, PropValue, Transition};
 pub use decoration::{
-    Border, BorderSide, BoxDecoration, BoxShadow, BoxShape, LinearGradient, Offset,
+    Border, BorderSide, BoxDecoration, BoxShadow, BoxShape, Gradient, LinearGradient, Offset,
+    RadialGradient, SweepGradient,
 };
 pub use guard::{ffi_guard, install_panic_hook};
 pub use hooks::{
@@ -43,7 +46,8 @@ pub use hooks::{
     use_window,
 };
 pub use interactive::{
-    BoxFit, GestureDetector, Image, InputDecoration, TextField, TextInputAction, TextInputType,
+    BoxFit, GestureDetector, Image, InputDecoration, ResizeMode, TextField, TextInputAction,
+    TextInputType,
 };
 pub use layout::{
     Alignment, Axis, BoxConstraints, CrossAxisAlignment, EdgeInsets, FlexFit, IntoDp,
@@ -51,8 +55,9 @@ pub use layout::{
     WrapCrossAlignment,
 };
 pub use layout_widgets::{
-    Align, AspectRatio, Center, ClipRRect, DecoratedBox, Expanded, Flexible, Opacity, Padding,
-    Positioned, SafeArea, Set, SizedBox, Spacer, Stack, Unset, Wrap,
+    Align, AspectRatio, Center, ClipOval, ClipPath, ClipRRect, ColorFiltered, DecoratedBox,
+    Expanded, Flexible, Opacity, Padding, Positioned, SafeArea, Set, ShaderMask, SizedBox, Spacer,
+    Stack, Transform, Unset, Wrap,
 };
 pub use lifecycle::{AppState, use_app_state, use_memory_warning, use_saved_signal};
 pub use navigation::{
@@ -63,18 +68,21 @@ pub use navigation::{
 };
 pub use reactive::{Memo, ScopeId, Signal, create_effect, on_cleanup, untrack};
 pub use rn::{
-    AlignItems, FlatList, FlexDirection, JustifyContent, Sides, Style, TextInput, TextStyleSource,
-    View,
+    AlignItems, AlignSelf, FlatList, FlexDirection, FlexWrap, JustifyContent, Overflow, Position,
+    Sides, Style, TextInput, TextStyleSource, TextTransform, View,
 };
 pub use scroll::{ListView, ScrollController, SingleChildScrollView, use_scroll_controller};
-pub use style::{BorderRadius, Color, Colors, StyleProp};
+pub use style::{
+    BlendMode, BorderRadius, ClipShape, Color, ColorFilter, Colors, PathVerb, ShapePath, StyleProp,
+    ViewTransform,
+};
 pub use task::{
     Emitter, Resource, ResourceState, TaskHandle, UseFuture, spawn, spawn_each, spawn_then,
     use_future, use_resource,
 };
 pub use text::{
-    FontStyle, FontWeight, TextAlign, TextDecoration, TextLayout, TextOverflow, TextRun, TextSpan,
-    TextStyle, TextWidthBasis, UiNode,
+    FontStyle, FontWeight, TextAlign, TextDecoration, TextDecorationStyle, TextLayout,
+    TextOverflow, TextRun, TextShadow, TextSpan, TextStyle, TextWidthBasis, UiNode,
 };
 pub use vdom::{VirtualDom, WindowMetrics};
 pub use widget::{

@@ -4,6 +4,7 @@ results as Markdown.
 
     benches/run-android.py [--device SERIAL] [--runs N] [--seconds S]
                            [--skip-build] [--skip-install]
+                           [--main-thread-runtime]
                            [--only SCENARIO,...] [--out FILE]
 
 Needs adb, and a device that is awake and unlocked; the script keeps the
@@ -13,13 +14,19 @@ What it measures, per scenario and syntax:
 
 - start: `am start -W` TotalTime (launch to first frame drawn), cold: the
   app is stopped before each run. Median of --runs.
-- counter, ticker: --seconds of updates. chat, list: --seconds of swipes
-  (and, for chat, a message every 200 ms).
+- counter, ticker: --seconds of updates. chat, list, busy: --seconds of
+  swipes (and, for chat, a message every 200 ms; for busy, the runtime
+  computes for 50 ms every 100 ms).
   - frames: `dumpsys gfxinfo` after a reset (p50/p90/p95/p99 frame time,
     janky frames: frames that missed their deadline);
   - from the app's NILK_BENCH lines (see examples/bench/src/report.rs),
     the per-second median of ticks, flushes, flush time, renders, native
-    calls and bytes, UI-thread and process CPU; peak and steady memory.
+    calls and bytes, CPU of the UI (main) thread, of the runtime's thread
+    and of the process; peak and steady memory.
+
+The Nilk runtime runs on its own thread; --main-thread-runtime launches the
+app with it on the main thread instead (the `dev.nilk.mainThreadRuntime`
+extra), to compare.
 - the size of the app's .so and of the APK.
 
 Device numbers vary from run to run; each row says how many runs it is a
@@ -40,7 +47,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PKG = "dev.nilk.bench"
 ACTIVITY = f"{PKG}/dev.nilk.NilkActivity"
-SCENARIOS = ["start", "counter", "ticker", "chat", "list"]
+SCENARIOS = ["start", "counter", "ticker", "chat", "list", "busy"]
 SYNTAXES = ["builder", "ui", "rsx"]
 WARMUP = 2.0
 
@@ -53,8 +60,9 @@ def sh(args, check=True):
 
 
 class Device:
-    def __init__(self, serial):
+    def __init__(self, serial, main_thread_runtime=False):
         self.base = ["adb"] + (["-s", serial] if serial else [])
+        self.extra = " --ez dev.nilk.mainThreadRuntime true" if main_thread_runtime else ""
 
     def shell(self, cmd, check=True):
         return sh(self.base + ["shell", cmd], check)
@@ -102,7 +110,8 @@ class Device:
         sys.exit("The phone stayed in landscape: results would not be comparable.")
 
     def open(self, url, wait=False):
-        cmd = f"am start {'-W ' if wait else ''}-S -a android.intent.action.VIEW -d {url} -n {ACTIVITY}"
+        cmd = (f"am start {'-W ' if wait else ''}-S -a android.intent.action.VIEW -d {url} "
+               f"-n {ACTIVITY}{self.extra}")
         return self.shell(cmd)
 
 
@@ -180,7 +189,7 @@ def run_scenario(device, scenario, syntax, seconds):
     device.open(f"nilkbench://{scenario}/{syntax}")
     time.sleep(WARMUP)
     device.shell(f"dumpsys gfxinfo {PKG} reset")
-    if scenario in ("chat", "list"):
+    if scenario in ("chat", "list", "busy"):
         swipe_loop(device, seconds)
     else:
         end = time.time() + seconds
@@ -224,10 +233,12 @@ def main():
     p.add_argument("--skip-install", action="store_true",
                    help="the APK is already installed (MIUI asks on the phone for each install)")
     p.add_argument("--only", help="comma-separated scenarios")
+    p.add_argument("--main-thread-runtime", action="store_true",
+                   help="run the Nilk runtime on the main thread, to compare")
     p.add_argument("--out", type=Path, help="Markdown file (default: print)")
     a = p.parse_args()
 
-    device = Device(a.device)
+    device = Device(a.device, a.main_thread_runtime)
     device.check_unlocked()
     if not a.skip_build:
         build(device)
@@ -248,7 +259,8 @@ def main():
     }
     out = [
         f"Device: {info['name']} ({info['model']}, {info['soc']}), Android {info['android']}, {info['abi']}. "
-        f"Display {fmt(info['hz'])} Hz, portrait. Commit {info['commit']}, release build, {info['date']}.",
+        f"Display {fmt(info['hz'])} Hz, portrait. Commit {info['commit']}, release build, {info['date']}. "
+        f"Runtime: {'main thread' if a.main_thread_runtime else 'own thread'}.",
         "",
     ]
 
@@ -289,8 +301,8 @@ def main():
                        f"{fmt(f['p90'])} | {fmt(f['p95'])} | {fmt(f['p99'])} |")
         out += ["", f"### Work per second (median of every second after warm-up, {a.repeat} runs)", "",
                 "| Scenario | Syntax | Ticks | Flushes | Flush ms | Layout ms | Renders | Native calls "
-                "| Native KB | Calls per flush | UI CPU ms | Process CPU ms |",
-                "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+                "| Native KB | Calls per flush | UI CPU ms | Runtime CPU ms | Process CPU ms |",
+                "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
         for scenario, syntax, _, r in rows:
             flushes = med(r, "flushes")
             calls = med(r, "native_calls")
@@ -300,7 +312,8 @@ def main():
                 f"| {scenario} | {syntax} | {fmt(med(r, 'ticks'))} | {fmt(flushes)} | "
                 f"{fmt((med(r, 'flush_us') or 0) / 1000, 1)} | {fmt((med(r, 'layout_us') or 0) / 1000, 1)} | "
                 f"{fmt(med(r, 'renders'))} | {fmt(calls)} | {fmt(kb / 1024 if kb is not None else None, 1)} | "
-                f"{fmt(per_flush, 1)} | {fmt(med(r, 'ui_cpu_ms'))} | {fmt(med(r, 'cpu_ms'))} |")
+                f"{fmt(per_flush, 1)} | {fmt(med(r, 'ui_cpu_ms'))} | {fmt(med(r, 'rt_cpu_ms'))} | "
+                f"{fmt(med(r, 'cpu_ms'))} |")
         out += ["", "### Memory (from /proc/self/status)", "",
                 "| Scenario | Syntax | Steady RSS MB | Peak RSS MB | Live views |", "|---|---|---:|---:|---:|"]
         for scenario, syntax, _, r in rows:

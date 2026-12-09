@@ -8,9 +8,11 @@
 //! `renders`, `layouts`, `layout_us`, `measures`, `native_calls`,
 //! `native_bytes`, `events`, `views_created`, `views_destroyed`, `live_views`
 //! (since start), and on Android/Linux `rss_kb` and `hwm_kb` (resident
-//! memory now and at its peak) and `ui_cpu_ms` and `cpu_ms` (CPU time of the
-//! UI thread and of the whole process in the last second, at the kernel's
-//! 10 ms resolution). See `nilk::stats` for what the others count.
+//! memory now and at its peak) and `ui_cpu_ms`, `rt_cpu_ms` and `cpu_ms`
+//! (CPU time of the main (UI) thread, of the thread running the Nilk
+//! runtime, and of the whole process in the last second, at the kernel's
+//! 10 ms resolution; with the runtime on the main thread, the first two are
+//! the same thread). See `nilk::stats` for what the others count.
 
 use std::cell::Cell;
 use std::fmt::Write;
@@ -55,12 +57,13 @@ pub fn start(scenario: Scenario, syntax: Syntax, ticks: Rc<Cell<u64>>) {
                 &now,
                 &last,
             );
-            if let (Some((ui, all)), Some((ui0, all0))) = (cpu, last_cpu) {
+            if let (Some((ui, rt, all)), Some((ui0, rt0, all0))) = (cpu, last_cpu) {
                 line.pop();
                 let _ = write!(
                     line,
-                    ",\"ui_cpu_ms\":{},\"cpu_ms\":{}}}",
+                    ",\"ui_cpu_ms\":{},\"rt_cpu_ms\":{},\"cpu_ms\":{}}}",
                     ui - ui0,
+                    rt - rt0,
                     all - all0
                 );
             }
@@ -124,10 +127,12 @@ fn memory_kb() -> Option<(u64, u64)> {
     Some((field("VmRSS:")?, field("VmHWM:")?))
 }
 
-/// CPU time used so far by this thread (the UI thread: reports run there)
-/// and by the whole process, in milliseconds, from `/proc`.
-fn cpu_ms() -> Option<(u64, u64)> {
+/// CPU time used so far by the main thread (its id is the process's), by
+/// this thread (the runtime's: reports run there) and by the whole process,
+/// in milliseconds, from `/proc`.
+fn cpu_ms() -> Option<(u64, u64, u64)> {
     Some((
+        stat_ms(&format!("/proc/self/task/{}/stat", std::process::id()))?,
         stat_ms("/proc/thread-self/stat")?,
         stat_ms("/proc/self/stat")?,
     ))

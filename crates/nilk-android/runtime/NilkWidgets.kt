@@ -68,6 +68,28 @@ object NilkEvents {
     private var busy = 0
     private val main = Handler(Looper.getMainLooper())
 
+    /** The number of the last batch sent to Rust. */
+    var seq = 0L
+        private set
+
+    /** Per text field, the batch holding its last edit (see [editSeq]). */
+    private val edits = HashMap<Long, Long>()
+
+    /**
+     * With the runtime on its own thread: asks it to take the batches sent
+     * (they wait in Rust's queue). Null: Rust handles them in the call.
+     */
+    @Volatile
+    var wake: (() -> Unit)? = null
+
+    /** The batch holding the last edit of text field [node] (0: none). */
+    fun editSeq(node: Long): Long = edits[node] ?: 0L
+
+    /** Rust has handled every batch up to [handled]. */
+    fun handled(handled: Long) {
+        if (edits.isNotEmpty()) edits.values.removeAll { it <= handled }
+    }
+
     /** Runs [f], a call into Rust. */
     inline fun <T> inRust(f: () -> T): T {
         enter()
@@ -114,6 +136,8 @@ object NilkEvents {
         queue.putLong(node).putInt(kind).putFloat(a).putFloat(b).putFloat(c).putFloat(d)
         if (utf8 == null) queue.putInt(-1) else queue.putInt(utf8.size).put(utf8)
         queued++
+        // In the next batch.
+        if (kind == TEXT_CHANGED) edits[node] = seq + 1
         if ((kind == TEXT_CHANGED || kind == TEXT_SUBMITTED) && busy == 0) {
             drain()
         } else if (!drainPosted) {
@@ -138,11 +162,13 @@ object NilkEvents {
         queue.clear()
         spare = batch
         queued = 0
-        inRust { nativeEvents(batch, batch.position(), count) }
+        seq++
+        inRust { nativeEvents(batch, batch.position(), count, seq) }
+        wake?.invoke()
     }
 
     @JvmStatic
-    private external fun nativeEvents(events: ByteBuffer, length: Int, count: Int)
+    private external fun nativeEvents(events: ByteBuffer, length: Int, count: Int, seq: Long)
 }
 
 /** Creates and updates the native views Rust asks for (`NodeKind`s). */
@@ -198,6 +224,12 @@ object NilkWidgets {
             is NilkImage -> when (name) {
                 "src" -> view.setSrc(if (unset) null else s)
                 "fit" -> view.setFit(if (unset) NilkImage.SCALE_DOWN else i.toInt())
+                // Flutter's `color` with BlendMode.srcIn.
+                "tint" -> if (unset) {
+                    view.clearColorFilter()
+                } else {
+                    view.setColorFilter(i.toInt(), android.graphics.PorterDuff.Mode.SRC_IN)
+                }
             }
             is NilkScreen -> when (name) {
                 "title" -> view.title = if (unset) null else s

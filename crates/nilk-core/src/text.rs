@@ -5,9 +5,13 @@
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
+use crate::decoration::Offset;
 use crate::layout::IntoDp;
 use crate::style::Color;
 use crate::widget::Widget;
+
+/// The font size of text with none set, in logical pixels.
+pub const DEFAULT_FONT_SIZE: f32 = 16.0;
 
 /// Thickness of a font, 100-900 (`FontWeight::W400` is normal).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -41,6 +45,87 @@ pub enum TextDecoration {
     None,
     Underline,
     LineThrough,
+    /// Both lines (React Native's `'underline line-through'`).
+    UnderlineLineThrough,
+}
+
+impl TextDecoration {
+    pub fn underline(self) -> bool {
+        matches!(
+            self,
+            TextDecoration::Underline | TextDecoration::UnderlineLineThrough
+        )
+    }
+
+    pub fn line_through(self) -> bool {
+        matches!(
+            self,
+            TextDecoration::LineThrough | TextDecoration::UnderlineLineThrough
+        )
+    }
+}
+
+/// How a [`TextDecoration`] line is drawn. Without a style it is solid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextDecorationStyle {
+    #[default]
+    Solid,
+    Double,
+    Dotted,
+    Dashed,
+    /// A wavy line. iOS has none: it draws a solid one.
+    Wavy,
+}
+
+/// A shadow behind text (Flutter's `Shadow`, React Native's `textShadow*`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextShadow {
+    pub color: Color,
+    /// In logical pixels; positive is right and down.
+    pub offset: Offset,
+    /// In logical pixels; 0 is a sharp copy of the text.
+    pub blur_radius: f32,
+}
+
+impl Default for TextShadow {
+    fn default() -> Self {
+        TextShadow {
+            color: Color(0x8000_0000),
+            offset: Offset::ZERO,
+            blur_radius: 0.0,
+        }
+    }
+}
+
+impl TextShadow {
+    pub fn new() -> TextShadow {
+        TextShadow::default()
+    }
+
+    pub fn color(mut self, color: Color) -> Self {
+        self.color = color;
+        self
+    }
+
+    pub fn offset(mut self, offset: Offset) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    pub fn blur_radius(mut self, radius: impl IntoDp) -> Self {
+        self.blur_radius = radius.into_dp();
+        self
+    }
+}
+
+impl fmt::Display for TextShadow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "shadow({} {},{} blur={})",
+            self.color, self.offset.dx, self.offset.dy, self.blur_radius
+        )
+    }
 }
 
 /// Horizontal alignment of the lines within the text's box.
@@ -98,6 +183,13 @@ pub struct TextStyle {
     pub decoration: Option<TextDecoration>,
     /// A font family name; the system font when unset or unknown.
     pub font_family: Option<String>,
+    /// Extra space after each space character, in logical pixels.
+    pub word_spacing: Option<f32>,
+    /// The decoration's color; the text's color when unset.
+    pub decoration_color: Option<Color>,
+    pub decoration_style: Option<TextDecorationStyle>,
+    /// One shadow: Android's text views draw no more.
+    pub shadow: Option<TextShadow>,
 }
 
 impl TextStyle {
@@ -145,6 +237,26 @@ impl TextStyle {
         self
     }
 
+    pub fn word_spacing(mut self, spacing: impl IntoDp) -> Self {
+        self.word_spacing = Some(spacing.into_dp());
+        self
+    }
+
+    pub fn decoration_color(mut self, color: Color) -> Self {
+        self.decoration_color = Some(color);
+        self
+    }
+
+    pub fn decoration_style(mut self, style: TextDecorationStyle) -> Self {
+        self.decoration_style = Some(style);
+        self
+    }
+
+    pub fn shadow(mut self, shadow: TextShadow) -> Self {
+        self.shadow = Some(shadow);
+        self
+    }
+
     /// `self` with the fields `other` sets replaced (Flutter's `merge`).
     pub fn merge(&self, other: &TextStyle) -> TextStyle {
         TextStyle {
@@ -159,6 +271,10 @@ impl TextStyle {
                 .font_family
                 .clone()
                 .or_else(|| self.font_family.clone()),
+            word_spacing: other.word_spacing.or(self.word_spacing),
+            decoration_color: other.decoration_color.or(self.decoration_color),
+            decoration_style: other.decoration_style.or(self.decoration_style),
+            shadow: other.shadow.or(self.shadow),
         }
     }
 
@@ -183,6 +299,19 @@ impl Hash for TextStyle {
         bits(self.height).hash(h);
         self.decoration.hash(h);
         self.font_family.hash(h);
+        bits(self.word_spacing).hash(h);
+        self.decoration_color.hash(h);
+        self.decoration_style.hash(h);
+        self.shadow
+            .map(|s| {
+                (
+                    s.color,
+                    s.offset.dx.to_bits(),
+                    s.offset.dy.to_bits(),
+                    s.blur_radius.to_bits(),
+                )
+            })
+            .hash(h);
     }
 }
 
@@ -210,10 +339,25 @@ impl fmt::Display for TextStyle {
         match self.decoration {
             Some(TextDecoration::Underline) => parts.push("underline".into()),
             Some(TextDecoration::LineThrough) => parts.push("line_through".into()),
+            Some(TextDecoration::UnderlineLineThrough) => {
+                parts.push("underline+line_through".into())
+            }
             _ => {}
+        }
+        if let Some(c) = self.decoration_color {
+            parts.push(format!("decoration_color={c}"));
+        }
+        if let Some(s) = self.decoration_style {
+            parts.push(format!("decoration_style={s:?}"));
         }
         if let Some(family) = &self.font_family {
             parts.push(format!("family={family:?}"));
+        }
+        if let Some(s) = self.word_spacing {
+            parts.push(format!("word_spacing={s}"));
+        }
+        if let Some(s) = self.shadow {
+            parts.push(s.to_string());
         }
         f.write_str(&parts.join(" "))
     }

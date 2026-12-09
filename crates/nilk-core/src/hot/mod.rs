@@ -1040,6 +1040,52 @@ mod builtins {
         font_size: f32,
         font_weight: FontWeight,
         text_align: TextAlign,
+        position: Position,
+        top: f32,
+        left: f32,
+        right: f32,
+        bottom: f32,
+        flex_wrap: FlexWrap,
+        align_self: AlignSelf,
+        flex_grow: f32,
+        flex_shrink: f32,
+        flex_basis: f32,
+        min_width: f32,
+        max_width: f32,
+        min_height: f32,
+        max_height: f32,
+        aspect_ratio: f32,
+        overflow: Overflow,
+        border_top_left_radius: f32,
+        border_top_right_radius: f32,
+        border_bottom_right_radius: f32,
+        border_bottom_left_radius: f32,
+        border_top_width: f32,
+        border_right_width: f32,
+        border_bottom_width: f32,
+        border_left_width: f32,
+        border_top_color: Color,
+        border_right_color: Color,
+        border_bottom_color: Color,
+        border_left_color: Color,
+        shadow_color: Color,
+        shadow_offset: Offset,
+        shadow_opacity: f32,
+        shadow_radius: f32,
+        elevation: f32,
+        transform: ViewTransform,
+        z_index: i32,
+        font_family: &'static str,
+        font_style: FontStyle,
+        letter_spacing: f32,
+        line_height: f32,
+        text_decoration_line: TextDecoration,
+        text_decoration_color: Color,
+        text_decoration_style: TextDecorationStyle,
+        text_transform: TextTransform,
+        text_shadow_color: Color,
+        text_shadow_offset: Offset,
+        text_shadow_radius: f32,
     });
     hot_builder!(SizedBox { width: f32, height: f32 } widgets: child single);
     hot_builder!(Center {} widgets: child single);
@@ -1048,6 +1094,11 @@ mod builtins {
     hot_builder!(Spacer { flex: f32 });
     hot_builder!(Positioned { left: f32, top: f32, right: f32, bottom: f32, width: f32, height: f32 } widgets: child single);
     hot_builder!(ClipRRect {} widgets: child single);
+    hot_builder!(ClipOval {} widgets: child single);
+    hot_builder!(ClipPath { path: ShapePath } widgets: child single);
+    hot_builder!(ShaderMask { gradient: Gradient } widgets: child single);
+    hot_builder!(ColorFiltered { color_filter: ColorFilter } widgets: child single);
+    hot_builder!(Transform { transform: ViewTransform, scale: f32, rotate: f32, z_index: i32 } widgets: child single);
     hot_builder!(SafeArea { left: bool, top: bool, right: bool, bottom: bool } widgets: child single);
     hot_builder!(SingleChildScrollView {} widgets: child single);
     hot_builder!(GestureDetector {} widgets: child single);
@@ -1066,7 +1117,11 @@ mod builtins {
     });
     hot_builder!(Image {
         width: f32,
-        height: f32
+        height: f32,
+        fit: BoxFit,
+        resize_mode: ResizeMode,
+        color: Color,
+        tint_color: Color
     });
     hot_builder!(ListView {
         item_count: usize,
