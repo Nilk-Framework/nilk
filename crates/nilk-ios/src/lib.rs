@@ -1164,7 +1164,10 @@ fn set_font(label: &UILabel, size: f64) {
     unsafe { label.setFont(Some(&font)) };
 }
 
+/// Logs an operation (debug builds) and counts it as one native call
+/// (`nilk_core::stats`; strings add their bytes where they are passed).
 fn op(args: std::fmt::Arguments<'_>) {
+    nilk_core::stats::native_call(8);
     if cfg!(debug_assertions) {
         log::debug!("op: {args}");
     }
@@ -1250,6 +1253,13 @@ impl Backend for IosBackend<'_> {
 
     fn set_prop(&mut self, node: NodeId, name: &str, value: &PropValue) {
         op(format_args!("set_prop {node} {name}={value:?}"));
+        nilk_core::stats::native_bytes(
+            name.len()
+                + match value {
+                    PropValue::Str(s) => s.len(),
+                    _ => 8,
+                },
+        );
         let str_of = |v: &PropValue| match v {
             PropValue::Str(s) => Some(s.clone()),
             _ => None,
@@ -1377,6 +1387,7 @@ impl Backend for IosBackend<'_> {
 
     fn set_text(&mut self, node: NodeId, text: &str) {
         op(format_args!("set_text {node} {text:?}"));
+        nilk_core::stats::native_bytes(text.len());
         let text = NSString::from_str(text);
         match self.node(node) {
             NativeView::Label(label) => label.setText(Some(&text)),
@@ -1433,6 +1444,7 @@ impl Backend for IosBackend<'_> {
     }
 
     fn measure_text(&mut self, text: &TextLayout, max_width: Option<f32>) -> Size {
+        nilk_core::stats::native_call(8 + text.text().len());
         apply_text(self.sizing_label, text);
         fit(self.sizing_label, max_width)
     }
@@ -1446,6 +1458,7 @@ impl Backend for IosBackend<'_> {
     }
 
     fn measure_node(&mut self, node: NodeId, max_width: Option<f32>) -> Size {
+        nilk_core::stats::native_call(16);
         fit(self.node(node).as_view(), max_width)
     }
 

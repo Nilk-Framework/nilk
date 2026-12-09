@@ -261,6 +261,7 @@ impl VirtualDom {
         assert!(self.root_node.is_none(), "rebuild called twice");
         let root = self.alloc_node();
         b.create_node(root, NodeKind::View);
+        crate::stats::count!(VIEWS_CREATED);
         self.native_children.insert(root, Vec::new());
         let taffy = self.taffy.new_leaf(taffy::Style::default()).expect("taffy");
         self.nodes.insert(
@@ -366,6 +367,7 @@ impl VirtualDom {
     /// flush if the handler changed any state. Returns whether a handler
     /// was found.
     pub fn handle_event(&mut self, b: &mut dyn Backend, node: NodeId, event: Event) -> bool {
+        crate::stats::count!(EVENTS);
         if let Event::TextChanged(text) = &event {
             // The field already shows this text: don't send it back.
             self.native_text.insert(node, text.clone());
@@ -452,6 +454,8 @@ impl VirtualDom {
     }
 
     fn flush_inner(&mut self, b: &mut dyn Backend) {
+        let started = crate::stats::start();
+        crate::stats::count!(FLUSHES);
         // Results of async tasks change signals: apply them first.
         crate::task::drain();
         #[cfg(feature = "hot-reload")]
@@ -462,9 +466,11 @@ impl VirtualDom {
             }
             self.flush_rounds(b);
             crate::hot::report();
+            crate::stats::time!(FLUSH_NS, started);
             return;
         }
         self.flush_rounds(b);
+        crate::stats::time!(FLUSH_NS, started);
     }
 
     fn flush_rounds(&mut self, b: &mut dyn Backend) {
@@ -516,6 +522,7 @@ impl VirtualDom {
         self.destroy_tree(b, &rendered);
         self.unmount_scope(sid);
         b.destroy_node(root);
+        crate::stats::count!(VIEWS_DESTROYED);
         self.nodes.clear();
         self.native_children.clear();
         self.handlers.clear();
@@ -561,6 +568,7 @@ impl VirtualDom {
         // A scope with no hook slots (first render, or after a panic lost
         // them) initialises its hooks from scratch.
         let first_render = hooks.is_empty();
+        crate::stats::count!(RENDERS);
         let (node, hooks) = hooks::with_hooks(sid, hooks, first_render, || {
             reactive::with_owner(sid, || {
                 reactive::run_tracked(Some(observer), || component.render())
@@ -1006,6 +1014,8 @@ impl VirtualDom {
         let Some(root) = self.root_node else {
             return;
         };
+        let started = crate::stats::start();
+        crate::stats::count!(LAYOUTS);
         let root_taffy = self.nodes[&root].taffy;
         let available = taffy::Size {
             width: AvailableSpace::Definite(self.window.size.width),
@@ -1031,6 +1041,7 @@ impl VirtualDom {
         for (node, size) in std::mem::take(&mut self.pending_content) {
             b.set_content_size(node, size);
         }
+        crate::stats::time!(LAYOUT_NS, started);
     }
 
     /// Frames of native views relative to their native parent: offsets of
@@ -1112,6 +1123,7 @@ impl VirtualDom {
         e.id.set(Some(id));
         if let Some(kind) = e.kind {
             b.create_node(id, kind);
+            crate::stats::count!(VIEWS_CREATED);
             self.native_children.insert(id, Vec::new());
             if kind == NodeKind::Screen {
                 // Its insets are known once it is inserted (at commit).
@@ -1244,6 +1256,7 @@ impl VirtualDom {
                     if e.kind.is_some() {
                         self.native_children.remove(&id);
                         b.destroy_node(id);
+                        crate::stats::count!(VIEWS_DESTROYED);
                     }
                 }
             }
@@ -1690,7 +1703,10 @@ fn measure(
                 _ => natural,
             }
         }
-        Some(NodeCtx::Native(node)) => b.measure_node(*node, max_width),
+        Some(NodeCtx::Native(node)) => {
+            crate::stats::count!(MEASURES);
+            b.measure_node(*node, max_width)
+        }
         Some(NodeCtx::Intrinsic(natural)) if natural.width <= 0.0 || natural.height <= 0.0 => {
             // Not loaded yet: only the sizes it was given.
             Size::new(known.width.unwrap_or(0.0), known.height.unwrap_or(0.0))
@@ -1739,6 +1755,7 @@ fn measure_text(
     if let Some(size) = cache.get(&key) {
         return *size;
     }
+    crate::stats::count!(MEASURES);
     let size = b.measure_text(text, max_width);
     if cache.len() >= TEXT_CACHE_LIMIT {
         cache.clear();

@@ -1,0 +1,4 @@
+[app]
+name = "Nilk bench"
+id = "dev.nilk.bench"
+url_schemes = ["nilkbench"]
