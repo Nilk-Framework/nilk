@@ -391,9 +391,43 @@ impl MockBackend {
     }
 }
 
+impl MockBackend {
+    /// Records an op and counts it as one native call (`nilk_core::stats`).
+    fn record(&mut self, op: Op) {
+        nilk_core::stats::native_call(op_bytes(&op));
+        self.ops.push(op);
+    }
+}
+
+/// An op's payload for `nilk_core::stats`: 8 bytes per id or number, strings
+/// as UTF-8.
+fn op_bytes(op: &Op) -> usize {
+    match op {
+        Op::Create(..) | Op::Destroy(_) | Op::MountRoot(_) => 16,
+        Op::SetProp(_, name, value) => {
+            16 + name.len()
+                + match value {
+                    PropValue::Str(s) => s.len(),
+                    _ => 8,
+                }
+        }
+        Op::Style(..) => 24,
+        Op::Frame(..) => 24,
+        Op::SetText(_, text) => 8 + text.len(),
+        Op::SetTextLayout(_, layout) => 8 + layout.text().len(),
+        Op::Insert { .. } => 24,
+        Op::Remove { .. } => 16,
+        Op::Listen(..) => 24,
+        Op::RequestFlush => 0,
+        Op::ContentSize(..) => 16,
+        Op::ScrollTo(..) => 16,
+        Op::Stack(_, screens, _) => 16 + 8 * screens.len(),
+    }
+}
+
 impl Backend for MockBackend {
     fn create_node(&mut self, id: NodeId, kind: NodeKind) {
-        self.ops.push(Op::Create(id, kind));
+        self.record(Op::Create(id, kind));
         let old = self.nodes.insert(
             id,
             MockNode {
@@ -413,8 +447,7 @@ impl Backend for MockBackend {
     }
 
     fn set_prop(&mut self, node: NodeId, name: &str, value: &PropValue) {
-        self.ops
-            .push(Op::SetProp(node, name.to_owned(), value.clone()));
+        self.record(Op::SetProp(node, name.to_owned(), value.clone()));
         let n = self.node(node);
         if *value == PropValue::Unset {
             n.props.remove(name);
@@ -424,18 +457,28 @@ impl Backend for MockBackend {
     }
 
     fn set_style_prop(&mut self, node: NodeId, prop: &StyleProp) {
-        self.ops.push(Op::Style(node, prop.clone()));
+        self.record(Op::Style(node, prop.clone()));
         let styles = &mut self.node(node).styles;
         styles.retain(|p| std::mem::discriminant(p) != std::mem::discriminant(prop));
         styles.push(prop.clone());
     }
 
     fn set_frame(&mut self, node: NodeId, frame: Rect) {
-        self.ops.push(Op::Frame(node, frame));
+        self.record(Op::Frame(node, frame));
         self.node(node).frame = Some(frame);
     }
 
+    /// One native call for the whole pass, as on Android.
+    fn set_frames(&mut self, frames: &[(NodeId, Rect)]) {
+        nilk_core::stats::native_call(frames.len() * 24);
+        for &(node, frame) in frames {
+            self.ops.push(Op::Frame(node, frame));
+            self.node(node).frame = Some(frame);
+        }
+    }
+
     fn measure_text(&mut self, text: &TextLayout, max_width: Option<f32>) -> Size {
+        nilk_core::stats::native_call(text.text().len() + 8);
         self.text_measures += 1;
         measure_layout(text, max_width)
     }
@@ -443,6 +486,7 @@ impl Backend for MockBackend {
     /// Buttons: label width plus 16 on each side, 40 high. Text fields:
     /// 200 wide (at most `max_width`), [`FIELD_HEIGHT`] high per line.
     fn measure_node(&mut self, node: NodeId, max_width: Option<f32>) -> Size {
+        nilk_core::stats::native_call(16);
         let n = self.node(node);
         match (n.kind, n.props.get("label")) {
             (NodeKind::Button, Some(PropValue::Str(label))) => {
@@ -461,17 +505,17 @@ impl Backend for MockBackend {
     }
 
     fn set_text(&mut self, node: NodeId, text: &str) {
-        self.ops.push(Op::SetText(node, text.to_owned()));
+        self.record(Op::SetText(node, text.to_owned()));
         self.node(node).text = text.to_owned();
     }
 
     fn set_text_layout(&mut self, node: NodeId, layout: &TextLayout) {
-        self.ops.push(Op::SetTextLayout(node, layout.clone()));
+        self.record(Op::SetTextLayout(node, layout.clone()));
         self.node(node).text = layout.text();
     }
 
     fn insert_child(&mut self, parent: NodeId, child: NodeId, index: usize) {
-        self.ops.push(Op::Insert {
+        self.record(Op::Insert {
             parent,
             child,
             index,
@@ -491,7 +535,7 @@ impl Backend for MockBackend {
     }
 
     fn remove_child(&mut self, parent: NodeId, child: NodeId) {
-        self.ops.push(Op::Remove { parent, child });
+        self.record(Op::Remove { parent, child });
         assert_eq!(
             self.node(child).parent,
             Some(parent),
@@ -502,7 +546,7 @@ impl Backend for MockBackend {
     }
 
     fn set_event_handler(&mut self, node: NodeId, event: EventKind, enabled: bool) {
-        self.ops.push(Op::Listen(node, event, enabled));
+        self.record(Op::Listen(node, event, enabled));
         let events = &mut self.node(node).events;
         if enabled {
             assert!(events.insert(event), "{node} already listens to {event:?}");
@@ -515,7 +559,7 @@ impl Backend for MockBackend {
     }
 
     fn destroy_node(&mut self, node: NodeId) {
-        self.ops.push(Op::Destroy(node));
+        self.record(Op::Destroy(node));
         let n = self
             .nodes
             .remove(&node)
@@ -533,8 +577,7 @@ impl Backend for MockBackend {
     /// `hidden` prop, which [`tree`](Self::tree) honors), like a platform
     /// shows only the top screen.
     fn set_stack(&mut self, navigator: NodeId, screens: &[NodeId], transition: Transition) {
-        self.ops
-            .push(Op::Stack(navigator, screens.to_vec(), transition));
+        self.record(Op::Stack(navigator, screens.to_vec(), transition));
         assert_eq!(
             self.node(navigator).kind,
             NodeKind::Navigator,
@@ -577,7 +620,7 @@ impl Backend for MockBackend {
     }
 
     fn set_content_size(&mut self, node: NodeId, size: Size) {
-        self.ops.push(Op::ContentSize(node, size));
+        self.record(Op::ContentSize(node, size));
         let n = self.node(node);
         assert_eq!(n.kind, NodeKind::ScrollView, "content size of {node}");
         n.content = size;
@@ -585,19 +628,19 @@ impl Backend for MockBackend {
 
     /// Jumps (animated or not) and queues the `Scroll` report.
     fn scroll_to(&mut self, node: NodeId, offset: f32, animated: bool) {
-        self.ops.push(Op::ScrollTo(node, offset, animated));
+        self.record(Op::ScrollTo(node, offset, animated));
         let max = self.max_scroll(node);
         self.node(node).offset = offset.clamp(0.0, max);
         self.scrolled.push(node);
     }
 
     fn mount_root(&mut self, node: NodeId) {
-        self.ops.push(Op::MountRoot(node));
+        self.record(Op::MountRoot(node));
         self.root = Some(node);
     }
 
     fn request_flush(&mut self) {
-        self.ops.push(Op::RequestFlush);
+        self.record(Op::RequestFlush);
     }
 }
 

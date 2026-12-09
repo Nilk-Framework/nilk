@@ -835,6 +835,7 @@ fn text_args<'l>(
     let n = layout.runs.len() as i32;
     let runs = env.new_object_array(n, "java/lang/String", JObject::null())?;
     for (i, run) in layout.runs.iter().enumerate() {
+        nilk_core::stats::native_bytes(run.text.len());
         let s = env.new_string(&run.text)?;
         env.set_object_array_element(&runs, i as i32, &s)?;
         env.delete_local_ref(s)?;
@@ -851,6 +852,7 @@ fn text_args<'l>(
             env.delete_local_ref(s)?;
         }
     }
+    nilk_core::stats::native_bytes(styles.len() * 4);
     let jstyles = env.new_int_array(styles.len() as i32)?;
     env.set_int_array_region(&jstyles, 0, &styles)?;
     let align = match layout.align {
@@ -874,6 +876,7 @@ fn text_args<'l>(
         overflow,
         layout.soft_wrap as i32,
     ];
+    nilk_core::stats::native_bytes(params.len() * 4);
     let jparams = env.new_int_array(params.len() as i32)?;
     env.set_int_array_region(&jparams, 0, &params)?;
     Ok([runs.into(), families.into(), jstyles.into(), jparams.into()])
@@ -936,6 +939,9 @@ impl AndroidBackend<'_, '_> {
         what: &str,
         f: impl FnOnce(&mut JNIEnv<'_>) -> jni::errors::Result<T>,
     ) -> T {
+        // One call into the Kotlin runtime: its payload is added where the
+        // arguments are built.
+        nilk_core::stats::native_call(8);
         let result = self.env.with_local_frame(16, |env| f(env));
         check(self.env, result, what)
     }
@@ -943,6 +949,7 @@ impl AndroidBackend<'_, '_> {
     fn set_char_sequence(&mut self, id: NodeId, text: &str) {
         let view = self.view(id);
         self.frame("setText", |env| {
+            nilk_core::stats::native_bytes(text.len());
             let jtext = env.new_string(text)?;
             env.call_method(
                 view.as_obj(),
@@ -995,10 +1002,14 @@ impl Backend for AndroidBackend<'_, '_> {
         op(format_args!("set_prop {node} {name}={value:?}"));
         let view = self.view(node);
         self.frame("setProp", |env| {
+            nilk_core::stats::native_bytes(name.len() + 24);
             let jname = env.new_string(name)?;
             let (kind, s, i, b) = match value {
                 PropValue::Unset => (0, None, 0, false),
-                PropValue::Str(s) => (1, Some(env.new_string(s)?), 0, false),
+                PropValue::Str(s) => {
+                    nilk_core::stats::native_bytes(s.len());
+                    (1, Some(env.new_string(s)?), 0, false)
+                }
                 PropValue::Int(i) => (2, None, *i, false),
                 PropValue::Float(f) => (3, None, *f as i64, false),
                 PropValue::Bool(b) => (4, None, 0, *b),
@@ -1062,6 +1073,7 @@ impl Backend for AndroidBackend<'_, '_> {
             }),
             StyleProp::Decoration(d) => self.frame("setDecoration", |env| {
                 let (ints, floats) = encode_decoration(d);
+                nilk_core::stats::native_bytes(ints.len() * 4 + floats.len() * 4);
                 let jints = env.new_int_array(ints.len() as i32)?;
                 env.set_int_array_region(&jints, 0, &ints)?;
                 let jfloats = env.new_float_array(floats.len() as i32)?;
@@ -1102,6 +1114,7 @@ impl Backend for AndroidBackend<'_, '_> {
             for (i, v) in views.iter().enumerate() {
                 env.set_object_array_element(&array, i as i32, v.as_obj())?;
             }
+            nilk_core::stats::native_bytes(views.len() * 8 + data.len() * 4);
             let floats = env.new_float_array(data.len() as i32)?;
             env.set_float_array_region(&floats, 0, &data)?;
             env.call_static_method(

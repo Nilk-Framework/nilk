@@ -24,3 +24,5 @@ serde_json = { version = "1", optional = true }
 # Development builds made by `cargo nilk run`: ui!/rsx! blocks can be
 # replaced at runtime by patches from the CLI.
 hot-reload = ["dep:nilk-hot", "dep:serde_json"]
+# Performance counters (`nilk_core::stats`) for benchmarks.
+bench = []

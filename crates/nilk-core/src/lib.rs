@@ -25,6 +25,7 @@ pub mod plugin;
 mod reactive;
 mod rn;
 mod scroll;
+pub mod stats;
 mod style;
 pub mod task;
 mod text;

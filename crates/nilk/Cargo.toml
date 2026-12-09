@@ -20,6 +20,8 @@ log.workspace = true
 # Hot reload for `cargo nilk run` (which turns it on in debug builds):
 # `ui!` / `rsx!` blocks can be patched while the app runs.
 hot-reload = ["nilk-core/hot-reload"]
+# Performance counters (`nilk::stats`) for benchmarks.
+bench = ["nilk-core/bench"]
 
 [dev-dependencies]
 nilk-syntax.workspace = true
