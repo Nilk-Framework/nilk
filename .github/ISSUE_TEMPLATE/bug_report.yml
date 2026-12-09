@@ -1,0 +1,55 @@
+name: Bug report
+description: Something in Nilk doesn't work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting this. For a security problem, please don't open an issue: use the repository's **Security** tab → **Report a vulnerability** instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: The smallest app or test that shows it. A `TestApp` test on the mock backend is ideal.
+      render: rust
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      multiple: true
+      options:
+        - Android
+        - iOS
+        - Mock backend (tests on your computer)
+        - CLI (cargo nilk)
+        - Docs site
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Nilk version
+      description: The crate version, or the commit if you build from the repo.
+      placeholder: 0.0.11
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and OS
+      description: For Android or iOS problems, for example "Pixel 8, Android 15" or "iPhone 16 simulator, iOS 18".
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant output from `cargo nilk run`, logcat or Xcode. Remove any keys, tokens or personal data first.
+      render: text

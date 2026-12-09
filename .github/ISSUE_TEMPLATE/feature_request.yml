@@ -1,0 +1,33 @@
+name: Feature request
+description: Suggest a widget, API, plugin or tool for Nilk.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you're trying to do
+      description: The app or problem behind the request. This matters more than the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you'd like
+      description: How it could work. If it adds a public API, sketch it in builder, `ui!` and `rsx!` form if you can.
+    validations:
+      required: true
+  - type: textarea
+    id: elsewhere
+    attributes:
+      label: How others do it
+      description: How React Native, Flutter, SwiftUI or Jetpack Compose handle this, if you know.
+  - type: dropdown
+    id: help
+    attributes:
+      label: Would you like to build it?
+      options:
+        - "Yes"
+        - "Yes, with some guidance"
+        - "No"
+    validations:
+      required: true

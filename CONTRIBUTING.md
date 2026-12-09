@@ -4,11 +4,18 @@ Thanks for helping build Nilk, a Rust framework for mobile apps that
 renders real Android and iOS widgets. This guide covers how to pick up
 work, set up your machine, and get a pull request merged.
 
+Everyone taking part is expected to follow the
+[code of conduct](CODE_OF_CONDUCT.md). Questions and ideas are welcome in
+[Discussions](https://github.com/Nilk-Framework/nilk/discussions).
+
 ## Pick something to work on
 
 1. Browse the [open issues](https://github.com/Nilk-Framework/nilk/issues).
    Good starting points are labelled
-   [`good first issue`](https://github.com/Nilk-Framework/nilk/labels/good%20first%20issue).
+   [`good first issue`](https://github.com/Nilk-Framework/nilk/labels/good%20first%20issue),
+   and issues where we'd most like help are labelled
+   [`help wanted`](https://github.com/Nilk-Framework/nilk/labels/help%20wanted).
+   An issue with no assignee is free to take.
 2. **Comment on the issue before you start**, so two people don't build the
    same thing. A maintainer will confirm. If someone already commented and
    nothing has happened for two weeks, ask whether you can take it over.

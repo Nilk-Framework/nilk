@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or idea
+    url: https://github.com/Nilk-Framework/nilk/discussions
+    about: Ask how to do something, or talk through an idea before opening an issue.
+  - name: Security problem
+    url: https://github.com/Nilk-Framework/nilk/security/advisories/new
+    about: Report a vulnerability privately. Please don't open a public issue.
+  - name: Documentation
+    url: https://docs.nilk.dev
+    about: Guides and API docs.
