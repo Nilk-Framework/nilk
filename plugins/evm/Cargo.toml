@@ -1,0 +1,25 @@
+[package]
+name = "nilk-evm"
+description = "EVM chains for Nilk apps: RPC, balances, ERC-20 and transactions sent through nilk-web3 wallets."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords = ["mobile", "web3", "ethereum", "evm", "nilk"]
+categories = ["gui", "cryptography::cryptocurrencies"]
+readme = "README.md"
+
+[dependencies]
+nilk.workspace = true
+nilk-web3.workspace = true
+alloy-primitives = { version = "1.7", default-features = false, features = ["std", "serde"] }
+alloy-sol-types = { version = "1.7", default-features = false, features = ["std"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["time"] }
+
+[dev-dependencies]
+nilk-test.workspace = true
+nilk-web3 = { workspace = true, features = ["mock"] }

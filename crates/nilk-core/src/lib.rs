@@ -32,6 +32,7 @@ pub mod stats;
 mod style;
 pub mod task;
 mod text;
+mod user_action;
 mod vdom;
 mod widget;
 
@@ -77,13 +78,14 @@ pub use style::{
     ViewTransform,
 };
 pub use task::{
-    Emitter, Resource, ResourceState, TaskHandle, UseFuture, spawn, spawn_each, spawn_then,
-    use_future, use_resource,
+    Emitter, Resource, ResourceState, TaskHandle, UiSender, UseFuture, spawn, spawn_each,
+    spawn_then, ui_channel, use_future, use_resource,
 };
 pub use text::{
     FontStyle, FontWeight, TextAlign, TextDecoration, TextDecorationStyle, TextLayout,
     TextOverflow, TextRun, TextShadow, TextSpan, TextStyle, TextWidthBasis, UiNode,
 };
+pub use user_action::UserAction;
 pub use vdom::{VirtualDom, WindowMetrics};
 pub use widget::{
     Button, Column, Container, DragEvent, Event, EventHandler, FnMarker, Fragment, HandlerMarker,

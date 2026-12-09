@@ -9,17 +9,27 @@
 //! permissions = ["android.permission.VIBRATE"]
 //! # Elements inside the manifest's <application>: providers, receivers, ..
 //! application = ['<receiver android:name="com.example.battery.Receiver" android:exported="false" />']
+//! # Elements inside the manifest's <queries>: apps this one may look for.
+//! queries = ['<package android:name="io.metamask" />']
 //!
 //! [package.metadata.nilk.plugin.ios]
 //! class = "BatteryPlugin"                      # conforms to NilkPlugin
 //! sources = "ios"                              # Swift sources (the default)
 //! frameworks = ["CoreHaptics"]
-//! info = { NSCameraUsageDescription = "Takes photos for your notes" }
+//! # Swift packages, added to the Xcode project.
+//! packages = [{ url = "https://github.com/example/battery-kit", from = "1.2.0", products = ["BatteryKit"] }]
+//! # Info.plist entries: a string, or a list of strings that is merged
+//! # with the same list from other plugins and the app.
+//! info = { NSCameraUsageDescription = "Takes photos for your notes", LSApplicationQueriesSchemes = ["metamask"] }
 //! ```
 //!
+//! `class` may be left out for a plugin that only adds manifest or
+//! Info.plist entries (and then has no native sources).
+//!
 //! The build copies the sources into the generated Gradle and Xcode
-//! projects, adds the dependencies, permissions, manifest elements,
-//! frameworks and Info.plist entries, and lists the classes for `NilkPlugins` to create.
+//! projects, adds the dependencies, packages, permissions, manifest
+//! elements, frameworks and Info.plist entries, and lists the classes for
+//! `NilkPlugins` to create.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -49,7 +59,9 @@ struct Manifest {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AndroidPlugin {
-    pub class: String,
+    /// Leave out for a plugin without native code.
+    #[serde(default)]
+    pub class: Option<String>,
     #[serde(default = "android_sources")]
     pub sources: String,
     #[serde(default)]
@@ -59,18 +71,63 @@ pub struct AndroidPlugin {
     /// XML elements for the manifest's `<application>`, as written.
     #[serde(default)]
     pub application: Vec<String>,
+    /// XML elements for the manifest's `<queries>` (package visibility),
+    /// as written: `<package>`s and `<intent>`s.
+    #[serde(default)]
+    pub queries: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IosPlugin {
-    pub class: String,
+    /// Leave out for a plugin without native code.
+    #[serde(default)]
+    pub class: Option<String>,
     #[serde(default = "ios_sources")]
     pub sources: String,
     #[serde(default)]
     pub frameworks: Vec<String>,
     #[serde(default)]
-    pub info: BTreeMap<String, String>,
+    pub packages: Vec<SwiftPackage>,
+    #[serde(default)]
+    pub info: BTreeMap<String, InfoValue>,
+}
+
+/// A Swift package a plugin's code uses.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwiftPackage {
+    /// The package's git URL.
+    pub url: String,
+    /// The lowest version to use (up to the next major).
+    pub from: String,
+    /// The package's products to link.
+    pub products: Vec<String>,
+}
+
+impl SwiftPackage {
+    /// The name XcodeGen knows it by: the URL's last part, without
+    /// `.git`.
+    pub fn name(&self) -> &str {
+        let url = self.url.trim_end_matches('/');
+        let last = url.rsplit('/').next().unwrap_or(url);
+        last.strip_suffix(".git").unwrap_or(last)
+    }
+}
+
+/// An Info.plist value: a string, or a list of strings (such as
+/// `LSApplicationQueriesSchemes`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum InfoValue {
+    Str(String),
+    Array(Vec<String>),
+}
+
+impl From<&str> for InfoValue {
+    fn from(s: &str) -> InfoValue {
+        InfoValue::Str(s.to_owned())
+    }
 }
 
 fn android_sources() -> String {
@@ -143,23 +200,45 @@ impl Plugin {
                         && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                 })
         };
-        if let Some(a) = &self.android
-            && !ident(&a.class)
+        if let Some(class) = self.android.as_ref().and_then(|a| a.class.as_ref())
+            && !ident(class)
         {
             bail!(
                 "plugin {}: android class {:?} is not a class name",
                 self.package,
-                a.class
+                class
             );
         }
-        if let Some(i) = &self.ios
-            && (!ident(&i.class) || i.class.contains('.'))
+        if let Some(class) = self.ios.as_ref().and_then(|i| i.class.as_ref())
+            && (!ident(class) || class.contains('.'))
         {
             bail!(
                 "plugin {}: ios class {:?} is not a Swift class name",
                 self.package,
-                i.class
+                class
             );
+        }
+        for package in self.ios.iter().flat_map(|i| &i.packages) {
+            let name = package.name();
+            if !package.url.starts_with("https://")
+                || name.is_empty()
+                || !name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            {
+                bail!(
+                    "plugin {}: Swift package url {:?} is not an https git URL",
+                    self.package,
+                    package.url
+                );
+            }
+            if package.products.is_empty() {
+                bail!(
+                    "plugin {}: Swift package {} lists no products",
+                    self.package,
+                    package.url
+                );
+            }
         }
         Ok(())
     }
@@ -207,6 +286,8 @@ pub struct AndroidParts {
     pub permissions: String,
     /// The plugins' elements inside `<application>`.
     pub application: String,
+    /// The plugins' `<queries>` element, or nothing.
+    pub queries: String,
 }
 
 /// The Android parts: copies the Kotlin sources and writes the registry.
@@ -218,13 +299,16 @@ pub fn android(
 ) -> Result<AndroidParts> {
     let used: Vec<(&Plugin, &str)> = plugins
         .iter()
-        .filter_map(|p| p.android.as_ref().map(|a| (p, a.sources.as_str())))
+        .filter_map(|p| {
+            let a = p.android.as_ref()?;
+            a.class.as_ref().map(|_| (p, a.sources.as_str()))
+        })
         .collect();
     sync_sources(&used, &java_dir.join("nilk_plugins"))?;
     let creates: Vec<String> = plugins
         .iter()
-        .filter_map(|p| p.android.as_ref())
-        .map(|a| format!("{}()", a.class))
+        .filter_map(|p| p.android.as_ref()?.class.as_ref())
+        .map(|class| format!("{class}()"))
         .collect();
     files::write(
         &java_dir.join("nilk_generated/NilkGeneratedPlugins.kt"),
@@ -263,17 +347,32 @@ pub fn android(
         .flat_map(|a| &a.application)
         .map(|e| format!("        {}\n", e.trim()))
         .collect();
+    // One <queries>, each element once.
+    let queries: BTreeSet<&str> = plugins
+        .iter()
+        .filter_map(|p| p.android.as_ref())
+        .flat_map(|a| a.queries.iter().map(|q| q.trim()))
+        .collect();
+    let queries = if queries.is_empty() {
+        String::new()
+    } else {
+        let lines: String = queries.iter().map(|q| format!("        {q}\n")).collect();
+        format!("    <queries>\n{lines}    </queries>\n")
+    };
     Ok(AndroidParts {
         dependencies: deps,
         permissions: perms,
         application,
+        queries,
     })
 }
 
 /// What [`ios`] puts in project.yml.
 pub struct IosParts {
-    /// XcodeGen dependency lines.
+    /// XcodeGen dependency lines: frameworks and package products.
     pub frameworks: String,
+    /// XcodeGen's top-level `packages:` section, or nothing.
+    pub packages: String,
     /// Info.plist property lines.
     pub info: String,
     /// `SWIFT_ACTIVE_COMPILATION_CONDITIONS`: `NILK_INFO_<key>` for each
@@ -288,18 +387,21 @@ pub struct IosParts {
 /// plugins' ones.
 pub fn ios(
     plugins: &[Plugin],
-    app_info: &BTreeMap<String, String>,
+    app_info: &BTreeMap<String, InfoValue>,
     sources_dir: &Path,
 ) -> Result<IosParts> {
     let used: Vec<(&Plugin, &str)> = plugins
         .iter()
-        .filter_map(|p| p.ios.as_ref().map(|i| (p, i.sources.as_str())))
+        .filter_map(|p| {
+            let i = p.ios.as_ref()?;
+            i.class.as_ref().map(|_| (p, i.sources.as_str()))
+        })
         .collect();
     sync_sources(&used, &sources_dir.join("Plugins"))?;
     let creates: Vec<String> = plugins
         .iter()
-        .filter_map(|p| p.ios.as_ref())
-        .map(|i| format!("{}()", i.class))
+        .filter_map(|p| p.ios.as_ref()?.class.as_ref())
+        .map(|class| format!("{class}()"))
         .collect();
     files::write(
         &sources_dir.join("NilkGeneratedPlugins.swift"),
@@ -315,19 +417,19 @@ pub fn ios(
         .filter_map(|p| p.ios.as_ref())
         .flat_map(|i| i.frameworks.iter().map(String::as_str))
         .collect();
-    let frameworks = frameworks
+    let mut frameworks: String = frameworks
         .iter()
         .map(|f| format!("      - sdk: \"{}.framework\"\n", files::quoted_str(f)))
         .collect();
-    let mut info: BTreeMap<&str, &str> = app_info
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    for i in plugins.iter().filter_map(|p| p.ios.as_ref()) {
-        for (k, v) in &i.info {
-            info.entry(k.as_str()).or_insert(v.as_str());
-        }
+    let (packages, products) = swift_packages(plugins)?;
+    for (package, product) in &products {
+        frameworks.push_str(&format!(
+            "      - package: \"{}\"\n        product: \"{}\"\n",
+            files::quoted_str(package),
+            files::quoted_str(product)
+        ));
     }
+    let info = merge_info(plugins, app_info)?;
     let conditions = info
         .keys()
         .filter(|k| k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
@@ -337,18 +439,113 @@ pub fn ios(
     let info = info
         .iter()
         .map(|(k, v)| {
-            format!(
-                "        \"{}\": \"{}\"\n",
-                files::quoted_str(k),
-                files::quoted_str(v)
-            )
+            let value = match v {
+                InfoValue::Str(s) => format!("\"{}\"", files::quoted_str(s)),
+                InfoValue::Array(list) => format!(
+                    "[{}]",
+                    list.iter()
+                        .map(|s| format!("\"{}\"", files::quoted_str(s)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            format!("        \"{}\": {value}\n", files::quoted_str(k))
         })
         .collect();
     Ok(IosParts {
         frameworks,
+        packages,
         info,
         conditions,
     })
+}
+
+/// The app's Info.plist entries and the plugins': for a string the app's
+/// value wins, then the first plugin's (by package name); lists are
+/// merged, each value once, in order. A key that is a string in one place
+/// and a list in another is an error.
+fn merge_info<'a>(
+    plugins: &'a [Plugin],
+    app_info: &'a BTreeMap<String, InfoValue>,
+) -> Result<BTreeMap<&'a str, InfoValue>> {
+    let mut info: BTreeMap<&str, InfoValue> = app_info
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.clone()))
+        .collect();
+    for (package, i) in plugins
+        .iter()
+        .filter_map(|p| p.ios.as_ref().map(|i| (&p.package, i)))
+    {
+        for (k, v) in &i.info {
+            match (info.get_mut(k.as_str()), v) {
+                (None, v) => {
+                    info.insert(k.as_str(), v.clone());
+                }
+                (Some(InfoValue::Str(_)), InfoValue::Str(_)) => {}
+                (Some(InfoValue::Array(have)), InfoValue::Array(more)) => {
+                    for value in more {
+                        if !have.contains(value) {
+                            have.push(value.clone());
+                        }
+                    }
+                }
+                _ => bail!(
+                    "Info.plist key {k}: plugin {package} gives a {} where the app or another plugin gives a {}",
+                    kind(v),
+                    kind(&info[k.as_str()])
+                ),
+            }
+        }
+    }
+    Ok(info)
+}
+
+fn kind(v: &InfoValue) -> &'static str {
+    match v {
+        InfoValue::Str(_) => "string",
+        InfoValue::Array(_) => "list",
+    }
+}
+
+/// XcodeGen's `packages:` section and the (package, product) pairs to
+/// link. Plugins naming the same package must agree on its URL and
+/// version.
+fn swift_packages(plugins: &[Plugin]) -> Result<(String, BTreeSet<(String, String)>)> {
+    let mut packages: BTreeMap<String, (&str, &str)> = BTreeMap::new();
+    let mut products = BTreeSet::new();
+    for (owner, package) in plugins.iter().flat_map(|p| {
+        p.ios
+            .iter()
+            .flat_map(move |i| i.packages.iter().map(move |k| (&p.package, k)))
+    }) {
+        let name = package.name().to_owned();
+        match packages.get(&name) {
+            Some(&(url, from)) if url != package.url || from != package.from => bail!(
+                "plugin {owner}: Swift package {name} is {} from {}, but another plugin wants {url} from {from}",
+                package.url,
+                package.from
+            ),
+            _ => {
+                packages.insert(name.clone(), (&package.url, &package.from));
+            }
+        }
+        for product in &package.products {
+            products.insert((name.clone(), product.clone()));
+        }
+    }
+    if packages.is_empty() {
+        return Ok((String::new(), products));
+    }
+    let mut out = String::from("packages:\n");
+    for (name, (url, from)) in &packages {
+        out.push_str(&format!(
+            "  \"{}\":\n    url: \"{}\"\n    from: \"{}\"\n",
+            files::quoted_str(name),
+            files::quoted_str(url),
+            files::quoted_str(from)
+        ));
+    }
+    Ok((out, products))
 }
 
 fn xml_attr(s: &str) -> String {
@@ -471,7 +668,7 @@ mod tests {
             package: "nilk-haptics".into(),
             dir: plugin_dir,
             android: Some(AndroidPlugin {
-                class: "a.b.HapticsPlugin".into(),
+                class: Some("a.b.HapticsPlugin".into()),
                 sources: "android".into(),
                 dependencies: vec!["androidx.core:core-ktx:1.13.1".into()],
                 permissions: vec![
@@ -479,11 +676,13 @@ mod tests {
                     "android.permission.INTERNET".into(),
                 ],
                 application: vec!["<receiver android:name=\"a.b.R\" />".into()],
+                queries: Vec::new(),
             }),
             ios: Some(IosPlugin {
-                class: "HapticsPlugin".into(),
+                class: Some("HapticsPlugin".into()),
                 sources: "ios".into(),
                 frameworks: vec!["CoreHaptics".into()],
+                packages: Vec::new(),
                 info: BTreeMap::from([("NSFooUsageDescription".into(), "Say \"hi\"".into())]),
             }),
         };
@@ -522,8 +721,8 @@ mod tests {
 
         let sources = tmp.path().join("Sources");
         let app_info = BTreeMap::from([
-            ("NSFooUsageDescription".to_string(), "App's".to_string()),
-            ("NSBarUsageDescription".to_string(), "Bar".to_string()),
+            ("NSFooUsageDescription".to_string(), "App's".into()),
+            ("NSBarUsageDescription".to_string(), "Bar".into()),
         ]);
         let parts = ios(std::slice::from_ref(&plugin), &BTreeMap::new(), &sources).unwrap();
         assert_eq!(parts.frameworks, "      - sdk: \"CoreHaptics.framework\"\n");
@@ -559,5 +758,160 @@ mod tests {
             std::fs::read_to_string(java.join("nilk_generated/NilkGeneratedPlugins.kt")).unwrap();
         assert!(registry.contains("listOf()"), "{registry}");
         assert!(!java.join("nilk_plugins/nilk_haptics").exists());
+    }
+
+    /// A plugin with only manifest entries: wallet schemes and packages.
+    fn wallet_plugin(package: &str, schemes: &[&str], packages: &[&str]) -> Plugin {
+        Plugin {
+            package: package.into(),
+            dir: PathBuf::from("/nonexistent"),
+            android: Some(AndroidPlugin {
+                class: None,
+                sources: android_sources(),
+                dependencies: Vec::new(),
+                permissions: Vec::new(),
+                application: Vec::new(),
+                queries: packages
+                    .iter()
+                    .map(|p| format!("<package android:name=\"{p}\" />"))
+                    .collect(),
+            }),
+            ios: Some(IosPlugin {
+                class: None,
+                sources: ios_sources(),
+                frameworks: Vec::new(),
+                packages: Vec::new(),
+                info: BTreeMap::from([(
+                    "LSApplicationQueriesSchemes".into(),
+                    InfoValue::Array(schemes.iter().map(|s| s.to_string()).collect()),
+                )]),
+            }),
+        }
+    }
+
+    #[test]
+    fn queries_and_list_values_merge_without_native_code() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = wallet_plugin("nilk-a", &["metamask", "phantom"], &["io.metamask"]);
+        let b = wallet_plugin(
+            "nilk-b",
+            &["phantom", "lobstr"],
+            &["io.metamask", "app.phantom"],
+        );
+        let plugins = [a, b];
+
+        let parts = android(&plugins, &[], &tmp.path().join("java")).unwrap();
+        assert_eq!(
+            parts.queries,
+            "    <queries>\n        <package android:name=\"app.phantom\" />\n        \
+             <package android:name=\"io.metamask\" />\n    </queries>\n"
+        );
+        let registry = std::fs::read_to_string(
+            tmp.path()
+                .join("java/nilk_generated/NilkGeneratedPlugins.kt"),
+        )
+        .unwrap();
+        assert!(registry.contains("listOf()"), "{registry}");
+
+        let app_info = BTreeMap::from([(
+            "LSApplicationQueriesSchemes".to_string(),
+            InfoValue::Array(vec!["mail".into(), "metamask".into()]),
+        )]);
+        let parts = ios(&plugins, &app_info, &tmp.path().join("Sources")).unwrap();
+        assert_eq!(
+            parts.info,
+            "        \"LSApplicationQueriesSchemes\": [\"mail\", \"metamask\", \"phantom\", \"lobstr\"]\n"
+        );
+        // No plugin without code gets an Xcode registry entry.
+        let registry =
+            std::fs::read_to_string(tmp.path().join("Sources/NilkGeneratedPlugins.swift")).unwrap();
+        assert!(registry.contains("{ [] }"), "{registry}");
+
+        // No queries: no element at all.
+        assert_eq!(
+            android(&[], &[], &tmp.path().join("java")).unwrap().queries,
+            ""
+        );
+    }
+
+    #[test]
+    fn a_string_and_a_list_for_one_key_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugin = wallet_plugin("nilk-a", &["metamask"], &[]);
+        let app_info = BTreeMap::from([(
+            "LSApplicationQueriesSchemes".to_string(),
+            InfoValue::from("metamask"),
+        )]);
+        let err = ios(&[plugin], &app_info, &tmp.path().join("Sources"))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("plugin nilk-a gives a list"), "{err}");
+    }
+
+    #[test]
+    fn swift_packages_are_declared_once_and_linked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let package = |url: &str, from: &str, products: &[&str]| SwiftPackage {
+            url: url.into(),
+            from: from.into(),
+            products: products.iter().map(|p| p.to_string()).collect(),
+        };
+        let mut a = wallet_plugin("nilk-a", &[], &[]);
+        a.ios.as_mut().unwrap().packages = vec![package(
+            "https://github.com/reown-com/reown-swift.git",
+            "1.0.0",
+            &["WalletConnectSign"],
+        )];
+        let mut b = wallet_plugin("nilk-b", &[], &[]);
+        b.ios.as_mut().unwrap().packages = vec![package(
+            "https://github.com/reown-com/reown-swift.git",
+            "1.0.0",
+            &["ReownAppKit", "WalletConnectSign"],
+        )];
+        let parts = ios(
+            &[a.clone(), b],
+            &BTreeMap::new(),
+            &tmp.path().join("Sources"),
+        )
+        .unwrap();
+        assert_eq!(
+            parts.packages,
+            "packages:\n  \"reown-swift\":\n    url: \"https://github.com/reown-com/reown-swift.git\"\n    \
+             from: \"1.0.0\"\n"
+        );
+        assert_eq!(
+            parts.frameworks,
+            "      - package: \"reown-swift\"\n        product: \"ReownAppKit\"\n      \
+             - package: \"reown-swift\"\n        product: \"WalletConnectSign\"\n"
+        );
+
+        // Two versions of one package: an error naming both.
+        let mut c = wallet_plugin("nilk-c", &[], &[]);
+        c.ios.as_mut().unwrap().packages = vec![package(
+            "https://github.com/reown-com/reown-swift.git",
+            "2.0.0",
+            &["WalletConnectSign"],
+        )];
+        let err = ios(&[a, c], &BTreeMap::new(), &tmp.path().join("Sources"))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("2.0.0") && err.contains("1.0.0"), "{err}");
+    }
+
+    #[test]
+    fn rejects_bad_swift_packages() {
+        let mut plugin = wallet_plugin("nilk-a", &[], &[]);
+        plugin.ios.as_mut().unwrap().packages = vec![SwiftPackage {
+            url: "git@github.com:a/b.git".into(),
+            from: "1.0.0".into(),
+            products: vec!["B".into()],
+        }];
+        assert!(plugin.check().is_err());
+        plugin.ios.as_mut().unwrap().packages[0].url = "https://github.com/a/b".into();
+        assert!(plugin.check().is_ok());
+        plugin.ios.as_mut().unwrap().packages[0].products.clear();
+        assert!(plugin.check().is_err());
     }
 }

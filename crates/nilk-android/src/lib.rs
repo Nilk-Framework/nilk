@@ -712,7 +712,7 @@ pub fn open_url(mut env: JNIEnv<'_>, url: JString<'_>) {
         // runtime: `nativeStart` hasn't said which yet.
         let url = env.get_string(&url);
         let url = String::from(check(&mut env, url, "get_string(url)"));
-        log::info!("nativeOpenUrl: {url}");
+        log::info!("nativeOpenUrl: {}", nilk_core::debug::redact_url(&url));
         if STATE.with_borrow(Option::is_none) {
             LINK.with_borrow_mut(|l| *l = Some(url));
             return;

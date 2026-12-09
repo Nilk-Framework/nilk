@@ -30,3 +30,40 @@ pub fn set_view_flattening(enabled: bool) {
 pub fn view_flattening() -> bool {
     VIEW_FLATTENING.with(Cell::get)
 }
+
+/// `url` for a log: its scheme and host only. The rest of a link can hold
+/// secrets: a wallet's redirect, a WalletConnect pairing key, a login
+/// token.
+///
+/// ```
+/// use nilk_core::debug::redact_url;
+/// assert_eq!(redact_url("notes://edit/5?token=abc"), "notes://edit/…");
+/// assert_eq!(redact_url("wc:7f6e@2?symKey=587d"), "wc:…");
+/// ```
+pub fn redact_url(url: &str) -> String {
+    let Some(colon) = url.find(':') else {
+        return "…".into();
+    };
+    let (scheme, rest) = url.split_at(colon);
+    match rest.strip_prefix("://") {
+        Some(after) => {
+            let host = after.split(['/', '?', '#']).next().unwrap_or("");
+            if host.len() == after.len() {
+                format!("{scheme}://{host}")
+            } else {
+                format!("{scheme}://{host}/…")
+            }
+        }
+        None => format!("{scheme}:…"),
+    }
+}
+
+/// A text a user typed, for a log: its length only (it may be a password
+/// or a recovery phrase).
+///
+/// ```
+/// assert_eq!(nilk_core::debug::redact_text("hunter2"), "<7 chars>");
+/// ```
+pub fn redact_text(text: &str) -> String {
+    format!("<{} chars>", text.chars().count())
+}

@@ -1,0 +1,53 @@
+[package]
+name = "nilk-web3"
+description = "Web3 for Nilk apps: chain and account ids, wallets, connectors, sessions and hooks."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords = ["mobile", "web3", "wallet", "nilk", "plugin"]
+categories = ["gui", "cryptography::cryptocurrencies"]
+readme = "README.md"
+
+[features]
+default = ["http"]
+# RPC requests over nilk-http.
+http = ["dep:nilk-http"]
+# MockWallet, a scripted connector, and MockTransport, recorded RPC
+# answers, for host tests.
+mock = []
+
+[dependencies]
+nilk.workspace = true
+nilk-http = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+zeroize = "1.8"
+subtle = "2.6"
+tiny-keccak = { version = "2.0", features = ["keccak"] }
+
+[dev-dependencies]
+nilk-test.workspace = true
+nilk-web3 = { path = ".", features = ["mock"] }
+trybuild.workspace = true
+
+# No native code: only what lets the app see which wallet apps are
+# installed (Android package visibility, iOS canOpenURL). Keep in step
+# with KNOWN_WALLETS in src/config.rs.
+[package.metadata.nilk.plugin.android]
+queries = [
+    '<package android:name="io.metamask" />',
+    '<package android:name="com.wallet.crypto.trustapp" />',
+    '<package android:name="me.rainbow" />',
+    '<package android:name="org.toshi" />',
+    '<package android:name="app.phantom" />',
+    '<package android:name="com.solflare.mobile" />',
+    '<package android:name="com.lobstr.client" />',
+    '<intent><action android:name="android.intent.action.VIEW" /><data android:scheme="wc" /></intent>',
+]
+
+[package.metadata.nilk.plugin.ios.info]
+LSApplicationQueriesSchemes = ["metamask", "trust", "rainbow", "cbwallet", "phantom", "solflare", "lobstr", "wc"]
