@@ -41,7 +41,9 @@ measurements, native calls and bytes, views), plus CPU time and memory.
 the counters compile to nothing. A *native call* is one call from Rust into
 the platform's UI code:
 
-- **Android:** one JNI call into the Kotlin runtime;
+- **Android:** one JNI call into the Kotlin runtime: with command buffers
+  (Stage 1), one per flush to apply the changes, plus the text and control
+  measurements layout asks for;
 - **iOS:** one backend operation;
 - **mock backend:** one recorded op.
 
@@ -62,6 +64,9 @@ Android, with the device awake and unlocked:
 benches/run-android.py --out benches/results/android.md
 benches/run-android.py --only ticker,chat --seconds 20     # a subset
 ```
+
+On the host, `NILK_DIRECT_OPS=1` makes `nilk-test` call the mock backend
+directly instead of through a command buffer.
 
 The script builds a release APK and installs it. Then for each scenario and
 syntax it:

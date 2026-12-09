@@ -238,7 +238,11 @@ class NilkActivity : Activity() {
     /** Called from Rust (Backend::request_flush). */
     @Suppress("unused")
     fun requestFlush() {
-        mainHandler.post { NilkEvents.inRust { nativeFlush() } }
+        mainHandler.post {
+            // Events that came in since the flush was asked for first.
+            NilkEvents.drain()
+            NilkEvents.inRust { nativeFlush() }
+        }
     }
 
     /** The Rust library to load, from the `dev.nilk.lib` manifest entry. */

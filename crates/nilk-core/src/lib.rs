@@ -10,6 +10,7 @@
 
 mod arena;
 mod backend;
+pub mod commands;
 mod decoration;
 mod guard;
 mod hooks;

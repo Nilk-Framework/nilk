@@ -8,6 +8,7 @@ pub use mock::MockPlatform;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
+use nilk_core::commands::CommandBuffer;
 use nilk_core::{
     Backend, DragEvent, EdgeInsets, Event, EventKind, NodeId, NodeKind, Offset, PressEvent,
     PropValue, Rect, ScrollEvent, Size, StyleProp, TapEvent, TextLayout, Transition, VirtualDom,
@@ -201,6 +202,8 @@ pub struct MockBackend {
     pub back_target: Option<NodeId>,
     /// Each navigator's stack, as last set.
     stacks: HashMap<NodeId, Vec<NodeId>>,
+    /// Inside `apply_commands`: the buffer counted as one native call.
+    replaying: bool,
 }
 
 impl MockBackend {
@@ -394,7 +397,9 @@ impl MockBackend {
 impl MockBackend {
     /// Records an op and counts it as one native call (`nilk_core::stats`).
     fn record(&mut self, op: Op) {
-        nilk_core::stats::native_call(op_bytes(&op));
+        if !self.replaying {
+            nilk_core::stats::native_call(op_bytes(&op));
+        }
         self.ops.push(op);
     }
 }
@@ -426,6 +431,15 @@ fn op_bytes(op: &Op) -> usize {
 }
 
 impl Backend for MockBackend {
+    /// One native call for the whole buffer, as on Android; then each
+    /// command is recorded as an op, as if called directly.
+    fn apply_commands(&mut self, commands: &[u8]) {
+        nilk_core::stats::native_call(commands.len());
+        self.replaying = true;
+        nilk_core::commands::replay(commands, self);
+        self.replaying = false;
+    }
+
     fn create_node(&mut self, id: NodeId, kind: NodeKind) {
         self.record(Op::Create(id, kind));
         let old = self.nodes.insert(
@@ -470,7 +484,9 @@ impl Backend for MockBackend {
 
     /// One native call for the whole pass, as on Android.
     fn set_frames(&mut self, frames: &[(NodeId, Rect)]) {
-        nilk_core::stats::native_call(frames.len() * 24);
+        if !self.replaying {
+            nilk_core::stats::native_call(frames.len() * 24);
+        }
         for &(node, frame) in frames {
             self.ops.push(Op::Frame(node, frame));
             self.node(node).frame = Some(frame);
@@ -481,6 +497,14 @@ impl Backend for MockBackend {
         nilk_core::stats::native_call(text.text().len() + 8);
         self.text_measures += 1;
         measure_layout(text, max_width)
+    }
+
+    /// One native call for the whole batch, as a platform backend makes.
+    fn measure_texts(&mut self, texts: &[(&TextLayout, Option<f32>)]) -> Vec<Size> {
+        let bytes: usize = texts.iter().map(|(t, _)| t.text().len() + 8).sum();
+        nilk_core::stats::native_call(bytes);
+        self.text_measures += texts.len();
+        texts.iter().map(|(t, w)| measure_layout(t, *w)).collect()
     }
 
     /// Buttons: label width plus 16 on each side, 40 high. Text fields:
@@ -648,9 +672,40 @@ impl Backend for MockBackend {
 pub struct TestApp {
     pub dom: VirtualDom,
     pub backend: MockBackend,
+    /// Changes go through a command buffer, as on Android, unless
+    /// `NILK_DIRECT_OPS` is set: then straight to the backend.
+    commands: Option<CommandBuffer>,
 }
 
 impl TestApp {
+    fn unmounted(root: impl Into<Widget>) -> Self {
+        TestApp {
+            dom: VirtualDom::new(root),
+            backend: MockBackend::new(),
+            commands: std::env::var_os("NILK_DIRECT_OPS")
+                .is_none()
+                .then(CommandBuffer::new),
+        }
+    }
+
+    /// Runs `f` with the app and its backend: through a command buffer
+    /// (applied when `f` returns) unless `NILK_DIRECT_OPS` is set.
+    pub fn run<R>(&mut self, f: impl FnOnce(&mut VirtualDom, &mut dyn Backend) -> R) -> R {
+        let TestApp {
+            dom,
+            backend,
+            commands,
+        } = self;
+        match commands {
+            Some(commands) => {
+                let mut batched = commands.batch(backend);
+                let result = f(dom, &mut batched);
+                batched.flush();
+                result
+            }
+            None => f(dom, backend),
+        }
+    }
     /// Creates and mounts `root` (typically `App::new()`) in a
     /// [`WINDOW`]-sized window.
     pub fn new(root: impl Into<Widget>) -> Self {
@@ -659,52 +714,55 @@ impl TestApp {
 
     /// Like [`new`](Self::new), in a window of `size`.
     pub fn with_window(root: impl Into<Widget>, size: Size) -> Self {
-        let mut dom = VirtualDom::new(root);
-        let mut backend = MockBackend::new();
-        dom.set_window(
-            &mut backend,
-            WindowMetrics {
-                size,
-                ..WindowMetrics::default()
-            },
-        );
-        dom.rebuild(&mut backend);
-        TestApp { dom, backend }
+        let mut app = TestApp::unmounted(root);
+        app.run(|dom, b| {
+            dom.set_window(
+                b,
+                WindowMetrics {
+                    size,
+                    ..WindowMetrics::default()
+                },
+            );
+            dom.rebuild(b);
+        });
+        app
     }
 
     /// Mounts `root` as an app opened with deep link `url`, like a platform
     /// does when a link starts the app.
     pub fn opened_with(root: impl Into<Widget>, url: &str) -> Self {
-        let mut dom = VirtualDom::new(root);
-        let mut backend = MockBackend::new();
-        dom.set_window(
-            &mut backend,
-            WindowMetrics {
-                size: WINDOW,
-                ..WindowMetrics::default()
-            },
-        );
-        dom.open_url(&mut backend, url);
-        dom.rebuild(&mut backend);
-        TestApp { dom, backend }
+        let mut app = TestApp::unmounted(root);
+        app.run(|dom, b| {
+            dom.set_window(
+                b,
+                WindowMetrics {
+                    size: WINDOW,
+                    ..WindowMetrics::default()
+                },
+            );
+            dom.open_url(b, url);
+            dom.rebuild(b);
+        });
+        app
     }
 
     /// Mounts `root` after restoring `saved` (from
     /// [`save_state`](Self::save_state)), like Android does when it recreates the app
     /// after stopping it: drop the first `TestApp` before calling this.
     pub fn restored(root: impl Into<Widget>, saved: &[u8]) -> Self {
-        let mut dom = VirtualDom::new(root);
-        let mut backend = MockBackend::new();
-        dom.set_window(
-            &mut backend,
-            WindowMetrics {
-                size: WINDOW,
-                ..WindowMetrics::default()
-            },
-        );
-        dom.restore_state(saved);
-        dom.rebuild(&mut backend);
-        TestApp { dom, backend }
+        let mut app = TestApp::unmounted(root);
+        app.run(|dom, b| {
+            dom.set_window(
+                b,
+                WindowMetrics {
+                    size: WINDOW,
+                    ..WindowMetrics::default()
+                },
+            );
+            dom.restore_state(saved);
+            dom.rebuild(b);
+        });
+        app
     }
 
     /// [`restored`](Self::restored) for a root component given as a
@@ -720,13 +778,13 @@ impl TestApp {
 
     /// Reports the app going to or from the background, and flushes.
     pub fn set_app_state(&mut self, state: nilk_core::AppState) {
-        self.dom.set_app_state(&mut self.backend, state);
+        self.run(|dom, b| dom.set_app_state(b, state));
         self.flush();
     }
 
     /// Reports a memory warning, and flushes.
     pub fn memory_warning(&mut self) {
-        self.dom.memory_warning(&mut self.backend);
+        self.run(|dom, b| dom.memory_warning(b));
         self.flush();
     }
 
@@ -736,13 +794,13 @@ impl TestApp {
             size,
             ..self.dom.window()
         };
-        self.dom.set_window(&mut self.backend, window);
+        self.run(|dom, b| dom.set_window(b, window));
         self.flush();
     }
 
     /// Reports new window metrics (size, scale, safe area) and flushes.
     pub fn set_window(&mut self, window: WindowMetrics) {
-        self.dom.set_window(&mut self.backend, window);
+        self.run(|dom, b| dom.set_window(b, window));
         self.flush();
     }
 
@@ -775,7 +833,7 @@ impl TestApp {
     /// The back button (Android), then flushes: `true` if the app handled
     /// it (`false`: the platform would leave the app).
     pub fn back(&mut self) -> bool {
-        let handled = self.dom.back(&mut self.backend);
+        let handled = self.run(|dom, b| dom.back(b));
         self.flush();
         handled
     }
@@ -783,8 +841,7 @@ impl TestApp {
     /// Delivers a press to `node` (like the platform does). Does not flush.
     pub fn press(&mut self, node: NodeId) {
         assert!(
-            self.dom
-                .handle_event(&mut self.backend, node, Event::Press(PressEvent)),
+            self.run(|dom, b| dom.handle_event(b, node, Event::Press(PressEvent))),
             "no press handler on {node}"
         );
     }
@@ -814,7 +871,7 @@ impl TestApp {
     /// Opens the app with `url`, as a platform does for a deep link; then
     /// flushes.
     pub fn open_url(&mut self, url: &str) {
-        self.dom.open_url(&mut self.backend, url);
+        self.run(|dom, b| dom.open_url(b, url));
         self.flush();
     }
 
@@ -829,14 +886,14 @@ impl TestApp {
     /// and flushes like the platform would.
     pub fn update(&mut self, f: impl FnOnce()) {
         f();
-        self.dom.schedule(&mut self.backend);
+        self.run(|dom, b| dom.schedule(b));
         self.flush();
     }
 
     /// What the platform does when its main loop runs the requested flush,
     /// then reports scrolls done by `scroll_to` (and flushes again).
     pub fn flush(&mut self) {
-        self.dom.flush(&mut self.backend);
+        self.run(|dom, b| dom.flush(b));
         for _ in 0..100 {
             let scrolled = std::mem::take(&mut self.backend.scrolled);
             if scrolled.is_empty() {
@@ -847,7 +904,7 @@ impl TestApp {
                     self.report_scroll(node);
                 }
             }
-            self.dom.flush(&mut self.backend);
+            self.run(|dom, b| dom.flush(b));
         }
         panic!("scrolling did not settle");
     }
@@ -877,7 +934,7 @@ impl TestApp {
     pub fn send(&mut self, node: NodeId, event: Event) {
         let kind = event.kind();
         assert!(
-            self.dom.handle_event(&mut self.backend, node, event),
+            self.run(|dom, b| dom.handle_event(b, node, event)),
             "no {kind:?} handler on {node}"
         );
         self.flush();
@@ -952,7 +1009,7 @@ impl TestApp {
             offset: self.backend.scroll_offset(node),
             max_scroll_extent: self.backend.max_scroll(node),
         });
-        self.dom.handle_event(&mut self.backend, node, event);
+        self.run(|dom, b| dom.handle_event(b, node, event));
     }
 
     /// The text field (`n`th, depth-first).
