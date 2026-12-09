@@ -16,12 +16,18 @@ protocol NilkPlugin: AnyObject {
     func onListen(_ event: String)
     /// Rust stopped listening to `event`.
     func onCancel(_ event: String)
+    /// A URL that opened the app (at start or while it runs), before the
+    /// app's own deep links see it. Return true to take it: the app then
+    /// doesn't get it (a wallet's answer, say). The same as `onNewIntent`
+    /// on Android.
+    func onOpenURL(_ url: URL) -> Bool
 }
 
 extension NilkPlugin {
     func attach(_ host: NilkPluginHost) {}
     func onListen(_ event: String) {}
     func onCancel(_ event: String) {}
+    func onOpenURL(_ url: URL) -> Bool { false }
 }
 
 /// What plugins get from Nilk.
@@ -103,6 +109,11 @@ enum NilkPlugins {
             plugins[plugin.channel] = plugin
             plugin.attach(host)
         }
+    }
+
+    /// Offers `url` to each plugin; true if one took it.
+    static func openURL(_ url: URL) -> Bool {
+        plugins.values.contains { $0.onOpenURL(url) }
     }
 
     /// Called by the scene delegate before Rust starts.

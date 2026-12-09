@@ -1,0 +1,27 @@
+[package]
+name = "nilk-solana"
+description = "Solana for Nilk apps: RPC, SOL and SPL balances, and transactions sent through nilk-web3 wallets."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords = ["mobile", "web3", "solana", "nilk"]
+categories = ["gui", "cryptography::cryptocurrencies"]
+readme = "README.md"
+
+[dependencies]
+nilk.workspace = true
+nilk-web3.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["time"] }
+sha2 = "0.10"
+base64 = "0.23"
+# Only to tell whether a derived address is on the Ed25519 curve.
+curve25519-dalek = { version = "4.1", default-features = false }
+
+[dev-dependencies]
+nilk-test.workspace = true
+nilk-web3 = { workspace = true, features = ["mock"] }

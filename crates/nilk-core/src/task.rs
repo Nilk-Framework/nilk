@@ -331,6 +331,54 @@ pub(crate) fn sink<T: 'static>(mut each: impl FnMut(T) + 'static) -> (TaskHandle
     (TaskHandle(id), Sink { queue, id })
 }
 
+/// Hands values from any thread to a callback on the UI thread, which
+/// gets them during the next flush, in order. Unlike [`spawn_each`] there
+/// is no task on the background pool, so `TestApp::settle` doesn't wait
+/// for it: use it to follow something that lives on (a wallet's events,
+/// say). Clones send to the same callback.
+pub struct UiSender<T> {
+    sink: Sink,
+    _item: std::marker::PhantomData<fn(T)>,
+}
+
+impl<T> Clone for UiSender<T> {
+    fn clone(&self) -> Self {
+        UiSender {
+            sink: self.sink.clone(),
+            _item: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<T: Send + 'static> UiSender<T> {
+    /// Queues `value` for the callback. Values sent after the handle is
+    /// cancelled are dropped.
+    pub fn send(&self, value: T) {
+        self.sink.push(value);
+    }
+}
+
+/// A callback on this (the UI) thread, and a [`UiSender`] other threads
+/// use to reach it. Owned like [`spawn_then`]: made while a component
+/// renders, it stops when the component unmounts; cancel the handle to
+/// stop it sooner, and see [`on_cancel`] to learn when it stops.
+pub fn ui_channel<T: Send + 'static>(each: impl FnMut(T) + 'static) -> (TaskHandle, UiSender<T>) {
+    let (handle, sink) = sink(each);
+    (
+        handle,
+        UiSender {
+            sink,
+            _item: std::marker::PhantomData,
+        },
+    )
+}
+
+/// Runs `stop` on the UI thread when `task` is cancelled, or when the
+/// component that owns it unmounts (at once if that already happened).
+pub fn on_cancel(task: TaskHandle, stop: impl FnOnce() + 'static) {
+    set_stop(task, stop);
+}
+
 /// Runs `stop` when `task` is cancelled (at once if it already was).
 pub(crate) fn set_stop(task: TaskHandle, stop: impl FnOnce() + 'static) {
     let missing = PENDING.with_borrow_mut(|p| match p.get_mut(&task.0) {

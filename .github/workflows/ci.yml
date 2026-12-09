@@ -56,6 +56,22 @@ jobs:
       - name: Clippy (iOS)
         run: cargo clippy --target aarch64-apple-ios -p nilk-hello -p nilk-counter -p nilk-login -p nilk-feed -p nilk-todo -p nilk-notes --no-default-features -- -D warnings
 
+  supply-chain:
+    name: Supply chain (cargo deny, cargo audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      # Licenses, banned crates, sources and RustSec advisories (deny.toml).
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+          arguments: --all-features
+      # RustSec advisories again, as cargo-audit reports them.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit --deny warnings
+
   android:
     name: Android (cargo nilk build)
     runs-on: ubuntu-latest

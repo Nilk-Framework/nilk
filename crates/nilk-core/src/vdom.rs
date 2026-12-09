@@ -412,8 +412,11 @@ impl VirtualDom {
             log::warn!("{:?} on {node} has no handler", event.kind());
             return false;
         };
+        let kind = event.kind();
         reactive::with_owner(scope, || {
-            reactive::untrack(|| (handler.borrow_mut())(&event))
+            crate::user_action::handling(kind, || {
+                reactive::untrack(|| (handler.borrow_mut())(&event))
+            })
         });
         self.schedule(b);
         true

@@ -118,9 +118,12 @@ final class NilkBatteryPlugin: NilkPlugin {
 }
 ```
 
-The same shape: `attach(_ host:)`, `onCall`, `onListen` and `onCancel`
-(all but `onCall` are optional). `host.viewController` is the view
-controller to present from.
+The same shape: `attach(_ host:)`, `onCall`, `onListen`, `onCancel` and
+`onOpenURL` (all but `onCall` are optional). `host.viewController` is the
+view controller to present from. `onOpenURL(_ url:)` sees each URL that
+opens the app, at start or while it runs, before the app's deep links:
+return `true` to take it (a wallet's answer, say), as `onNewIntent` does
+on Android.
 
 ## Values
 
@@ -149,12 +152,26 @@ class = "com.example.nilk_battery.NilkBatteryPlugin"  # sources in android/
 dependencies = ["androidx.core:core-ktx:1.13.1"]      # Gradle
 permissions = ["android.permission.BATTERY_STATS"]    # the manifest
 application = ['<receiver android:name="com.example.nilk_battery.Low" />']  # inside <application>
+queries = ['<package android:name="com.example.charger" />']  # inside <queries>: apps to look for
 
 [package.metadata.nilk.plugin.ios]
 class = "NilkBatteryPlugin"                           # sources in ios/
 frameworks = ["CoreHaptics"]
-info = { NSCameraUsageDescription = "Takes photos" }  # Info.plist
+packages = [{ url = "https://github.com/example/charger-kit", from = "1.2.0", products = ["ChargerKit"] }]
+info = { NSCameraUsageDescription = "Takes photos", LSApplicationQueriesSchemes = ["charger"] }  # Info.plist
 ```
+
+- `queries` are merged into one `<queries>` element, each element once.
+  Android 11 and later only let an app see the apps it lists there.
+- `packages` are Swift packages, added to the Xcode project and linked
+  into the app. Plugins that use the same package must ask for the same
+  URL and version.
+- An `info` value is a string or a list of strings. For a string, the
+  app's own value (`[ios] info` in `Nilk.toml`) wins, then the first
+  plugin's. Lists are merged, each value once, so several plugins can add
+  to `LSApplicationQueriesSchemes`.
+- A plugin that only adds entries, with no native code, leaves out
+  `class`.
 
 App Store review rejects apps that reference some APIs (the camera, the
 photo library, location) without a purpose string in Info.plist. Each

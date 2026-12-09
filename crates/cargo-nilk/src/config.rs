@@ -16,6 +16,18 @@ pub struct Config {
     pub android: Android,
     #[serde(default)]
     pub ios: Ios,
+    /// For apps using nilk-web3.
+    #[serde(default)]
+    pub web3: Option<Web3>,
+}
+
+/// `[web3]`: what the build checks for nilk-web3.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Web3 {
+    /// The scheme wallets return to (`Web3Config::redirect_scheme`). It
+    /// must be one of `app.url_schemes`.
+    pub redirect_scheme: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -54,10 +66,11 @@ pub struct Ios {
     pub deployment_target: String,
     #[serde(default)]
     pub team_id: String,
-    /// Info.plist entries, like `NSCameraUsageDescription`; they win over
-    /// the plugins' ones.
+    /// Info.plist entries, like `NSCameraUsageDescription`: a string,
+    /// which wins over the plugins' ones, or a list of strings, merged
+    /// with theirs.
     #[serde(default)]
-    pub info: std::collections::BTreeMap<String, String>,
+    pub info: std::collections::BTreeMap<String, crate::plugins::InfoValue>,
 }
 
 fn default_version() -> String {
@@ -123,6 +136,20 @@ impl Config {
             bail!(
                 "android.min_sdk is {}, but Nilk needs {MIN_SDK_FLOOR} or more",
                 self.android.min_sdk
+            );
+        }
+        if let Some(web3) = &self.web3
+            && !self.app.url_schemes.contains(&web3.redirect_scheme)
+        {
+            bail!(
+                "web3.redirect_scheme {:?} is not one of app.url_schemes ({}): wallets send the \
+                 user back with it, so the app must open for it; add it to url_schemes",
+                web3.redirect_scheme,
+                if self.app.url_schemes.is_empty() {
+                    "none set".to_owned()
+                } else {
+                    self.app.url_schemes.join(", ")
+                }
             );
         }
         Ok(())
@@ -203,7 +230,46 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.android.permissions, ["android.permission.CAMERA"]);
-        assert_eq!(c.ios.info["NSCameraUsageDescription"], "Scans notes");
+        assert_eq!(
+            c.ios.info["NSCameraUsageDescription"],
+            crate::plugins::InfoValue::Str("Scans notes".into())
+        );
+    }
+
+    #[test]
+    fn web3_redirect_scheme_must_be_a_url_scheme() {
+        let ok = Config::parse(
+            "[app]\nname = \"Hi\"\nid = \"a.b\"\nurl_schemes = [\"hi\"]\n[web3]\nredirect_scheme = \"hi\"\n",
+        )
+        .unwrap();
+        assert_eq!(ok.web3.unwrap().redirect_scheme, "hi");
+        let err = Config::parse(
+            "[app]\nname = \"Hi\"\nid = \"a.b\"\nurl_schemes = [\"hi\"]\n[web3]\nredirect_scheme = \"wallet\"\n",
+        )
+        .unwrap_err();
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("web3.redirect_scheme \"wallet\""),
+            "{message}"
+        );
+        assert!(message.contains("(hi)"), "{message}");
+        let err =
+            Config::parse("[app]\nname = \"Hi\"\nid = \"a.b\"\n[web3]\nredirect_scheme = \"hi\"\n")
+                .unwrap_err();
+        assert!(format!("{err:#}").contains("none set"));
+    }
+
+    #[test]
+    fn ios_info_takes_strings_and_lists() {
+        let c = Config::parse(
+            "[app]\nname = \"Hi\"\nid = \"a.b\"\n[ios]\ninfo = { A = \"x\", LSApplicationQueriesSchemes = [\"metamask\"] }\n",
+        )
+        .unwrap();
+        assert_eq!(c.ios.info["A"], crate::plugins::InfoValue::Str("x".into()));
+        assert_eq!(
+            c.ios.info["LSApplicationQueriesSchemes"],
+            crate::plugins::InfoValue::Array(vec!["metamask".into()])
+        );
     }
 
     #[test]

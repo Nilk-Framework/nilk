@@ -1,0 +1,93 @@
+# Web3 widgets
+
+`nilk-web3` has three widgets for the common cases. They follow the wallet
+the user connected (see `use_wallet`) and re-render when it changes.
+
+```toml
+[dependencies]
+nilk-web3 = "0.0.11"
+```
+
+- `ConnectButton` connects with a connector (`"walletconnect"` by
+  default). Its label follows the wallet: "Connect wallet", "Connecting…",
+  then the account's short address, which disconnects when tapped.
+- `AccountChip` shows the account's short address and network. It shows
+  nothing while disconnected.
+- `NetworkSwitcher` lists networks, the current one filled; tapping
+  another asks the wallet to switch. It shows nothing while disconnected.
+
+The networks default to `Web3Config`'s `chains`.
+
+## In each syntax
+
+Builder:
+
+```rust
+Row::new().spacing(8).children(widgets![
+    ConnectButton::new(),
+    AccountChip::new(),
+    NetworkSwitcher::new().chains(vec![ChainId::ETHEREUM, ChainId::evm(137)]),
+])
+```
+
+`ui!`:
+
+```rust
+ui! {
+    Row(spacing: 8, children: [
+        ConnectButton(),
+        AccountChip(),
+        NetworkSwitcher(chains: vec![ChainId::ETHEREUM, ChainId::evm(137)]),
+    ])
+}
+```
+
+`rsx!`:
+
+```rust
+rsx! {
+    <View>
+        <ConnectButton />
+        <AccountChip />
+        <NetworkSwitcher chains={vec![ChainId::ETHEREUM, ChainId::evm(137)]} />
+    </View>
+}
+```
+
+## Variants
+
+Each widget takes a `variant`:
+
+| Variant | Looks |
+|---|---|
+| `Web3Variant::Filled` (the default) | The accent colour behind the text. |
+| `Web3Variant::Outlined` | An accent border and text, no fill. |
+| `Web3Variant::Compact` | Filled and smaller, for toolbars and lists. |
+
+```rust
+ui! {
+    Column(spacing: 8, children: [
+        ConnectButton(variant: Web3Variant::Filled),
+        ConnectButton(variant: Web3Variant::Outlined),
+        ConnectButton(variant: Web3Variant::Compact),
+    ])
+}
+```
+
+In a `NetworkSwitcher` the current network is always filled and the
+others outlined; `Compact` makes them smaller.
+
+## Themes
+
+The colours, corner radius and text size come from a `Web3Theme`:
+`Web3Theme::light()` (the default) or `Web3Theme::dark()`, changed with
+its builder methods. Give one to a part of the app with
+`provide_web3_theme`:
+
+```rust
+#[component]
+fn Toolbar() -> Widget {
+    provide_web3_theme(Web3Theme::dark().accent(Color::hex("#10B981")).radius(8.0));
+    ui! { Row(spacing: 8, children: [AccountChip(), ConnectButton(variant: Web3Variant::Compact)]) }
+}
+```
