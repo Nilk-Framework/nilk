@@ -37,7 +37,6 @@ class NilkActivity : Activity() {
         savedInstanceState?.getByteArray(STATE_KEY)?.let { saved ->
             NilkEvents.inRust { nativeRestoreState(saved) }
         }
-        NilkEvents.batched = !intent.getBooleanExtra(LEGACY_BRIDGE, false)
         NilkEvents.inRust {
             nativeStart(this, m.widthPixels / m.density, m.heightPixels / m.density, m.density)
         }
@@ -270,8 +269,6 @@ class NilkActivity : Activity() {
 
     private companion object {
         const val STATE_KEY = "dev.nilk.state"
-        /** Launch extra: one JNI call per change and per event (to compare). */
-        const val LEGACY_BRIDGE = "dev.nilk.legacyBridge"
         // As `AppState` in Rust.
         const val APP_ACTIVE = 0
         const val APP_INACTIVE = 1

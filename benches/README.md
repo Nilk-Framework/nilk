@@ -63,14 +63,10 @@ Android, with the device awake and unlocked:
 ```sh
 benches/run-android.py --out benches/results/android.md
 benches/run-android.py --only ticker,chat --seconds 20     # a subset
-benches/run-android.py --skip-build --legacy-bridge        # one JNI call per change
 ```
 
-`--legacy-bridge` launches the app with the `dev.nilk.legacyBridge` extra,
-which switches the Android backend back to one JNI call per change and per
-event, so the two bridges can be compared on the same build. On the host,
-`NILK_DIRECT_OPS=1` makes `nilk-test` call the mock backend directly
-instead of through a command buffer.
+On the host, `NILK_DIRECT_OPS=1` makes `nilk-test` call the mock backend
+directly instead of through a command buffer.
 
 The script builds a release APK and installs it. Then for each scenario and
 syntax it:

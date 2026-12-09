@@ -15,10 +15,12 @@ JNI call with a direct `ByteBuffer`, decoded in Kotlin
 - **iOS is unchanged.** `nilk-ios` already calls UIKit directly from Rust
   through objc2, in-process, so there is no bridge to batch.
 
-The old path is still in the build, behind a switch, to compare on the
-same APK: the `dev.nilk.legacyBridge` launch extra
-(`run-android.py --legacy-bridge`). On the host, `NILK_DIRECT_OPS=1`
-calls the mock backend directly instead of through a buffer.
+While Stage 1 was measured, the old path was still in the build behind a
+switch (a `dev.nilk.legacyBridge` launch extra), so the two could be
+compared on the same APK; the device numbers below come from that build.
+Once proven, the switch and the old per-call bridge were removed. On the
+host, `NILK_DIRECT_OPS=1` still calls the mock backend directly instead
+of through a buffer.
 
 Compared against `baseline.md` (Stage 0) and, on the device, against the
 legacy bridge in the same build.
@@ -135,9 +137,12 @@ run-to-run noise.
 ### Memory and size
 
 Steady RSS 140–160 MB and peak 200–230 MB, as in the baseline, with either
-bridge. APK 2,536 → 2,613 KB (+3.0%) and `libnilk_bench.so` 1,861 →
-1,922 KB (+3.3%) since the baseline: the command buffer encoder and the
-Kotlin decoder, with the legacy per-call bridge still built in.
+bridge. With the legacy bridge still built in, the APK grew 2,536 → 2,613 KB
+(+3.0%) and `libnilk_bench.so` 1,861 → 1,922 KB (+3.3%) since the
+baseline: the command buffer encoder and the Kotlin decoder, on top of
+the per-call bridge. With the per-call bridge removed
+(the merged state), the APK is 2,532 KB (−0.2% vs baseline) and
+`libnilk_bench.so` 1,841 KB (−1.1%).
 
 ## What Stage 1 shows
 
@@ -165,5 +170,5 @@ Kotlin decoder, with the legacy per-call bridge still built in.
   across syntaxes and runs with either bridge, overlapping completely.
 - **Host time**: faster or within noise in every scenario.
 - **Not measured: iOS**, which needs a Mac.
-- **Size:** +3.3% for the `.so`. Removing the legacy bridge once the
-  switch is no longer needed removes the per-call JNI code.
+- **Size:** with the legacy bridge removed, the APK and `.so` are slightly
+  smaller than the baseline (2,532 vs 2,536 KB; 1,841 vs 1,861 KB).

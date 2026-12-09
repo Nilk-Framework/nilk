@@ -3,7 +3,7 @@
 results as Markdown.
 
     benches/run-android.py [--device SERIAL] [--runs N] [--seconds S]
-                           [--skip-build] [--skip-install] [--legacy-bridge]
+                           [--skip-build] [--skip-install]
                            [--only SCENARIO,...] [--out FILE]
 
 Needs adb, and a device that is awake and unlocked; the script keeps the
@@ -21,10 +21,6 @@ What it measures, per scenario and syntax:
     the per-second median of ticks, flushes, flush time, renders, native
     calls and bytes, UI-thread and process CPU; peak and steady memory.
 - the size of the app's .so and of the APK.
-
---legacy-bridge launches the app with the `dev.nilk.legacyBridge` extra:
-one JNI call per backend operation instead of one command buffer per
-flush, to compare the two on the same build.
 
 Device numbers vary from run to run; each row says how many runs it is a
 median of. Compare stages only with the same device, build and settings.
@@ -105,11 +101,8 @@ class Device:
                 return
         sys.exit("The phone stayed in landscape: results would not be comparable.")
 
-    legacy_bridge = False
-
     def open(self, url, wait=False):
-        extra = " --ez dev.nilk.legacyBridge true" if self.legacy_bridge else ""
-        cmd = f"am start {'-W ' if wait else ''}-S -a android.intent.action.VIEW -d {url}{extra} -n {ACTIVITY}"
+        cmd = f"am start {'-W ' if wait else ''}-S -a android.intent.action.VIEW -d {url} -n {ACTIVITY}"
         return self.shell(cmd)
 
 
@@ -230,14 +223,11 @@ def main():
     p.add_argument("--skip-build", action="store_true")
     p.add_argument("--skip-install", action="store_true",
                    help="the APK is already installed (MIUI asks on the phone for each install)")
-    p.add_argument("--legacy-bridge", action="store_true",
-                   help="one JNI call per operation instead of command buffers")
     p.add_argument("--only", help="comma-separated scenarios")
     p.add_argument("--out", type=Path, help="Markdown file (default: print)")
     a = p.parse_args()
 
     device = Device(a.device)
-    device.legacy_bridge = a.legacy_bridge
     device.check_unlocked()
     if not a.skip_build:
         build(device)
@@ -258,8 +248,7 @@ def main():
     }
     out = [
         f"Device: {info['name']} ({info['model']}, {info['soc']}), Android {info['android']}, {info['abi']}. "
-        f"Display {fmt(info['hz'])} Hz, portrait. Commit {info['commit']}, release build, {info['date']}. "
-        f"Bridge: {'legacy (one JNI call per operation)' if a.legacy_bridge else 'command buffers'}.",
+        f"Display {fmt(info['hz'])} Hz, portrait. Commit {info['commit']}, release build, {info['date']}.",
         "",
     ]
 

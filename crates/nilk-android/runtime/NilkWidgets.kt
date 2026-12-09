@@ -44,8 +44,7 @@ import kotlin.math.roundToInt
  *
  * Events are queued and cross to Rust together, in one `nativeEvents`
  * call per looper turn (and before each flush); text events go at once,
- * with whatever is queued before them. With the legacy bridge each event
- * is its own `nativeEvent` call.
+ * with whatever is queued before them.
  *
  * An event raised while Rust is running (a view reacting to a change Rust
  * just made) waits for the next turn, so calls into Rust never nest.
@@ -82,9 +81,6 @@ object NilkEvents {
     fun enter() { busy++ }
     fun leave() { busy-- }
 
-    /** False: one JNI call per event (the `dev.nilk.legacyBridge` extra). */
-    @JvmField var batched = true
-
     /**
      * The queued events, as `nativeEvents` reads them: per event the node
      * (8 bytes), kind (4), a..d (4 floats), and the text's UTF-8 length
@@ -107,14 +103,6 @@ object NilkEvents {
         node: Long, kind: Int,
         a: Float = 0f, b: Float = 0f, c: Float = 0f, d: Float = 0f, text: String? = null,
     ) {
-        if (!batched) {
-            if (busy > 0) {
-                main.post { send(node, kind, a, b, c, d, text) }
-                return
-            }
-            inRust { nativeEvent(node, kind, a, b, c, d, text) }
-            return
-        }
         val utf8 = text?.toByteArray(Charsets.UTF_8)
         val size = 8 + 4 + 16 + 4 + (utf8?.size ?: 0)
         if (queue.remaining() < size) {
@@ -152,10 +140,6 @@ object NilkEvents {
         queued = 0
         inRust { nativeEvents(batch, batch.position(), count) }
     }
-
-    @JvmStatic
-    private external fun nativeEvent(
-        node: Long, kind: Int, a: Float, b: Float, c: Float, d: Float, text: String?)
 
     @JvmStatic
     private external fun nativeEvents(events: ByteBuffer, length: Int, count: Int)
