@@ -50,8 +50,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use jni::JNIEnv;
-use jni::objects::{GlobalRef, JObject, JString, JValue};
+use jni::objects::{
+    GlobalRef, JByteBuffer, JClass, JLongArray, JObject, JStaticMethodID, JString, JValue,
+};
+use jni::signature::{Primitive, ReturnType};
 use jni::sys::{jfloat, jint, jlong};
+use nilk_core::commands::CommandBuffer;
 use nilk_core::{
     Backend, BoxDecoration, BoxShape, DragEvent, EdgeInsets, Event, EventKind, FontStyle, NodeId,
     NodeKind, Offset, PressEvent, PropValue, Rect, ScrollEvent, Size, StyleProp, TapEvent,
@@ -235,6 +239,19 @@ macro_rules! export_app {
         ) {
             $crate::on_event(env, node, kind, [a, b, c, d], text);
         }
+
+        // Kotlin `external fun nativeEvents(events: ByteBuffer, length: Int,
+        // count: Int)`.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_nilk_NilkEvents_nativeEvents<'local>(
+            env: $crate::jni::JNIEnv<'local>,
+            _class: $crate::jni::objects::JClass<'local>,
+            events: $crate::jni::objects::JByteBuffer<'local>,
+            length: $crate::jni::sys::jint,
+            count: $crate::jni::sys::jint,
+        ) {
+            $crate::on_events(env, events, length, count);
+        }
     };
 }
 
@@ -243,8 +260,79 @@ const LOG_TAG: &str = "nilk";
 /// Per-Activity state. Lives only on the UI thread.
 struct State {
     activity: GlobalRef,
+    /// The views, for the per-call bridge (`legacy`); with command buffers
+    /// they live in `NilkCommands` instead.
     nodes: HashMap<NodeId, GlobalRef>,
     dom: VirtualDom,
+    /// Changes not yet sent, and the prop names `NilkCommands` knows.
+    commands: CommandBuffer,
+    /// The per-call bridge: one JNI call per change, as before command
+    /// buffers. Chosen at launch with the intent extra
+    /// [`LEGACY_BRIDGE_EXTRA`], to compare the two; to be removed.
+    legacy: bool,
+    jni: Jni,
+}
+
+/// The intent extra (boolean) that selects the per-call bridge.
+const LEGACY_BRIDGE_EXTRA: &str = "dev.nilk.legacyBridge";
+
+/// Classes and method ids of the calls made on every flush, looked up once
+/// (`find_class` must run on the UI thread, which has the app's class
+/// loader).
+struct Jni {
+    commands: GlobalRef,
+    apply: JStaticMethodID,
+    measure_texts: JStaticMethodID,
+    measure_node: JStaticMethodID,
+    screen_insets: JStaticMethodID,
+    reset: JStaticMethodID,
+}
+
+impl Jni {
+    fn new(env: &mut JNIEnv<'_>) -> jni::errors::Result<Jni> {
+        let class = env.find_class("dev/nilk/NilkCommands")?;
+        Ok(Jni {
+            apply: env.get_static_method_id(
+                &class,
+                "apply",
+                "(Ldev/nilk/NilkActivity;Ljava/nio/ByteBuffer;I)V",
+            )?,
+            measure_texts: env.get_static_method_id(
+                &class,
+                "measureTexts",
+                "(Landroid/content/Context;Ljava/nio/ByteBuffer;II)[J",
+            )?,
+            measure_node: env.get_static_method_id(&class, "measureNode", "(JF)J")?,
+            screen_insets: env.get_static_method_id(&class, "screenInsets", "(JFF)[F")?,
+            reset: env.get_static_method_id(&class, "reset", "()V")?,
+            commands: env.new_global_ref(class)?,
+        })
+    }
+
+    fn class(&self) -> &JClass<'static> {
+        <&JClass>::from(self.commands.as_obj())
+    }
+}
+
+/// Whether the activity was launched with [`LEGACY_BRIDGE_EXTRA`].
+fn launched_with_legacy_bridge(env: &mut JNIEnv<'_>, activity: &JObject<'_>) -> bool {
+    let read = env.with_local_frame(8, |env| -> jni::errors::Result<bool> {
+        let intent = env
+            .call_method(activity, "getIntent", "()Landroid/content/Intent;", &[])?
+            .l()?;
+        if intent.is_null() {
+            return Ok(false);
+        }
+        let name = env.new_string(LEGACY_BRIDGE_EXTRA)?;
+        env.call_method(
+            &intent,
+            "getBooleanExtra",
+            "(Ljava/lang/String;Z)Z",
+            &[JValue::Object(&name), JValue::Bool(0)],
+        )?
+        .z()
+    });
+    check(env, read, "getBooleanExtra")
 }
 
 thread_local! {
@@ -278,11 +366,7 @@ fn init_logging() {
 }
 
 /// Runs `f` with the state and a backend for this call's `JNIEnv`.
-fn with_state(
-    env: &mut JNIEnv<'_>,
-    what: &str,
-    f: impl FnOnce(&mut VirtualDom, &mut AndroidBackend<'_, '_>),
-) {
+fn with_state(env: &mut JNIEnv<'_>, what: &str, f: impl FnOnce(&mut VirtualDom, &mut dyn Backend)) {
     STATE.with(|cell| {
         // Entry points are only called from the UI thread's event loop,
         // never from inside each other, so this borrow never overlaps
@@ -294,6 +378,9 @@ fn with_state(
             activity,
             nodes,
             dom,
+            commands,
+            legacy,
+            jni,
         }) = guard.as_mut()
         else {
             log::warn!("{what} after nativeStop; ignoring");
@@ -303,8 +390,17 @@ fn with_state(
             env,
             activity,
             nodes,
+            jni,
+            legacy: *legacy,
         };
-        f(dom, &mut backend);
+        if *legacy {
+            f(dom, &mut backend);
+        } else {
+            // Every change of this call goes out in one JNI call.
+            let mut batched = commands.batch(&mut backend);
+            f(dom, &mut batched);
+            batched.flush();
+        }
     });
 }
 
@@ -338,6 +434,17 @@ pub fn start(
         STATE.with_borrow_mut(|s| *s = None);
 
         install_plugin_hub(&mut env);
+        let legacy = launched_with_legacy_bridge(&mut env, &activity);
+        log::info!(
+            "bridge: {}",
+            if legacy {
+                "one JNI call per change (legacy)"
+            } else {
+                "command buffers"
+            }
+        );
+        let jni = Jni::new(&mut env);
+        let jni = check(&mut env, jni, "NilkCommands method ids");
         let activity = env.new_global_ref(&activity);
         let activity = check(&mut env, activity, "new_global_ref(activity)");
         STATE.with_borrow_mut(|s| {
@@ -345,6 +452,9 @@ pub fn start(
                 activity,
                 nodes: HashMap::new(),
                 dom: VirtualDom::new(root),
+                commands: CommandBuffer::new(),
+                legacy,
+                jni,
             })
         });
         with_state(&mut env, "nativeStart", |dom, b| {
@@ -444,6 +554,17 @@ pub fn stop(mut env: JNIEnv<'_>) {
         let state = STATE.with_borrow_mut(Option::take);
         if let Some(state) = state {
             log::info!("nativeStop: {} view references left", state.nodes.len());
+            // Let go of the views `NilkCommands` holds for this activity.
+            // SAFETY: `reset` is `()V`, looked up on this class.
+            let reset = unsafe {
+                env.call_static_method_unchecked(
+                    state.jni.class(),
+                    state.jni.reset,
+                    ReturnType::Primitive(Primitive::Void),
+                    &[],
+                )
+            };
+            check(&mut env, reset, "NilkCommands.reset");
         }
     });
 }
@@ -752,11 +873,59 @@ pub fn on_event(mut env: JNIEnv<'_>, node: jlong, kind: jint, abcd: [f32; 4], te
     });
 }
 
+/// The events `NilkEvents` queued (its `queue` documents the layout),
+/// handled in order; their changes go out together.
+#[doc(hidden)]
+pub fn on_events(mut env: JNIEnv<'_>, events: JByteBuffer<'_>, length: jint, count: jint) {
+    nilk_core::ffi_guard("nativeEvents", (), || {
+        debug_assert_main_thread(&mut env);
+        let address = env.get_direct_buffer_address(&events);
+        let address = check(&mut env, address, "get_direct_buffer_address(events)");
+        let length = usize::try_from(length).unwrap_or(0);
+        if address.is_null() || length == 0 {
+            return;
+        }
+        // SAFETY: `NilkEvents.drain` passes a direct buffer holding at
+        // least `length` bytes and writes nothing to it until this call
+        // returns (new events go to its other buffer); the slice is not
+        // used after the decoding below.
+        let bytes = unsafe { std::slice::from_raw_parts(address.cast_const(), length) };
+        let decoded = decode_events(bytes, count);
+        with_state(&mut env, "nativeEvents", |dom, b| {
+            for (node, event) in decoded {
+                dom.handle_event(b, node, event);
+            }
+        });
+    });
+}
+
+/// The events of a `nativeEvents` batch that Nilk knows.
+fn decode_events(bytes: &[u8], count: jint) -> Vec<(NodeId, Event)> {
+    let count = usize::try_from(count).unwrap_or(0);
+    let raw = nilk_core::commands::decode_events(bytes, count);
+    if raw.len() < count {
+        log::warn!("malformed event batch");
+    }
+    raw.into_iter()
+        .filter_map(|e| match decode_event(e.kind, e.abcd, e.text) {
+            Some(event) => Some((e.node, event)),
+            None => {
+                log::warn!("unknown native event kind {}", e.kind);
+                None
+            }
+        })
+        .collect()
+}
+
 /// [`Backend`] over JNI, constructed per call around that call's `JNIEnv`.
 struct AndroidBackend<'a, 'local> {
     env: &'a mut JNIEnv<'local>,
     activity: &'a GlobalRef,
     nodes: &'a mut HashMap<NodeId, GlobalRef>,
+    jni: &'a Jni,
+    /// One JNI call per change; otherwise changes arrive in
+    /// `apply_commands` and the views live in `NilkCommands`.
+    legacy: bool,
 }
 
 const NILK_VIEW: &str = "dev/nilk/NilkView";
@@ -969,6 +1138,39 @@ fn op(args: std::fmt::Arguments<'_>) {
 }
 
 impl Backend for AndroidBackend<'_, '_> {
+    /// One JNI call: `NilkCommands.apply` reads the buffer in place.
+    fn apply_commands(&mut self, commands: &[u8]) {
+        if commands.is_empty() {
+            return;
+        }
+        let (jni, activity) = (self.jni, self.activity.clone());
+        nilk_core::stats::native_bytes(commands.len());
+        self.frame("applyCommands", |env| {
+            // SAFETY: the buffer views `commands`, which outlives this
+            // call; `NilkCommands.apply` reads it during the call only and
+            // never writes to it or keeps it.
+            let buffer = unsafe {
+                env.new_direct_byte_buffer(commands.as_ptr().cast_mut(), commands.len())
+            }?;
+            // SAFETY: `apply` is `(Ldev/nilk/NilkActivity;Ljava/nio/ByteBuffer;I)V`,
+            // looked up on this class; the arguments are the activity, a
+            // ByteBuffer and an int.
+            unsafe {
+                env.call_static_method_unchecked(
+                    jni.class(),
+                    jni.apply,
+                    ReturnType::Primitive(Primitive::Void),
+                    &[
+                        JValue::Object(activity.as_obj()).as_jni(),
+                        JValue::Object(&buffer).as_jni(),
+                        JValue::Int(commands.len() as jint).as_jni(),
+                    ],
+                )
+            }?;
+            Ok(())
+        });
+    }
+
     fn create_node(&mut self, id: NodeId, kind: NodeKind) {
         op(format_args!("create {id} {kind:?}"));
         let code = match kind {
@@ -1170,7 +1372,69 @@ impl Backend for AndroidBackend<'_, '_> {
         });
     }
 
+    fn measure_texts(&mut self, texts: &[(&TextLayout, Option<f32>)]) -> Vec<Size> {
+        if self.legacy || texts.len() < 2 {
+            return texts
+                .iter()
+                .map(|(t, w)| self.measure_text(t, *w))
+                .collect();
+        }
+        let bytes = nilk_core::commands::encode_texts(texts);
+        nilk_core::stats::native_bytes(bytes.len());
+        let (jni, activity) = (self.jni, self.activity.clone());
+        let packed = self.frame("measureTexts", |env| {
+            // SAFETY: the buffer views `bytes`, which outlives this call;
+            // `NilkCommands.measureTexts` reads it during the call only and
+            // never writes to it or keeps it.
+            let buffer =
+                unsafe { env.new_direct_byte_buffer(bytes.as_ptr().cast_mut(), bytes.len()) }?;
+            // SAFETY: `measureTexts` is
+            // `(Landroid/content/Context;Ljava/nio/ByteBuffer;II)[J`, looked
+            // up on this class; the arguments are the activity (a Context),
+            // a ByteBuffer and two ints.
+            let sizes = unsafe {
+                env.call_static_method_unchecked(
+                    jni.class(),
+                    jni.measure_texts,
+                    ReturnType::Array,
+                    &[
+                        JValue::Object(activity.as_obj()).as_jni(),
+                        JValue::Object(&buffer).as_jni(),
+                        JValue::Int(bytes.len() as jint).as_jni(),
+                        JValue::Int(texts.len() as jint).as_jni(),
+                    ],
+                )
+            }?
+            .l()?;
+            let sizes = JLongArray::from(sizes);
+            let mut out = vec![0; texts.len()];
+            env.get_long_array_region(&sizes, 0, &mut out)?;
+            Ok(out)
+        });
+        packed.into_iter().map(unpack_size).collect()
+    }
+
     fn measure_node(&mut self, node: NodeId, max_width: Option<f32>) -> Size {
+        if !self.legacy {
+            let jni = self.jni;
+            let packed = self.frame("measureNode", |env| {
+                // SAFETY: `measureNode` is `(JF)J`, looked up on this class;
+                // the arguments are a long and a float.
+                unsafe {
+                    env.call_static_method_unchecked(
+                        jni.class(),
+                        jni.measure_node,
+                        ReturnType::Primitive(Primitive::Long),
+                        &[
+                            JValue::Long(node.0 as jlong).as_jni(),
+                            max_width_arg(max_width).as_jni(),
+                        ],
+                    )
+                }?
+                .j()
+            });
+            return unpack_size(packed);
+        }
         let view = self.view(node);
         let packed = self.frame("measure", |env| {
             env.call_static_method(
@@ -1341,8 +1605,33 @@ impl Backend for AndroidBackend<'_, '_> {
     }
 
     fn screen_insets(&mut self, screen: NodeId) -> EdgeInsets {
-        let view = self.view(screen);
         let [_, top, _, bottom] = SAFE_AREA.get();
+        if !self.legacy {
+            let jni = self.jni;
+            let insets = self.frame("screenInsets", |env| {
+                // SAFETY: `screenInsets` is `(JFF)[F`, looked up on this
+                // class; the arguments are a long and two floats.
+                let array = unsafe {
+                    env.call_static_method_unchecked(
+                        jni.class(),
+                        jni.screen_insets,
+                        ReturnType::Array,
+                        &[
+                            JValue::Long(screen.0 as jlong).as_jni(),
+                            JValue::Float(top).as_jni(),
+                            JValue::Float(bottom).as_jni(),
+                        ],
+                    )
+                }?
+                .l()?;
+                let mut out = [0.0f32; 4];
+                env.get_float_array_region(jni::objects::JFloatArray::from(array), 0, &mut out)?;
+                Ok(out)
+            });
+            let [l, t, r, b] = insets;
+            return EdgeInsets::only(l, t, r, b);
+        }
+        let view = self.view(screen);
         let insets = self.frame("screenInsets", |env| {
             let array = env
                 .call_static_method(

@@ -28,6 +28,8 @@ import android.widget.ScrollView
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 import kotlin.math.hypot
@@ -40,8 +42,13 @@ import kotlin.math.roundToInt
  * match `EVENT_*` in `nilk-android`; what `a`..`d` and `text` carry
  * depends on the kind (see [send]'s callers).
  *
+ * Events are queued and cross to Rust together, in one `nativeEvents`
+ * call per looper turn (and before each flush); text events go at once,
+ * with whatever is queued before them. With the legacy bridge each event
+ * is its own `nativeEvent` call.
+ *
  * An event raised while Rust is running (a view reacting to a change Rust
- * just made) is posted instead of sent, so calls into Rust never nest.
+ * just made) waits for the next turn, so calls into Rust never nest.
  */
 object NilkEvents {
     const val PRESS = 0
@@ -75,20 +82,83 @@ object NilkEvents {
     fun enter() { busy++ }
     fun leave() { busy-- }
 
+    /** False: one JNI call per event (the `dev.nilk.legacyBridge` extra). */
+    @JvmField var batched = true
+
+    /**
+     * The queued events, as `nativeEvents` reads them: per event the node
+     * (8 bytes), kind (4), a..d (4 floats), and the text's UTF-8 length
+     * (4; -1: none) and bytes. Little-endian. Rust reads [spare] (the last
+     * batch) while new events go to [queue].
+     */
+    private var queue = newBuffer(4096)
+    private var spare = newBuffer(4096)
+    private var queued = 0
+    private var drainPosted = false
+    private val drainTask = Runnable {
+        drainPosted = false
+        drain()
+    }
+
+    private fun newBuffer(size: Int): ByteBuffer =
+        ByteBuffer.allocateDirect(size).order(ByteOrder.LITTLE_ENDIAN)
+
     fun send(
         node: Long, kind: Int,
         a: Float = 0f, b: Float = 0f, c: Float = 0f, d: Float = 0f, text: String? = null,
     ) {
-        if (busy > 0) {
-            main.post { send(node, kind, a, b, c, d, text) }
+        if (!batched) {
+            if (busy > 0) {
+                main.post { send(node, kind, a, b, c, d, text) }
+                return
+            }
+            inRust { nativeEvent(node, kind, a, b, c, d, text) }
             return
         }
-        inRust { nativeEvent(node, kind, a, b, c, d, text) }
+        val utf8 = text?.toByteArray(Charsets.UTF_8)
+        val size = 8 + 4 + 16 + 4 + (utf8?.size ?: 0)
+        if (queue.remaining() < size) {
+            val bigger = newBuffer(maxOf(2 * queue.capacity(), queue.position() + size))
+            queue.flip()
+            bigger.put(queue)
+            queue = bigger
+        }
+        queue.putLong(node).putInt(kind).putFloat(a).putFloat(b).putFloat(c).putFloat(d)
+        if (utf8 == null) queue.putInt(-1) else queue.putInt(utf8.size).put(utf8)
+        queued++
+        if ((kind == TEXT_CHANGED || kind == TEXT_SUBMITTED) && busy == 0) {
+            drain()
+        } else if (!drainPosted) {
+            drainPosted = true
+            main.post(drainTask)
+        }
+    }
+
+    /** Sends the queued events, if any, to Rust in one call. */
+    fun drain() {
+        if (queued == 0) return
+        if (busy > 0) {
+            if (!drainPosted) {
+                drainPosted = true
+                main.post(drainTask)
+            }
+            return
+        }
+        val batch = queue
+        val count = queued
+        queue = spare
+        queue.clear()
+        spare = batch
+        queued = 0
+        inRust { nativeEvents(batch, batch.position(), count) }
     }
 
     @JvmStatic
     private external fun nativeEvent(
         node: Long, kind: Int, a: Float, b: Float, c: Float, d: Float, text: String?)
+
+    @JvmStatic
+    private external fun nativeEvents(events: ByteBuffer, length: Int, count: Int)
 }
 
 /** Creates and updates the native views Rust asks for (`NodeKind`s). */

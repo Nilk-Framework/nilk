@@ -143,7 +143,10 @@ pub struct VirtualDom {
     /// Mirror of each native view's children in the backend, in order.
     native_children: HashMap<NodeId, Vec<NodeId>>,
     taffy: TaffyTree<NodeCtx>,
-    text_cache: HashMap<(TextLayout, Option<u32>), Size>,
+    text_cache: TextCache,
+    /// Taffy leaves whose text was set since the last layout: their natural
+    /// sizes are measured together before it.
+    pending_texts: Vec<taffy::NodeId>,
     window: WindowMetrics,
     /// What `use_window` reads.
     window_signal: Signal<WindowMetrics>,
@@ -234,7 +237,8 @@ impl VirtualDom {
                 t.disable_rounding();
                 t
             },
-            text_cache: HashMap::new(),
+            text_cache: TextCache::default(),
+            pending_texts: Vec::new(),
             window: WindowMetrics::default(),
             window_signal,
             dirty_native: BTreeSet::new(),
@@ -1008,14 +1012,18 @@ impl VirtualDom {
     /// differ from the last ones sent.
     fn layout(&mut self, b: &mut dyn Backend) {
         if !self.layout_dirty {
+            self.pending_texts.clear();
             return;
         }
         self.layout_dirty = false;
         let Some(root) = self.root_node else {
+            self.pending_texts.clear();
             return;
         };
         let started = crate::stats::start();
         crate::stats::count!(LAYOUTS);
+        prefetch_texts(b, &mut self.text_cache, &self.taffy, &self.pending_texts);
+        self.pending_texts.clear();
         let root_taffy = self.nodes[&root].taffy;
         let available = taffy::Size {
             width: AvailableSpace::Definite(self.window.size.width),
@@ -1164,9 +1172,14 @@ impl VirtualDom {
         let style = taffy::Style::default();
         let taffy = match e.measure {
             Measure::None => self.taffy.new_leaf(style),
-            Measure::Text => self
-                .taffy
-                .new_leaf_with_context(style, NodeCtx::Text(e.text.clone().unwrap_or_default())),
+            Measure::Text => {
+                let ctx = NodeCtx::Text(e.text.clone().unwrap_or_default());
+                let leaf = self.taffy.new_leaf_with_context(style, ctx);
+                if let Ok(leaf) = leaf {
+                    self.pending_texts.push(leaf);
+                }
+                leaf
+            }
             Measure::Native => self.taffy.new_leaf_with_context(style, NodeCtx::Native(id)),
             Measure::Intrinsic(size) => self
                 .taffy
@@ -1407,6 +1420,7 @@ impl VirtualDom {
                 if n.measure == Measure::Text {
                     let ctx = NodeCtx::Text(n.text.clone().unwrap_or_default());
                     let _ = self.taffy.set_node_context(data.taffy, Some(ctx));
+                    self.pending_texts.push(data.taffy);
                 }
                 let _ = self.taffy.mark_dirty(data.taffy);
                 self.layout_dirty = true;
@@ -1668,7 +1682,7 @@ fn native_insert(
 /// the backend.
 fn measure(
     b: &mut dyn Backend,
-    cache: &mut HashMap<(TextLayout, Option<u32>), Size>,
+    cache: &mut TextCache,
     ctx: Option<&NodeCtx>,
     known: taffy::Size<Option<f32>>,
     available: taffy::Size<AvailableSpace>,
@@ -1741,26 +1755,113 @@ fn measure(
     }
 }
 
+/// Text sizes by layout and width bucket (`None`: no width limit), looked
+/// up without cloning the layout.
+#[derive(Default)]
+struct TextCache {
+    sizes: HashMap<TextLayout, TextSizes>,
+    /// Sizes held, over every layout.
+    len: usize,
+}
+
+impl TextCache {
+    fn get(&self, text: &TextLayout, bucket: Option<u32>) -> Option<Size> {
+        let sizes = self.sizes.get(text)?;
+        if sizes.first.0 == bucket {
+            return Some(sizes.first.1);
+        }
+        sizes
+            .more
+            .iter()
+            .find(|(b, _)| *b == bucket)
+            .map(|&(_, size)| size)
+    }
+
+    /// Adds a size not cached yet; past [`TEXT_CACHE_LIMIT`] sizes the
+    /// cache starts over.
+    fn insert(&mut self, text: &TextLayout, bucket: Option<u32>, size: Size) {
+        if self.len >= TEXT_CACHE_LIMIT {
+            self.clear();
+        }
+        match self.sizes.get_mut(text) {
+            Some(sizes) => sizes.more.push((bucket, size)),
+            None => {
+                let sizes = TextSizes {
+                    first: (bucket, size),
+                    more: Vec::new(),
+                };
+                self.sizes.insert(text.clone(), sizes);
+            }
+        }
+        self.len += 1;
+    }
+
+    fn clear(&mut self) {
+        self.sizes.clear();
+        self.len = 0;
+    }
+}
+
+/// The sizes of one text by width bucket; most texts have one, which
+/// needs no allocation.
+struct TextSizes {
+    first: (Option<u32>, Size),
+    more: Vec<(Option<u32>, Size)>,
+}
+
+/// Measures the natural size (the first thing layout asks) of the texts of
+/// `leaves` not cached yet, with one backend call.
+fn prefetch_texts(
+    b: &mut dyn Backend,
+    cache: &mut TextCache,
+    taffy: &TaffyTree<NodeCtx>,
+    leaves: &[taffy::NodeId],
+) {
+    if leaves.len() < 2 {
+        // Layout measures it, if anything, with the same one call.
+        return;
+    }
+    let mut seen = HashSet::new();
+    // A leaf removed since is skipped (or, if Taffy reused its id, measured
+    // a little early).
+    let texts: Vec<&TextLayout> = leaves
+        .iter()
+        .filter_map(|&leaf| match taffy.get_node_context(leaf) {
+            Some(NodeCtx::Text(text)) => Some(text),
+            _ => None,
+        })
+        .filter(|text| cache.get(text, None).is_none() && seen.insert(*text))
+        .collect();
+    if texts.len() < 2 {
+        return;
+    }
+    if cache.len + texts.len() > TEXT_CACHE_LIMIT {
+        cache.clear();
+    }
+    let request: Vec<_> = texts.iter().map(|&text| (text, None)).collect();
+    let sizes = b.measure_texts(&request);
+    for (text, size) in texts.into_iter().zip(sizes) {
+        crate::stats::count!(MEASURES);
+        cache.insert(text, None, size);
+    }
+}
+
 /// `text` measured by the backend at most `max_width` wide, cached.
 fn measure_text(
     b: &mut dyn Backend,
-    cache: &mut HashMap<(TextLayout, Option<u32>), Size>,
+    cache: &mut TextCache,
     text: &TextLayout,
     max_width: Option<f32>,
 ) -> Size {
     // Half-pixel buckets: re-measuring for a width that differs by less is
     // pointless.
     let bucket = max_width.map(|w| (w.max(0.0) * 2.0).round() as u32);
-    let key = (text.clone(), bucket);
-    if let Some(size) = cache.get(&key) {
-        return *size;
+    if let Some(size) = cache.get(text, bucket) {
+        return size;
     }
     crate::stats::count!(MEASURES);
     let size = b.measure_text(text, max_width);
-    if cache.len() >= TEXT_CACHE_LIMIT {
-        cache.clear();
-    }
-    cache.insert(key, size);
+    cache.insert(text, bucket, size);
     size
 }
 

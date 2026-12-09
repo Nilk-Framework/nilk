@@ -147,6 +147,16 @@ pub trait Backend {
     /// widest line; the core applies [`TextWidthBasis`](crate::TextWidthBasis)
     /// and `soft_wrap`. Called during layout; results are cached by the core.
     fn measure_text(&mut self, text: &TextLayout, max_width: Option<f32>) -> Size;
+    /// [`measure_text`](Backend::measure_text) for each of `texts`, in
+    /// order. The core asks for the texts of a layout pass at once; a
+    /// backend whose measurements cross to the platform overrides this to
+    /// cross once.
+    fn measure_texts(&mut self, texts: &[(&TextLayout, Option<f32>)]) -> Vec<Size> {
+        texts
+            .iter()
+            .map(|(t, w)| self.measure_text(t, *w))
+            .collect()
+    }
     /// Natural size of a native control (e.g. a button with its label),
     /// at most `max_width` wide.
     fn measure_node(&mut self, node: NodeId, max_width: Option<f32>) -> Size;
@@ -207,6 +217,15 @@ pub trait Backend {
     fn waker(&self) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
         None
     }
+    /// Applies a buffer of commands from a
+    /// [`CommandBuffer`](crate::commands::CommandBuffer): every change of a
+    /// flush, in order. The default decodes the buffer and calls this
+    /// backend's own methods; a platform overrides it to apply the whole
+    /// buffer with one call across its bridge.
+    fn apply_commands(&mut self, commands: &[u8]) {
+        crate::commands::replay(commands, self);
+    }
+
     /// The same as [`waker`](Backend::waker), its former name.
     fn hot_waker(&self) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
         self.waker()
