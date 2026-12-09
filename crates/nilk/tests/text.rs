@@ -211,3 +211,46 @@ fn text_is_identical_in_both_syntaxes() {
         "{ui_log:#?}"
     );
 }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum OneRoute {
+    Only,
+}
+
+#[component]
+fn Rows() -> Widget {
+    Column::new()
+        .children((0..20).map(|i| -> Widget {
+            Row::new()
+                .children(widgets![
+                    Text::new(format!("name {i}")),
+                    Text::new(format!("{i}.00"))
+                ])
+                .into()
+        }))
+        .into()
+}
+
+#[component]
+fn RowsInNavigator() -> Widget {
+    Navigator::new()
+        .initial(OneRoute::Only)
+        .builder(|_: &OneRoute| -> Widget { Rows::new().into() })
+        .into()
+}
+
+/// A navigator (a stack its screen fills) or a stack of fixed size doesn't
+/// measure the texts below it again for its own size: each text is
+/// measured once.
+#[test]
+fn stacks_of_set_size_measure_each_text_once() {
+    let app = TestApp::new(RowsInNavigator::new());
+    assert_eq!(app.backend.text_measures, 40);
+    drop(app);
+
+    let app = TestApp::new(Stack::new().children(widgets![
+        Rows::new(),
+        Positioned::new().top(0).child(Text::new("top"))
+    ]));
+    assert_eq!(app.backend.text_measures, 41);
+}

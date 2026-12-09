@@ -665,6 +665,23 @@ impl LayoutSpec {
                 }
         });
 
+        if let LayoutKind::Stack { .. } = &self.kind {
+            // Along an axis where the stack's size is set (by its parent or
+            // its own), its one track is exactly that size. An automatic
+            // track would fit its children, and finding their min- and
+            // max-content sizes measures every text below (a navigator's
+            // whole screen) two more times per layout.
+            let track = |a: usize| {
+                if fills[a] || self.size(a).is_some() {
+                    vec![minmax(length(0.0), fr(1.0))]
+                } else {
+                    Vec::new()
+                }
+            };
+            s.grid_template_columns = track(0);
+            s.grid_template_rows = track(1);
+        }
+
         match parent.map(|p| &p.kind) {
             Some(LayoutKind::Flex { axis, .. }) => {
                 let main = main_index(*axis);

@@ -11,6 +11,7 @@
 mod arena;
 mod backend;
 pub mod commands;
+pub mod debug;
 mod decoration;
 mod guard;
 mod hooks;
