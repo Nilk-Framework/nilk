@@ -39,7 +39,7 @@ body:
     attributes:
       label: Nilk version
       description: The crate version, or the commit if you build from the repo.
-      placeholder: 0.0.11
+      placeholder: 0.0.12
     validations:
       required: true
   - type: input

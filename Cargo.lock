@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-nilk"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "anyhow",
  "clap",
@@ -2140,7 +2140,7 @@ dependencies = [
 
 [[package]]
 name = "nilk"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "log",
  "nilk-core",
@@ -2153,7 +2153,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-android"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "android_logger",
  "jni 0.21.1",
@@ -2163,7 +2163,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-bench"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -2174,7 +2174,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-benchmarks"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "criterion",
  "nilk",
@@ -2184,7 +2184,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-clipboard"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-test",
@@ -2193,7 +2193,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-core"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "ciborium",
  "log",
@@ -2206,7 +2206,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-counter"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -2216,7 +2216,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-device-info"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-test",
@@ -2225,7 +2225,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-evm"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -2239,7 +2239,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-feed"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -2249,7 +2249,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-haptics"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-test",
@@ -2258,7 +2258,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-hello"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -2267,7 +2267,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-hot"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "serde",
  "serde_json",
@@ -2275,7 +2275,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-http"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-test",
@@ -2288,7 +2288,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-image-picker"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-test",
@@ -2297,7 +2297,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-ios"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "dispatch2",
  "log",
@@ -2313,7 +2313,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-login"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -2323,7 +2323,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-macros"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk-hot",
  "nilk-syntax",
@@ -2335,7 +2335,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-notes"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -2345,7 +2345,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-notifications"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-test",
@@ -2354,7 +2354,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-permissions"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-test",
@@ -2363,7 +2363,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-plugins-demo"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -2385,7 +2385,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-secure-storage"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-test",
@@ -2394,7 +2394,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-share"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-test",
@@ -2403,7 +2403,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-solana"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "base64",
  "curve25519-dalek",
@@ -2418,7 +2418,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-stellar"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "base64",
  "nilk",
@@ -2431,7 +2431,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-storage"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-test",
@@ -2440,7 +2440,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-syntax"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk-hot",
  "proc-macro2",
@@ -2450,7 +2450,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-test"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "ciborium",
  "nilk-core",
@@ -2459,7 +2459,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-todo"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-android",
@@ -2469,7 +2469,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-url-launcher"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-test",
@@ -2478,7 +2478,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-walletconnect"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-test",
@@ -2490,7 +2490,7 @@ dependencies = [
 
 [[package]]
 name = "nilk-web3"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nilk",
  "nilk-http",

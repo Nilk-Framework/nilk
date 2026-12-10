@@ -38,7 +38,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.11"
+version = "0.0.12"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -48,26 +48,26 @@ keywords = ["mobile", "ui", "android", "ios", "native"]
 categories = ["gui"]
 
 [workspace.dependencies]
-nilk-core = { path = "crates/nilk-core", version = "0.0.11" }
-nilk-android = { path = "crates/nilk-android", version = "0.0.11" }
-nilk-ios = { path = "crates/nilk-ios", version = "0.0.11" }
-nilk-syntax = { path = "crates/nilk-syntax", version = "0.0.11" }
-nilk-hot = { path = "crates/nilk-hot", version = "0.0.11" }
-nilk-test = { path = "crates/nilk-test", version = "0.0.11" }
-nilk-macros = { path = "crates/nilk-macros", version = "0.0.11" }
-nilk = { path = "crates/nilk", version = "0.0.11" }
-nilk-storage = { path = "plugins/storage", version = "0.0.11" }
-nilk-http = { path = "plugins/http", version = "0.0.11" }
-nilk-device-info = { path = "plugins/device-info", version = "0.0.11" }
-nilk-clipboard = { path = "plugins/clipboard", version = "0.0.11" }
-nilk-haptics = { path = "plugins/haptics", version = "0.0.11" }
-nilk-url-launcher = { path = "plugins/url-launcher", version = "0.0.11" }
-nilk-permissions = { path = "plugins/permissions", version = "0.0.11" }
-nilk-secure-storage = { path = "plugins/secure-storage", version = "0.0.11" }
-nilk-image-picker = { path = "plugins/image-picker", version = "0.0.11" }
-nilk-notifications = { path = "plugins/notifications", version = "0.0.11" }
-nilk-share = { path = "plugins/share", version = "0.0.11" }
-nilk-web3 = { path = "plugins/web3", version = "0.0.11" }
+nilk-core = { path = "crates/nilk-core", version = "0.0.12" }
+nilk-android = { path = "crates/nilk-android", version = "0.0.12" }
+nilk-ios = { path = "crates/nilk-ios", version = "0.0.12" }
+nilk-syntax = { path = "crates/nilk-syntax", version = "0.0.12" }
+nilk-hot = { path = "crates/nilk-hot", version = "0.0.12" }
+nilk-test = { path = "crates/nilk-test", version = "0.0.12" }
+nilk-macros = { path = "crates/nilk-macros", version = "0.0.12" }
+nilk = { path = "crates/nilk", version = "0.0.12" }
+nilk-storage = { path = "plugins/storage", version = "0.0.12" }
+nilk-http = { path = "plugins/http", version = "0.0.12" }
+nilk-device-info = { path = "plugins/device-info", version = "0.0.12" }
+nilk-clipboard = { path = "plugins/clipboard", version = "0.0.12" }
+nilk-haptics = { path = "plugins/haptics", version = "0.0.12" }
+nilk-url-launcher = { path = "plugins/url-launcher", version = "0.0.12" }
+nilk-permissions = { path = "plugins/permissions", version = "0.0.12" }
+nilk-secure-storage = { path = "plugins/secure-storage", version = "0.0.12" }
+nilk-image-picker = { path = "plugins/image-picker", version = "0.0.12" }
+nilk-notifications = { path = "plugins/notifications", version = "0.0.12" }
+nilk-share = { path = "plugins/share", version = "0.0.12" }
+nilk-web3 = { path = "plugins/web3", version = "0.0.12" }
 
 log = "0.4.35"
 serde = "1.0.229"

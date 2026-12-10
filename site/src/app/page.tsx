@@ -44,12 +44,12 @@ const FEATURES = [
   },
 ];
 
-// Shown full width under the grid: on main, not yet released.
+// Shown full width under the grid: a preview.
 const WEB3 = {
   title: "Wallets in a hook. Nothing signs without a tap.",
   icon: <><rect x="3" y="6" width="18" height="14" rx="2" /><path d="M3 10h18M16 15h2" /><path d="M6 6V5a2 2 0 0 1 2-2h10" /></>,
   body: <><code>use_wallet</code> connects a wallet, and <code>use_balance</code> and <code>use_send_transaction</code> work the same on EVM, Solana and Stellar. <code>ConnectButton</code>, <code>AccountChip</code> and <code>NetworkSwitcher</code> come ready to drop in. Every signature needs a real tap or key press, and keys and session secrets use a type that can’t be printed or serialized.</>,
-  note: <>On <code>main</code>, not yet on crates.io. Connecting from a phone arrives with WalletConnect for Android and iOS.</>,
+  note: <>In 0.0.12 on crates.io as <code>nilk-web3</code>, <code>nilk-evm</code>, <code>nilk-solana</code> and <code>nilk-stellar</code>. Connecting from a phone arrives with WalletConnect for Android and iOS.</>,
 };
 
 type Mapping = { from: string; to: string; anchor: string };
@@ -94,7 +94,7 @@ const ROADMAP = [
   { done: true, title: "Plugins", body: <>Typed calls and events between Rust and Kotlin or Swift. <code>cargo nilk plugin new</code> makes one; apps that depend on it get its native code built in, with nothing to set up.</> },
   { done: true, title: "First plugins", body: <>Storage, HTTP, device info, clipboard, haptics, opening links and sharing, as <code>nilk-*</code> crates.</> },
   { done: true, title: "More plugins", body: <>Permissions, secure storage (Keystore and Keychain), the photo picker and camera, and local notifications with their taps.</> },
-  { done: false, title: "Web3", body: <>Wallet hooks, EVM, Solana and Stellar crates, and wallet widgets are on <code>main</code>. Next: WalletConnect on Android and iOS, then a release.</> },
+  { done: false, title: "Web3", body: <>Wallet hooks, EVM, Solana and Stellar crates, and wallet widgets shipped in 0.0.12. Next: WalletConnect on Android and iOS.</> },
 ];
 
 export default function Home() {
@@ -121,7 +121,7 @@ export default function Home() {
           <div className="wrap hero-inner">
             <div className="hero-copy">
               <p className="eyebrow">
-                <span className="dot" aria-hidden="true" /> Early preview · 0.0.11 on crates.io
+                <span className="dot" aria-hidden="true" /> Early preview · 0.0.12 on crates.io
               </p>
               <h1>
                 Native mobile apps,
@@ -243,7 +243,7 @@ export default function Home() {
           <div className="wrap">
             <h2>Where it’s at</h2>
             <p className="sub">
-              Nilk is in early development. An early preview, <a href="https://crates.io/crates/nilk">0.0.11, is on crates.io</a>.
+              Nilk is in early development. An early preview, <a href="https://crates.io/crates/nilk">0.0.12, is on crates.io</a>.
               Start an app with <code>cargo install cargo-nilk</code>, then <code>cargo nilk new my_app</code> and{" "}
               <code>cargo nilk run android</code>. Here’s what’s done and what has been checked.
             </p>
