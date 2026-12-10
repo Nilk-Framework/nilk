@@ -14,7 +14,8 @@ set -euo pipefail
 STATE="${TMPDIR:-/tmp}/nilk-web3-chains"
 EVM_RPC="http://127.0.0.1:8545"
 SOLANA_RPC="http://127.0.0.1:8899"
-HORIZON_URL="http://127.0.0.1:8000"
+# 8000 is solana-test-validator's gossip port.
+HORIZON_URL="http://127.0.0.1:8001"
 STELLAR_CONTAINER="nilk-stellar"
 
 wait_for() {
@@ -46,7 +47,7 @@ up() {
     echo $! >"$STATE/solana.pid"
   fi
   if ! docker inspect "$STELLAR_CONTAINER" >/dev/null 2>&1; then
-    docker run -d --rm --name "$STELLAR_CONTAINER" -p 8000:8000 \
+    docker run -d --rm --name "$STELLAR_CONTAINER" -p 8001:8000 \
       stellar/quickstart:latest --local --enable core,horizon >/dev/null
   fi
 
