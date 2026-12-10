@@ -702,6 +702,9 @@ open class NilkView(context: Context) : ViewGroup(context) {
             private val size = s.size ?: DEFAULT_TEXT_SP
             private val sizePx = sp(ctx, size)
             private val typeface = typeface(s)
+            /** The weight axis for variable fonts (MIUI's system font draws
+             *  at its default weight whatever face is picked). */
+            private val variation = if (s.weight != 400) "'wght' ${s.weight}" else null
             private val letterSpacing = (s.letterSpacing ?: 0f) / size
             private val color = s.color
             private val decoration = if (s.drawsDecoration) 0 else s.decoration
@@ -713,6 +716,7 @@ open class NilkView(context: Context) : ViewGroup(context) {
             override fun updateMeasureState(p: TextPaint) {
                 p.textSize = sizePx
                 p.typeface = typeface
+                if (Build.VERSION.SDK_INT >= 26) p.fontVariationSettings = variation
                 p.letterSpacing = letterSpacing
             }
 
