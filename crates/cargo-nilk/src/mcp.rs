@@ -116,6 +116,45 @@ struct SearchDocsInput {
     limit: Option<usize>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+struct WidgetTreeInput {
+    /// Android device serial from `adb devices`. Required when more than one
+    /// device is connected.
+    #[serde(default)]
+    device: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ScreenshotInput {
+    /// Android device serial from `adb devices`. Required when more than one
+    /// device is connected.
+    #[serde(default)]
+    device: Option<String>,
+    /// Path to save the PNG file. Default: a temp file; its path is returned.
+    #[serde(default)]
+    save_to: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct HotReloadInput {
+    /// App directory (default: nearest directory with a `Nilk.toml`).
+    #[serde(default)]
+    app: Option<String>,
+    /// Android device serial (default: the only connected device).
+    #[serde(default)]
+    device: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct RestartInput {
+    /// Android device serial (default: the only connected device).
+    #[serde(default)]
+    device: Option<String>,
+    /// App directory (default: nearest directory with a `Nilk.toml`).
+    #[serde(default)]
+    app: Option<String>,
+}
+
 #[tool_router]
 impl Server {
     #[tool(description = "Create a new Nilk app. `path` is relative to the \
@@ -250,7 +289,11 @@ impl Server {
                     Err(e) => return format!("error: {e:#}"),
                 };
                 match android::install_and_launch(&project, &sdk, &device, &apk) {
-                    Ok(()) => format!("Launched {} on {}", project.config.app.id, device.serial),
+                    Ok(()) => {
+                        // Save a source snapshot so `hot_reload` can diff against it.
+                        let _ = save_hot_snapshot(&project);
+                        format!("Launched {} on {}", project.config.app.id, device.serial)
+                    }
                     Err(e) => format!("error: {e:#}"),
                 }
             }
@@ -297,6 +340,91 @@ impl Server {
         let level = log_level_filter(input.level.as_deref());
         match fetch_logs(&project, &sdk, &device, lines, level) {
             Ok(text) => text,
+            Err(e) => format!("error: {e:#}"),
+        }
+    }
+
+    #[tool(description = "Return the running app's widget tree as JSON. \
+        Each node has `id`, `kind`, `text` (optional), `frame` (x/y/width/height \
+        in logical pixels), and `children`. Requires a debug build; uses the \
+        debug channel (port 47475) forwarded via `adb forward`.")]
+    fn widget_tree(&self, Parameters(input): Parameters<WidgetTreeInput>) -> String {
+        let sdk = match android::Sdk::find() {
+            Ok(s) => s,
+            Err(e) => return format!("error: {e:#}"),
+        };
+        let device = match android::device(&sdk, input.device.as_deref()) {
+            Ok(d) => d,
+            Err(e) => return format!("error: {e:#}"),
+        };
+        match fetch_widget_tree(&sdk, &device) {
+            Ok(json) => json,
+            Err(e) => format!("error: {e:#}"),
+        }
+    }
+
+    #[tool(description = "Capture a screenshot from the connected Android \
+        device or emulator. Returns the path to a PNG file. Use `save_to` to \
+        control where the file is written.")]
+    fn screenshot(&self, Parameters(input): Parameters<ScreenshotInput>) -> String {
+        let sdk = match android::Sdk::find() {
+            Ok(s) => s,
+            Err(e) => return format!("error: {e:#}"),
+        };
+        let device = match android::device(&sdk, input.device.as_deref()) {
+            Ok(d) => d,
+            Err(e) => return format!("error: {e:#}"),
+        };
+        match capture_screenshot(&sdk, &device, input.save_to.as_deref()) {
+            Ok(path) => format!("Screenshot saved to: {path}"),
+            Err(e) => format!("error: {e:#}"),
+        }
+    }
+
+    #[tool(description = "Push source-code edits to the running app without \
+        rebuilding. Only edits inside `ui!`/`rsx!` blocks can be reloaded; \
+        anything else returns `{\"restart_needed\": true, \"reason\": \"...\"}`. \
+        Run `run` first; `hot_reload` reads the snapshot saved at that time.")]
+    fn hot_reload(&self, Parameters(input): Parameters<HotReloadInput>) -> String {
+        let app_dir = input.app.as_deref().map(Path::new);
+        let project = match Project::find(app_dir) {
+            Ok(p) => p,
+            Err(e) => return format!("error: {e:#}"),
+        };
+        let sdk = match android::Sdk::find() {
+            Ok(s) => s,
+            Err(e) => return format!("error: {e:#}"),
+        };
+        let device = match android::device(&sdk, input.device.as_deref()) {
+            Ok(d) => d,
+            Err(e) => return format!("error: {e:#}"),
+        };
+        match send_hot_reload(&project, &sdk, &device) {
+            Ok(msg) => msg,
+            Err(e) => format!("error: {e:#}"),
+        }
+    }
+
+    #[tool(description = "Kill and relaunch the app on the device without \
+        rebuilding. Use this after a rebuild, or when the app is stuck. \
+        After restarting, any `hot_reload` patches are lost; use `run` or \
+        `hot_reload` to restore them.")]
+    fn restart(&self, Parameters(input): Parameters<RestartInput>) -> String {
+        let app_dir = input.app.as_deref().map(Path::new);
+        let project = match Project::find(app_dir) {
+            Ok(p) => p,
+            Err(e) => return format!("error: {e:#}"),
+        };
+        let sdk = match android::Sdk::find() {
+            Ok(s) => s,
+            Err(e) => return format!("error: {e:#}"),
+        };
+        let device = match android::device(&sdk, input.device.as_deref()) {
+            Ok(d) => d,
+            Err(e) => return format!("error: {e:#}"),
+        };
+        match restart_app(&project, &sdk, &device) {
+            Ok(msg) => msg,
             Err(e) => format!("error: {e:#}"),
         }
     }
@@ -552,6 +680,306 @@ fn run_tests_in(project: &Project, filter: Option<&str>) -> String {
         }
         out.trim().to_string()
     }
+}
+
+/// Forward `DEBUG_PORT` from device to host, then connect and request the
+/// widget tree.
+fn fetch_widget_tree(sdk: &android::Sdk, device: &android::Device) -> Result<String> {
+    use anyhow::Context as _;
+    use std::io::{BufRead, Write};
+
+    // Forward tcp:47475 on the host to tcp:47475 on the device.
+    let _ = device
+        .adb(sdk)
+        .args([
+            "forward",
+            &format!("tcp:{}", nilk_hot::DEBUG_PORT),
+            &format!("tcp:{}", nilk_hot::DEBUG_PORT),
+        ])
+        .output();
+
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], nilk_hot::DEBUG_PORT));
+    let stream =
+        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3))
+            .context("connecting to debug channel — is the app running as a debug build?")?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+    let mut writer = stream.try_clone()?;
+    let mut reader = std::io::BufReader::new(stream);
+
+    let req = nilk_hot::DebugRequest::tree();
+    let json = serde_json::to_string(&req)?;
+    writeln!(writer, "{json}")?;
+
+    let mut line = String::new();
+    reader.read_line(&mut line).context("reading debug reply")?;
+    let reply: nilk_hot::DebugReply =
+        serde_json::from_str(line.trim()).context("parsing debug reply")?;
+
+    match reply {
+        nilk_hot::DebugReply::Tree { nodes, .. } => Ok(serde_json::to_string_pretty(&nodes)?),
+        nilk_hot::DebugReply::UnknownVersion { expected } => anyhow::bail!(
+            "debug protocol mismatch: app expects version {expected}, we sent {}",
+            nilk_hot::DEBUG_PROTOCOL
+        ),
+    }
+}
+
+/// Capture a screenshot via `adb exec-out screencap -p` and write to a file.
+fn capture_screenshot(
+    sdk: &android::Sdk,
+    device: &android::Device,
+    save_to: Option<&str>,
+) -> Result<String> {
+    use anyhow::Context as _;
+
+    let out_path = match save_to {
+        Some(p) => p.to_string(),
+        None => {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            std::env::temp_dir()
+                .join(format!("nilk-screenshot-{ts}.png"))
+                .display()
+                .to_string()
+        }
+    };
+
+    let output = device
+        .adb(sdk)
+        .args(["exec-out", "screencap", "-p"])
+        .output()
+        .context("adb exec-out screencap")?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!("screencap failed: {}", stderr.trim());
+    }
+
+    std::fs::write(&out_path, &output.stdout)
+        .with_context(|| format!("writing screenshot to {out_path}"))?;
+    Ok(out_path)
+}
+
+/// Path to the hot-reload source snapshot for a project.
+fn snapshot_path(project: &Project) -> PathBuf {
+    project.dir.join(".nilk").join("hot-snapshot.json")
+}
+
+/// Save all Rust source files in the project to a JSON snapshot.
+fn save_hot_snapshot(project: &Project) -> Result<()> {
+    let mut map: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    collect_sources(&project.dir, &project.target_dir, &mut map);
+    let path = snapshot_path(project);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, serde_json::to_string(&map)?)?;
+    Ok(())
+}
+
+/// Recursively collect `.rs` file contents (skipping `target/` and hidden dirs).
+fn collect_sources(
+    dir: &Path,
+    skip: &Path,
+    out: &mut std::collections::BTreeMap<String, String>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let path = e.path();
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_dir() {
+            if name.starts_with('.') || name == "target" || path == skip {
+                continue;
+            }
+            collect_sources(&path, skip, out);
+        } else if name.ends_with(".rs") {
+            if let Ok(content) = std::fs::read_to_string(&path) {
+                out.insert(path.display().to_string(), content);
+            }
+        }
+    }
+}
+
+/// Compute patches and push them to the running app, or report that a rebuild
+/// is needed.
+fn send_hot_reload(
+    project: &Project,
+    sdk: &android::Sdk,
+    device: &android::Device,
+) -> Result<String> {
+    use anyhow::Context as _;
+    use nilk_hot::{BlockPatch, Message};
+    use std::io::{BufRead, Write};
+
+    // Load the compiled snapshot.
+    let snap_path = snapshot_path(project);
+    let snap_json = std::fs::read_to_string(&snap_path).with_context(|| {
+        format!(
+            "no hot-reload snapshot found at {}; run `run` first",
+            snap_path.display()
+        )
+    })?;
+    let compiled: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&snap_json).context("reading hot-reload snapshot")?;
+
+    // Collect current sources.
+    let mut current: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    collect_sources(&project.dir, &project.target_dir, &mut current);
+
+    // Check for file additions/removals (always require a rebuild).
+    for path in compiled.keys() {
+        if !current.contains_key(path) {
+            return Ok(serde_json::json!({
+                "restart_needed": true,
+                "reason": format!("{path} was removed")
+            })
+            .to_string());
+        }
+    }
+    for path in current.keys() {
+        if !compiled.contains_key(path) {
+            return Ok(serde_json::json!({
+                "restart_needed": true,
+                "reason": format!("{path} is a new file")
+            })
+            .to_string());
+        }
+    }
+
+    // Diff each changed file.
+    let mut all_patches: Vec<BlockPatch> = Vec::new();
+    for (path, old) in &compiled {
+        let Some(new) = current.get(path) else {
+            continue;
+        };
+        if old == new {
+            continue;
+        }
+        match nilk_syntax::hot::diff_file(path, old, new) {
+            Ok(patches) => all_patches.extend(patches),
+            Err(e) if e.syntax_error => {
+                // Mid-edit: tell the caller to wait.
+                return Ok(serde_json::json!({
+                    "restart_needed": false,
+                    "wait": true,
+                    "reason": e.reason
+                })
+                .to_string());
+            }
+            Err(e) => {
+                return Ok(serde_json::json!({
+                    "restart_needed": true,
+                    "reason": e.reason
+                })
+                .to_string());
+            }
+        }
+    }
+
+    // Connect and send.
+    // adb reverse so the app can reach us on its localhost.
+    let _ = android::reverse(sdk, device, nilk_hot::PORT);
+
+    let listener = match std::net::TcpListener::bind(("127.0.0.1", nilk_hot::PORT)) {
+        Ok(l) => l,
+        Err(e) => {
+            return Ok(serde_json::json!({
+                "restart_needed": false,
+                "info": format!("port {} is in use (a watcher is running); patches will be applied automatically: {e}", nilk_hot::PORT)
+            })
+            .to_string());
+        }
+    };
+    listener.set_nonblocking(false)?;
+
+    // Wait up to 8 s for the app to connect.
+    listener.set_nonblocking(true)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let stream = loop {
+        match listener.accept() {
+            Ok((s, _)) => break s,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= deadline {
+                    anyhow::bail!(
+                        "app did not connect to hot-reload port within 8 s; \
+                         restart the app first with `restart`"
+                    );
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+
+    let msg = Message::new(all_patches.clone());
+    let msg_json = serde_json::to_string(&msg)?;
+    {
+        let mut w = stream.try_clone()?;
+        writeln!(w, "{msg_json}")?;
+    }
+
+    let mut reader = std::io::BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).context("reading hot-reload reply")?;
+    let reply: nilk_hot::Reply =
+        serde_json::from_str(line.trim()).context("parsing hot-reload reply")?;
+
+    match reply {
+        nilk_hot::Reply::Applied => {
+            // Update the snapshot so successive hot_reload calls diff correctly.
+            let _ = save_hot_snapshot(project);
+            Ok(format!("Applied {} patch(es)", all_patches.len()))
+        }
+        nilk_hot::Reply::Failed(reason) => Ok(serde_json::json!({
+            "restart_needed": true,
+            "reason": reason
+        })
+        .to_string()),
+    }
+}
+
+/// Force-stop and relaunch the app without rebuilding.
+fn restart_app(project: &Project, sdk: &android::Sdk, device: &android::Device) -> Result<String> {
+    use anyhow::Context as _;
+    let id = &project.config.app.id;
+
+    device
+        .adb(sdk)
+        .args(["shell", "am", "force-stop", id])
+        .status()
+        .context("adb shell am force-stop")?;
+
+    // Brief pause so Android releases the process before the relaunch.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+
+    let launch = device
+        .adb(sdk)
+        .args([
+            "shell",
+            "monkey",
+            "-p",
+            id,
+            "-c",
+            "android.intent.category.LAUNCHER",
+            "1",
+        ])
+        .output()
+        .context("adb shell monkey")?;
+
+    if !launch.status.success() {
+        let stderr = String::from_utf8_lossy(&launch.stderr);
+        anyhow::bail!("relaunch failed: {}", stderr.trim());
+    }
+
+    Ok(format!("Restarted {} on {}", id, device.serial))
 }
 
 fn new_app_in(cwd: &Path, input: NewAppInput) -> Result<String> {
