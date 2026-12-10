@@ -71,6 +71,12 @@ pub trait Connector: Send + Sync + 'static {
     /// Changes the wallet makes on its own: accounts, chain, the session
     /// ending. Each call returns a new subscriber.
     fn events(&self) -> WalletEvents;
+
+    /// The app came back to the foreground. Connectors that sent the user
+    /// to a wallet app use it to stop waiting when the user returns
+    /// without answering ([`Web3Error::Cancelled`]). Does nothing by
+    /// default.
+    fn app_resumed(&self) {}
 }
 
 /// What a connector is, for a list of ways to connect.
@@ -299,6 +305,8 @@ pub enum Web3Error {
     NotConnected,
     /// The wallet didn't answer in time.
     Timeout,
+    /// The user came back from the wallet app without answering.
+    Cancelled,
     /// The relay or an RPC node couldn't be reached.
     Network(String),
     /// The session ended on its own.
@@ -323,6 +331,7 @@ impl Web3Error {
     pub const UNSUPPORTED_METHOD: &str = "unsupported_method";
     pub const NOT_CONNECTED: &str = "not_connected";
     pub const TIMEOUT: &str = "timeout";
+    pub const CANCELLED: &str = "cancelled";
     pub const NETWORK: &str = "network";
     pub const SESSION_EXPIRED: &str = "session_expired";
     pub const INVALID_REQUEST: &str = "invalid_request";
@@ -340,6 +349,7 @@ impl Web3Error {
             Web3Error::UnsupportedMethod(_) => Self::UNSUPPORTED_METHOD,
             Web3Error::NotConnected => Self::NOT_CONNECTED,
             Web3Error::Timeout => Self::TIMEOUT,
+            Web3Error::Cancelled => Self::CANCELLED,
             Web3Error::Network(_) => Self::NETWORK,
             Web3Error::SessionExpired => Self::SESSION_EXPIRED,
             Web3Error::InvalidRequest(_) => Self::INVALID_REQUEST,
@@ -366,6 +376,7 @@ impl fmt::Display for Web3Error {
             Web3Error::UnsupportedMethod(m) => write!(f, "method {m} is not supported"),
             Web3Error::NotConnected => f.write_str("no wallet is connected"),
             Web3Error::Timeout => f.write_str("the wallet did not answer in time"),
+            Web3Error::Cancelled => f.write_str("you came back without answering in the wallet"),
             Web3Error::Network(m) => write!(f, "network error: {m}"),
             Web3Error::SessionExpired => f.write_str("the wallet session expired"),
             Web3Error::InvalidRequest(m) => write!(f, "invalid request: {m}"),
@@ -395,6 +406,7 @@ impl From<PluginError> for Web3Error {
             Web3Error::UNSUPPORTED_METHOD => Web3Error::UnsupportedMethod(e.message),
             Web3Error::NOT_CONNECTED => Web3Error::NotConnected,
             Web3Error::TIMEOUT => Web3Error::Timeout,
+            Web3Error::CANCELLED => Web3Error::Cancelled,
             Web3Error::NETWORK => Web3Error::Network(e.message),
             Web3Error::SESSION_EXPIRED => Web3Error::SessionExpired,
             Web3Error::INVALID_REQUEST => Web3Error::InvalidRequest(e.message),
@@ -620,6 +632,20 @@ impl Wallet {
                 namespaces: c.namespaces(),
             })
             .collect()
+    }
+
+    /// Tells every connector the app came back to the foreground (see
+    /// [`Connector::app_resumed`]). `use_wallet` calls it.
+    pub fn app_resumed(&self) {
+        let connectors: Vec<Arc<dyn Connector>> = self
+            .inner
+            .connectors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for connector in connectors {
+            connector.app_resumed();
+        }
     }
 
     pub fn status(&self) -> Status {

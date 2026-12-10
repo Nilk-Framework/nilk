@@ -1,6 +1,7 @@
 //! EVM chains for Nilk apps (#54, #55): an RPC client, native and ERC-20
 //! balances, amounts, and EIP-1559 transactions sent through the
-//! [`nilk_web3::Wallet`].
+//! [`nilk_web3::Wallet`]; plain-terms summaries of transactions and dry
+//! runs before signing (#69, #72).
 //!
 //! ```ignore
 //! use nilk_web3::ChainId;
@@ -32,12 +33,14 @@
 mod balance;
 mod client;
 pub mod erc20;
+mod summary;
 mod tx;
 mod units;
 
 pub use alloy_primitives::{Address, B256, Bytes, U256};
 pub use balance::{EvmBalances, register, register_with_transport};
 pub use client::{EvmClient, Fees, Receipt, rpc_url, set_rpc_url};
+pub use summary::{revert_reason, simulate, summarize, summarize_with};
 pub use tx::{TxRequest, prepare_transaction, prepare_transaction_with, wait_for_receipt};
 pub use units::{format_units, parse_units};
 

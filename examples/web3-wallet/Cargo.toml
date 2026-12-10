@@ -1,0 +1,35 @@
+[package]
+name = "nilk-web3-wallet"
+description = "Web3 demo: connect a wallet app, see balances on EVM, Solana and Stellar testnets, and send with a confirmation sheet. Screens in all three syntaxes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "nilk_web3_wallet"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+nilk.workspace = true
+nilk-web3.workspace = true
+nilk-walletconnect = { path = "../../plugins/walletconnect" }
+nilk-evm = { path = "../../plugins/evm" }
+nilk-solana = { path = "../../plugins/solana" }
+nilk-stellar = { path = "../../plugins/stellar" }
+serde_json.workspace = true
+
+[dev-dependencies]
+nilk-test.workspace = true
+nilk-web3 = { workspace = true, features = ["mock"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+nilk-android.workspace = true
+
+[target.'cfg(target_os = "ios")'.dependencies]
+nilk-ios = { workspace = true, default-features = false }
+
+[features]
+default = ["oslog"]
+oslog = ["nilk-ios/oslog"]

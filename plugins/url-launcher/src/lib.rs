@@ -13,3 +13,13 @@ const CHANNEL: Channel = Channel::new("nilk.url_launcher");
 pub fn launch(url: &str) -> Call<bool> {
     CHANNEL.call("launch", url)
 }
+
+/// Whether an app on the device handles `url`, without opening it.
+///
+/// Apps can only see the apps they declare: on Android 11+ through the
+/// manifest's `<queries>` (`[package.metadata.nilk.plugin.android] queries`),
+/// on iOS through `LSApplicationQueriesSchemes` (the `info` table). Others
+/// answer `false`.
+pub fn can_open(url: &str) -> Call<bool> {
+    CHANNEL.call("can_open", url)
+}

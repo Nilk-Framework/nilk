@@ -123,6 +123,19 @@ cargo clippy --workspace --all-targets --features nilk/hot-reload -- -D warnings
 NILK_HOT_IDENTITY=1 cargo test --workspace --features nilk/hot-reload
 ```
 
+If you changed `nilk-evm`, `nilk-solana` or `nilk-stellar`, run their
+tests against local chains too. It needs
+[anvil](https://book.getfoundry.sh/getting-started/installation),
+[solana-test-validator](https://docs.anza.xyz/cli/install) and Docker:
+
+```sh
+scripts/web3-local-chains.sh test   # start the chains, run the tests, stop them
+```
+
+`scripts/web3-local-chains.sh up` starts them and prints the variables
+(`NILK_EVM_RPC`, `NILK_SOLANA_RPC`, `NILK_HORIZON_URL`) for running single
+tests with `cargo test … -- --ignored`; `down` stops them.
+
 ### Tests we expect
 
 - **Rust changes:** tests on the mock backend (`crates/nilk/tests/`, or the

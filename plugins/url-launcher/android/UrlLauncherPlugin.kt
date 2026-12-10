@@ -17,7 +17,21 @@ class UrlLauncherPlugin : NilkPlugin {
     }
 
     override fun onCall(call: NilkCall) {
-        if (call.method != "launch") return call.error("unimplemented", "nilk.url_launcher has no ${call.method}")
+        when (call.method) {
+            "launch" -> launch(call)
+            "can_open" -> canOpen(call)
+            else -> call.error("unimplemented", "nilk.url_launcher has no ${call.method}")
+        }
+    }
+
+    /** Whether an app handles the URL. Apps outside the caller's
+     *  `<queries>` are invisible on Android 11+ and count as missing. */
+    private fun canOpen(call: NilkCall) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(call.args as String))
+        call.success(intent.resolveActivity(host.context.packageManager) != null)
+    }
+
+    private fun launch(call: NilkCall) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(call.args as String))
         val activity = host.activity
         if (activity == null) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

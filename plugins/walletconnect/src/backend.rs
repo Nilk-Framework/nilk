@@ -1,19 +1,18 @@
-//! The [`WalletConnectBackend`] trait, the messages of the
-//! `nilk.walletconnect` channel, and [`ChannelBackend`], which sends them.
+//! The [`WalletConnectBackend`] trait and the messages between it and the
+//! connector. [`RustBackend`](crate::RustBackend) is the real backend;
+//! tests use their own.
 
 use std::collections::BTreeMap;
 
-use nilk::plugin::Channel;
 use nilk_web3::Web3Error;
 use nilk_web3::wallet::BoxFuture;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-/// What runs the WalletConnect protocol: Reown's SDKs over the channel
-/// ([`ChannelBackend`]), or a fake in tests.
+/// What runs the WalletConnect protocol: [`crate::RustBackend`], or a
+/// fake in tests.
 ///
-/// Its methods mirror the channel's (see the crate docs). The connector
-/// calls `init` once before the others.
+/// The connector calls `init` once before the others.
 pub trait WalletConnectBackend: Send + Sync + 'static {
     fn init(&self, args: InitArgs) -> BoxFuture<'_, Result<(), Web3Error>>;
     fn connect(&self, args: ConnectArgs) -> BoxFuture<'_, Result<Pairing, Web3Error>>;
@@ -50,7 +49,7 @@ impl BackendEvents {
 /// `init`: who the app is, for wallets to show.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InitArgs {
-    /// The project id from the Reown dashboard.
+    /// The project id from the WalletConnect (Reown) dashboard.
     pub project_id: String,
     pub metadata: Metadata,
 }
@@ -139,6 +138,10 @@ pub struct PeerInfo {
     pub url: Option<String>,
     #[serde(default)]
     pub icons: Vec<String>,
+    /// The link that opens the wallet app (its `native` redirect, or its
+    /// universal link).
+    #[serde(default)]
+    pub redirect: Option<String>,
 }
 
 /// An error in an event.
@@ -181,61 +184,4 @@ pub enum BackendEvent {
         /// JSON text.
         data: String,
     },
-}
-
-// ---------------------------------------------------------------------------
-// The native backend
-
-const CHANNEL: Channel = Channel::new("nilk.walletconnect");
-
-/// The backend over the `nilk.walletconnect` channel: Reown's Kotlin SDK
-/// on Android (#46) and Swift SDK on iOS (#47).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ChannelBackend;
-
-impl WalletConnectBackend for ChannelBackend {
-    fn init(&self, args: InitArgs) -> BoxFuture<'_, Result<(), Web3Error>> {
-        let call = CHANNEL.call::<_, ()>("init", &args);
-        Box::pin(async move { Ok(call.await?) })
-    }
-
-    fn connect(&self, args: ConnectArgs) -> BoxFuture<'_, Result<Pairing, Web3Error>> {
-        let call = CHANNEL.call("connect", &args);
-        Box::pin(async move { Ok(call.await?) })
-    }
-
-    fn request(&self, args: RequestArgs) -> BoxFuture<'_, Result<RequestResult, Web3Error>> {
-        let call = CHANNEL.call("request", &args);
-        Box::pin(async move { Ok(call.await?) })
-    }
-
-    fn disconnect(&self, args: TopicArgs) -> BoxFuture<'_, Result<(), Web3Error>> {
-        let call = CHANNEL.call::<_, ()>("disconnect", &args);
-        Box::pin(async move { Ok(call.await?) })
-    }
-
-    fn sessions(&self) -> BoxFuture<'_, Result<Vec<SessionInfo>, Web3Error>> {
-        let call = CHANNEL.call("sessions", &());
-        Box::pin(async move { Ok(call.await?) })
-    }
-
-    fn events(&self) -> BackendEvents {
-        let (tx, events) = BackendEvents::channel();
-        let mut stream = CHANNEL.events::<BackendEvent>("session");
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                while let Some(event) = stream.next().await {
-                    match event {
-                        Ok(event) => {
-                            if tx.send(event).is_err() {
-                                return;
-                            }
-                        }
-                        Err(e) => nilk::log::warn!("nilk-walletconnect: bad session event: {e}"),
-                    }
-                }
-            });
-        }
-        events
-    }
 }

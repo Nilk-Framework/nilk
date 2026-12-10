@@ -72,6 +72,23 @@ jobs:
           tool: cargo-audit
       - run: cargo audit --deny warnings
 
+  web3-chains:
+    name: Web3 (local chains)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: foundry-rs/foundry-toolchain@v1
+      - name: Install solana-test-validator
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+      # Starts anvil, solana-test-validator and the Stellar quickstart
+      # container, runs the #[ignore]d local-chain tests, and stops them.
+      - run: scripts/web3-local-chains.sh test
+
   android:
     name: Android (cargo nilk build)
     runs-on: ubuntu-latest

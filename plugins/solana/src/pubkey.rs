@@ -104,6 +104,21 @@ pub mod programs {
     pub fn associated_token() -> Pubkey {
         Pubkey::from_str_const("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL")
     }
+
+    /// Sets a transaction's compute-unit limit and price.
+    pub fn compute_budget() -> Pubkey {
+        Pubkey::from_str_const("ComputeBudget111111111111111111111111111111")
+    }
+
+    /// The Memo program (v2).
+    pub fn memo() -> Pubkey {
+        Pubkey::from_str_const("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr")
+    }
+
+    /// The first Memo program, still in use.
+    pub fn memo_v1() -> Pubkey {
+        Pubkey::from_str_const("Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo")
+    }
 }
 
 /// The associated token account of `owner` for `mint`, under

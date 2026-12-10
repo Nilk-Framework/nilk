@@ -1,6 +1,8 @@
 //! Stellar for Nilk apps (#60, #61): accounts and balances from Horizon,
 //! and payments, trustlines and new accounts, signed by the
-//! [`nilk_web3::Wallet`] and submitted to Horizon.
+//! [`nilk_web3::Wallet`] and submitted to Horizon. Transactions are
+//! decoded for the confirmation sheet with [`summarize`] and checked
+//! against Horizon with [`simulate`] (#71, #72).
 //!
 //! ```ignore
 //! use nilk_web3::ChainId;
@@ -28,7 +30,9 @@
 mod balance;
 mod horizon;
 mod send;
+mod summary;
 mod xdr;
+mod xdr_decode;
 
 pub use balance::{StellarBalances, register, register_with_transport};
 pub use horizon::{
@@ -37,6 +41,7 @@ pub use horizon::{
 pub use send::{
     prepare, prepare_change_trust, prepare_create_account, prepare_payment, sign_and_submit,
 };
+pub use summary::{check_transaction, simulate, summarize};
 pub use xdr::{Operation, StellarAsset, Transaction};
 
 use nilk_web3::{ChainId, Web3Error};
@@ -45,6 +50,9 @@ use nilk_web3::{ChainId, Web3Error};
 pub const PUBNET: &str = "Public Global Stellar Network ; September 2015";
 /// The test network's passphrase.
 pub const TESTNET: &str = "Test SDF Network ; September 2015";
+/// The passphrase of a standalone network, such as the `stellar/quickstart`
+/// container's `--local` network: chain id `stellar:local`.
+pub const LOCAL: &str = "Standalone Network ; February 2017";
 
 /// Stroops in one unit of any asset.
 pub const STROOPS_PER_UNIT: i64 = 10_000_000;
@@ -54,6 +62,7 @@ pub fn passphrase(chain: &ChainId) -> Result<&'static str, Web3Error> {
     match (chain.namespace(), chain.reference()) {
         ("stellar", "pubnet") => Ok(PUBNET),
         ("stellar", "testnet") => Ok(TESTNET),
+        ("stellar", "local") => Ok(LOCAL),
         _ => Err(Web3Error::UnsupportedChain(chain.clone())),
     }
 }

@@ -1,18 +1,23 @@
 //! The WalletConnect connector against a fake backend (#45), and the
-//! channel backend against the mock platform.
+//! Rust backend against a scripted wallet over a fake relay.
 
 use std::sync::{Arc, Mutex};
 
 use nilk::prelude::*;
-use nilk_test::{MockPlatform, TestApp};
+use nilk_test::TestApp;
+use nilk_walletconnect::client::{open_message, parse_pairing_uri};
+use nilk_walletconnect::crypto::{KeyPair, SymKey, seal};
+use nilk_walletconnect::relay::{Link, Transport};
 use nilk_walletconnect::{
-    BackendEvent, BackendEvents, ConnectArgs, ErrorInfo, InitArgs, Pairing, RequestArgs,
-    RequestResult, SessionInfo, TopicArgs, WalletConnect, WalletConnectBackend,
+    BackendEvent, BackendEvents, ConnectArgs, ErrorInfo, InitArgs, MemoryStore, Pairing,
+    RequestArgs, RequestResult, RustBackend, SessionInfo, TopicArgs, WalletConnect,
+    WalletConnectBackend,
 };
 use nilk_web3::wallet::BoxFuture;
 use nilk_web3::{
     AccountId, ChainId, ConnectRequest, SignRequest, Status, Wallet, Web3Config, Web3Error,
 };
+use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 const ADDRESS: &str = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
@@ -211,59 +216,199 @@ fn disconnecting_tells_the_backend() {
     assert_eq!(backend.fake().calls.last().unwrap(), "disconnect topic-1");
 }
 
-#[test]
-fn the_channel_backend_speaks_the_documented_protocol() {
-    install_config();
-    let native = MockPlatform::install();
-    native.on("nilk.walletconnect", "init", |args: InitArgs| {
-        assert_eq!(args.project_id, "project");
-        Ok(())
-    });
-    native.on("nilk.walletconnect", "connect", |_: ConnectArgs| {
-        Ok(Pairing {
-            uri: "wc:pairing-2@2".into(),
-            pairing_topic: "pairing-2".into(),
-        })
-    });
-    let wallet = Wallet::new();
-    wallet.add_connector(WalletConnect::new("project"));
-    let mut app = TestApp::with({
-        let wallet = wallet.clone();
-        move || {
-            let wallet = wallet.clone();
-            use_hook(move || {
-                spawn(async move {
-                    let _ = wallet
-                        .connect("walletconnect", ConnectRequest::new([ChainId::ETHEREUM]))
-                        .await;
-                })
-            });
-            ui! { Text("x") }
-        }
-    });
-    // Wait for the connect to be made, then answer it as native code would.
-    for _ in 0..50 {
-        if native
-            .calls()
-            .contains(&"nilk.walletconnect.connect".to_owned())
-        {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+/// The other end of the fake relay: frames to the client, and the
+/// frames it sends.
+type RelayEnds = (
+    tokio::sync::mpsc::UnboundedSender<String>,
+    tokio::sync::mpsc::UnboundedReceiver<String>,
+);
+
+/// A relay transport whose connections the test's wallet thread serves.
+struct FakeRelay(Mutex<std::sync::mpsc::Sender<RelayEnds>>);
+
+impl Transport for FakeRelay {
+    fn connect(&self, _url: String) -> BoxFuture<'static, Result<Link, String>> {
+        let (to_client, recv) = tokio::sync::mpsc::unbounded_channel();
+        let (send, from_client) = tokio::sync::mpsc::unbounded_channel();
+        let _ = self.0.lock().unwrap().send((to_client, from_client));
+        Box::pin(async move { Ok(Link { send, recv }) })
     }
-    native.emit(
-        "nilk.walletconnect",
-        "session",
-        &BackendEvent::Proposal {
-            pairing_topic: "pairing-2".into(),
-            session: Some(session_info()),
-            error: None,
-        },
+}
+
+/// A wallet app on the other side of the relay: answers the proposal,
+/// settles a session for `eip155:1:ADDRESS`, and signs with `0x0102`.
+/// Returns every topic the client used.
+fn wallet_app(
+    ends: std::sync::mpsc::Receiver<RelayEnds>,
+    uri: std::sync::mpsc::Receiver<String>,
+) -> std::thread::JoinHandle<Vec<String>> {
+    std::thread::spawn(move || {
+        let timeout = std::time::Duration::from_secs(10);
+        let (to_client, mut from_client) = ends.recv_timeout(timeout).expect("the client connects");
+        // The URI comes once the client's subscribe and proposal are
+        // acknowledged, so it's read when the proposal arrives.
+        let mut pairing: Option<(String, SymKey)> = None;
+        let keys = KeyPair::generate();
+        let mut session: Option<(String, SymKey)> = None;
+        let mut topics = Vec::new();
+        let mut next_id = 1u64;
+        let deliver = |id: &mut u64, topic: &str, message: String| {
+            *id += 1;
+            let frame = json!({
+                "id": *id, "jsonrpc": "2.0", "method": "irn_subscription",
+                "params": { "id": "sub", "data": {
+                    "topic": topic, "message": message, "publishedAt": 0, "tag": 0,
+                }},
+            });
+            to_client.send(frame.to_string()).unwrap();
+        };
+        while let Some(frame) = from_client.blocking_recv() {
+            let frame: Value = serde_json::from_str(&frame).unwrap();
+            let Some(method) = frame["method"].as_str() else {
+                continue; // an ack of a delivered message
+            };
+            let result = match method {
+                "irn_subscribe" => json!("sub"),
+                "irn_batchSubscribe" => json!(["sub"]),
+                _ => json!(true),
+            };
+            to_client
+                .send(json!({ "id": frame["id"], "jsonrpc": "2.0", "result": result }).to_string())
+                .unwrap();
+            if method != "irn_publish" {
+                if let Some(topic) = frame["params"]["topic"].as_str() {
+                    topics.push(topic.to_owned());
+                }
+                continue;
+            }
+            let topic = frame["params"]["topic"].as_str().unwrap().to_owned();
+            let message = frame["params"]["message"].as_str().unwrap();
+            topics.push(topic.clone());
+            if session.is_none() && pairing.is_none() {
+                let uri = uri.recv_timeout(timeout).expect("a pairing URI");
+                pairing = Some(parse_pairing_uri(&uri).expect("a valid pairing URI"));
+            }
+            let (pairing_topic, pairing_key) = pairing.as_ref().expect("paired");
+            if &topic == pairing_topic {
+                let request = open_message(pairing_key, message).expect("the pairing key opens it");
+                if request["method"] != "wc_sessionPropose" {
+                    continue;
+                }
+                let proposer = request["params"]["proposer"]["publicKey"].as_str().unwrap();
+                let key = keys.agree_hex(proposer).expect("a valid proposer key");
+                let session_topic = key.topic();
+                let answer = json!({
+                    "id": request["id"], "jsonrpc": "2.0",
+                    "result": { "relay": { "protocol": "irn" }, "responderPublicKey": keys.public_hex() },
+                });
+                deliver(
+                    &mut next_id,
+                    pairing_topic,
+                    seal(pairing_key, answer.to_string().as_bytes()),
+                );
+                let settle = json!({
+                    "id": 9_000_000_000u64, "jsonrpc": "2.0", "method": "wc_sessionSettle",
+                    "params": {
+                        "relay": { "protocol": "irn" },
+                        "namespaces": { "eip155": {
+                            "accounts": [format!("eip155:1:{ADDRESS}")],
+                            "methods": ["personal_sign"], "events": [],
+                        }},
+                        "controller": { "publicKey": keys.public_hex(), "metadata": {
+                            "name": "Test wallet", "description": "", "url": "https://wallet.test", "icons": [],
+                        }},
+                        "expiry": 4_000_000_000u64,
+                    },
+                });
+                deliver(
+                    &mut next_id,
+                    &session_topic,
+                    seal(&key, settle.to_string().as_bytes()),
+                );
+                session = Some((session_topic, key));
+            } else if let Some((session_topic, key)) = &session
+                && &topic == session_topic
+            {
+                let message = open_message(key, message).expect("the session key opens it");
+                if message["method"] == "wc_sessionRequest" {
+                    assert_eq!(message["params"]["request"]["method"], "personal_sign");
+                    let answer =
+                        json!({ "id": message["id"], "jsonrpc": "2.0", "result": "0x0102" });
+                    deliver(
+                        &mut next_id,
+                        session_topic,
+                        seal(key, answer.to_string().as_bytes()),
+                    );
+                } else if message["method"] == "wc_sessionDelete" {
+                    break;
+                }
+            }
+        }
+        topics
+    })
+}
+
+#[test]
+fn the_rust_backend_pairs_and_signs_over_a_relay() {
+    install_config();
+    let (ends_tx, ends) = std::sync::mpsc::channel();
+    let opened = Arc::new(Mutex::new(Vec::<String>::new()));
+    let backend = RustBackend::with_parts(
+        "wss://relay.test",
+        Arc::new(FakeRelay(Mutex::new(ends_tx))),
+        Arc::new(MemoryStore::new()),
+        Arc::new({
+            let opened = opened.clone();
+            move |url: String| -> BoxFuture<'static, ()> {
+                opened.lock().unwrap().push(url);
+                Box::pin(async {})
+            }
+        }),
     );
-    app.settle();
+    let connector = WalletConnect::with_backend("project", backend);
+    let (uri_tx, uri) = std::sync::mpsc::channel();
+    let mut pairing = connector.pairing_uri();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            while pairing.changed().await.is_ok() {
+                if let Some(uri) = pairing.borrow().clone() {
+                    let _ = uri_tx.send(uri);
+                    return;
+                }
+            }
+        });
+    });
+    let wallet_thread = wallet_app(ends, uri);
+
+    let wallet = Wallet::new();
+    wallet.add_connector(connector.clone());
+    let session =
+        run(wallet.connect("walletconnect", ConnectRequest::new([ChainId::ETHEREUM]))).unwrap();
+    let account: AccountId = format!("eip155:1:{ADDRESS}").parse().unwrap();
+    assert_eq!(session.accounts, vec![account.clone()]);
     assert_eq!(
-        native.calls(),
-        ["nilk.walletconnect.init", "nilk.walletconnect.connect"]
+        session.peer.as_ref().map(|p| p.name.as_str()),
+        Some("Test wallet")
     );
-    assert_eq!(wallet.status(), Status::Connected);
+
+    let c = connector.clone();
+    let s = session.clone();
+    let response = run(async move {
+        nilk_web3::Connector::request(&c, s, SignRequest::message(account, "hi")).await
+    })
+    .unwrap();
+    assert_eq!(response, nilk_web3::SignResponse::Signature(vec![1, 2]));
+
+    let c = connector.clone();
+    run(async move { nilk_web3::Connector::disconnect(&c, session).await }).unwrap();
+    let topics = wallet_thread.join().unwrap();
+    // WalletConnect topics are 64 hex digits, without 0x.
+    assert!(!topics.is_empty());
+    for topic in topics {
+        assert_eq!(topic.len(), 64, "{topic}");
+        assert!(topic.bytes().all(|b| b.is_ascii_hexdigit()), "{topic}");
+    }
 }

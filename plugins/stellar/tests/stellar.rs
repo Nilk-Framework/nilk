@@ -219,3 +219,43 @@ fn a_press_signs_with_the_wallet_and_submits_to_horizon() {
             .starts_with("tx=AAAAAg")
     );
 }
+
+#[test]
+fn simulate_flags_a_payment_to_a_missing_account() {
+    const MISSING: &str = "GDWUSKGGFDI4FRXK5EBTRECZSVQSSWJHHJOGH6JWG3AUMFFMQ435DIAG";
+    let horizon = horizon(TESTNET);
+    horizon.on_http(
+        "GET",
+        &format!("/accounts/{MISSING}"),
+        404,
+        json!({ "status": 404 }),
+    );
+    let c = client(&horizon);
+    let payment = |sequence| {
+        let tx = nilk_stellar::Transaction {
+            source: G.into(),
+            fee: 100,
+            sequence,
+            time_bounds: None,
+            memo: None,
+            operations: vec![nilk_stellar::Operation::Payment {
+                destination: MISSING.into(),
+                asset: StellarAsset::Native,
+                amount: parse_amount("1").unwrap(),
+            }],
+        };
+        TransactionPayload::Bytes(tx.to_envelope_xdr().unwrap())
+    };
+
+    let summary = nilk_stellar::summarize(&ChainId::STELLAR_TESTNET, &payment(1001)).unwrap();
+    assert_eq!(summary.from.as_deref(), Some(G));
+
+    let client = c.clone();
+    let simulation =
+        run(async move { nilk_stellar::simulate(&client, &payment(1001)).await }).unwrap();
+    assert!(!simulation.success);
+    assert!(simulation.error.unwrap().contains("create-account"));
+
+    let simulation = run(async move { nilk_stellar::simulate(&c, &payment(1000)).await }).unwrap();
+    assert!(simulation.error.unwrap().contains("stale"));
+}

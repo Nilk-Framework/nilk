@@ -33,6 +33,8 @@ pub mod hooks;
 pub mod mock;
 pub mod rpc;
 mod secret;
+pub mod sheets;
+pub mod summary;
 pub mod wallet;
 pub mod widgets;
 
@@ -44,6 +46,10 @@ pub use hooks::{
     use_sign_message, use_wallet,
 };
 pub use secret::Secret;
+pub use sheets::{TxConfirmSheet, WalletOption, WalletSheet, installed_first};
+pub use summary::{
+    Amount, BalanceChange, Checks, Severity, Simulation, TxAction, TxSummary, Warning, WarningKind,
+};
 pub use wallet::{
     ConnectRequest, Connector, ConnectorInfo, EventHub, Peer, Session, SignRequest, SignResponse,
     Status, TransactionPayload, Wallet, WalletEvent, WalletEvents, WatchId, Web3Error,

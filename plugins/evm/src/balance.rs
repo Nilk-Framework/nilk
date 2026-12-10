@@ -28,7 +28,7 @@ pub fn register_with_transport(transport: Arc<dyn Transport>) {
 }
 
 /// The symbol of a chain's own currency.
-fn native_symbol(chain_id: u64) -> &'static str {
+pub(crate) fn native_symbol(chain_id: u64) -> &'static str {
     match chain_id {
         137 | 80002 => "POL",
         56 | 97 => "BNB",

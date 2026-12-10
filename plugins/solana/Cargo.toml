@@ -23,5 +23,7 @@ base64 = "0.23"
 curve25519-dalek = { version = "5.1", default-features = false }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+serde_json.workspace = true
 nilk-test.workspace = true
 nilk-web3 = { workspace = true, features = ["mock"] }
