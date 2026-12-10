@@ -1,0 +1,24 @@
+[package]
+name = "nilk-mcp"
+description = "MCP client for Nilk apps: connect to MCP servers, list tools and call them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords = ["mobile", "mcp", "ai", "android", "ios"]
+categories = ["gui", "web-programming::http-client"]
+readme = "README.md"
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
+rustls = { workspace = true }
+webpki-roots.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "net"] }
+serde_json.workspace = true
