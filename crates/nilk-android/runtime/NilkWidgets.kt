@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -32,6 +33,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -670,7 +672,10 @@ class NilkImage(ctx: Context) : ImageView(ctx) {
  * Loads images off the main thread: assets (`asset:<path>`) and `http(s)`
  * URLs, through a memory cache (decoded bitmaps, an eighth of the heap) and
  * a disk cache (downloaded bytes, `cacheDir/nilk-images`, trimmed to 64 MB).
- * Bitmaps are decoded no larger than needed for the view (or the screen).
+ * Bitmaps are decoded no larger than needed for the view (or the screen):
+ * from API 28 at exactly the size that covers it, and in graphics memory
+ * only (hardware bitmaps: no second copy in the app's heap); before, at the
+ * largest power-of-two reduction that still covers it.
  */
 object NilkImages {
     class Loaded(val bitmap: Bitmap, val width: Int, val height: Int)
@@ -694,6 +699,20 @@ object NilkImages {
         return s
     }
 
+    /** The smallest size, in the image's proportions, covering [tw] x [th]. */
+    private fun cover(w: Int, h: Int, tw: Int, th: Int): Pair<Int, Int> {
+        val scale = min(1f, max(tw.toFloat() / w, th.toFloat() / h))
+        return ceil(w * scale).toInt().coerceAtLeast(1) to ceil(h * scale).toInt().coerceAtLeast(1)
+    }
+
+    /** The memory cache key of [src] decoded for [tw] x [th]. */
+    private fun cacheKey(src: String, w: Int, h: Int, tw: Int, th: Int): String =
+        if (Build.VERSION.SDK_INT >= 28) {
+            cover(w, h, tw, th).let { (dw, dh) -> "$src#${dw}x$dh" }
+        } else {
+            "$src#${sample(w, h, tw, th)}"
+        }
+
     /**
      * Loads [src] for a view [targetW] x [targetH] pixels (0: unknown) and
      * calls [done] on the main thread with the image or an error.
@@ -706,7 +725,7 @@ object NilkImages {
         val tw = if (targetW > 0) targetW else screen.widthPixels
         val th = if (targetH > 0) targetH else screen.heightPixels
         sizes[src]?.let { (w, h) ->
-            memory.get("$src#${sample(w, h, tw, th)}")?.let {
+            memory.get(cacheKey(src, w, h, tw, th))?.let {
                 done(it, null)
                 return
             }
@@ -721,26 +740,55 @@ object NilkImages {
         pool.execute {
             val result = try {
                 val bytes = bytes(app, src)
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                if (bounds.outWidth <= 0) throw Exception("not an image")
-                val s = sample(bounds.outWidth, bounds.outHeight, tw, th)
-                val opts = BitmapFactory.Options().apply { inSampleSize = s }
-                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                    ?: throw Exception("could not decode")
-                Triple(Loaded(bitmap, bounds.outWidth, bounds.outHeight), s, null)
+                val image = if (Build.VERSION.SDK_INT >= 28) {
+                    decodeExact(bytes, tw, th)
+                } else {
+                    decodeSampled(bytes, tw, th)
+                }
+                Pair(image, null)
             } catch (e: Throwable) {
-                Triple(null, 0, e.message ?: e.javaClass.simpleName)
+                Pair(null, e.message ?: e.javaClass.simpleName)
             }
             main.post {
-                val (image, s, error) = result
+                val (image, error) = result
                 if (image != null) {
                     sizes[src] = image.width to image.height
-                    memory.put("$src#$s", image)
+                    memory.put(cacheKey(src, image.width, image.height, tw, th), image)
                 }
                 for (cb in pending.remove(key).orEmpty()) cb(image, error)
             }
         }
+    }
+
+    /**
+     * [bytes] decoded at the size covering [tw] x [th], in graphics memory
+     * where the decoder can (the default allocator: small images, and some
+     * formats, stay in the heap).
+     */
+    @android.annotation.TargetApi(28)
+    private fun decodeExact(bytes: ByteArray, tw: Int, th: Int): Loaded {
+        var w = 0
+        var h = 0
+        val source = android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
+        val bitmap = android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            w = info.size.width
+            h = info.size.height
+            val (dw, dh) = cover(w, h, tw, th)
+            if (dw < w || dh < h) decoder.setTargetSize(dw, dh)
+        }
+        return Loaded(bitmap, w, h)
+    }
+
+    /** [bytes] decoded at the largest power-of-two reduction covering [tw] x [th]. */
+    private fun decodeSampled(bytes: ByteArray, tw: Int, th: Int): Loaded {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0) throw Exception("not an image")
+        val s = sample(bounds.outWidth, bounds.outHeight, tw, th)
+        val opts = BitmapFactory.Options().apply { inSampleSize = s }
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            ?: throw Exception("could not decode")
+        return Loaded(bitmap, bounds.outWidth, bounds.outHeight)
     }
 
     /** The encoded image: from the assets, the disk cache or the network. */
