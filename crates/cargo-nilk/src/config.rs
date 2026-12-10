@@ -57,6 +57,11 @@ pub struct Android {
     /// "android.permission.CAMERA".
     #[serde(default)]
     pub permissions: Vec<String>,
+    /// Shrink and optimize release builds' Kotlin and Java code with R8.
+    /// Turn it off if a plugin's code finds classes by name (reflection)
+    /// without keeping them.
+    #[serde(default = "default_true")]
+    pub minify: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,6 +89,9 @@ pub const MIN_SDK_FLOOR: u32 = 24;
 fn default_min_sdk() -> u32 {
     MIN_SDK_FLOOR
 }
+fn default_true() -> bool {
+    true
+}
 fn default_deployment_target() -> String {
     "15.0".into()
 }
@@ -93,6 +101,7 @@ impl Default for Android {
         Android {
             min_sdk: default_min_sdk(),
             permissions: Vec::new(),
+            minify: true,
         }
     }
 }
