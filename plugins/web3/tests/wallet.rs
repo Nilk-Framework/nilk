@@ -66,6 +66,20 @@ fn connects_and_disconnects_through_the_mock() {
 }
 
 #[test]
+fn disconnecting_ends_the_session_here_before_the_future_runs() {
+    // A screen that disconnects and closes at once cancels the task the
+    // future runs in, maybe before it starts.
+    let mock = MockWallet::new();
+    let wallet = wallet_with(&mock);
+    run(wallet.connect("mock", ethereum())).unwrap();
+    drop(wallet.disconnect());
+    assert_eq!(wallet.status(), Status::Disconnected);
+    assert_eq!(wallet.session(), None);
+    // The wallet itself is told only by the future.
+    assert_eq!(mock.disconnects(), 0);
+}
+
+#[test]
 fn a_rejected_connect_leaves_the_wallet_disconnected() {
     let mock = MockWallet::new();
     mock.connect_reply(Reply::Reject);

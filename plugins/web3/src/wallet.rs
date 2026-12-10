@@ -732,30 +732,33 @@ impl Wallet {
         }
     }
 
-    /// Ends the session, if there is one.
+    /// Ends the session, if there is one: here at once (the status, the
+    /// session and the events), and with the wallet when the returned
+    /// future runs. Ending it here first means a screen that disconnects
+    /// and closes at once (cancelling the task it ran the future in)
+    /// still leaves the app disconnected.
     pub fn disconnect(&self) -> impl Future<Output = Result<(), Web3Error>> + Send + 'static {
-        let wallet = self.clone();
-        async move {
-            let ended = wallet.with_state(|s| {
-                s.generation += 1;
-                if let Some(forward) = s.forward.take() {
-                    forward.abort();
-                }
-                s.status = Status::Disconnected;
-                s.session.take().zip(s.connector.take())
-            });
-            let Some((session, connector)) = ended else {
-                return Ok(());
-            };
-            wallet
-                .inner
+        let ended = self.with_state(|s| {
+            s.generation += 1;
+            if let Some(forward) = s.forward.take() {
+                forward.abort();
+            }
+            s.status = Status::Disconnected;
+            s.session.take().zip(s.connector.take())
+        });
+        if ended.is_some() {
+            self.inner
                 .hub
                 .send(WalletEvent::Disconnected { reason: None });
-            wallet
-                .inner
+            self.inner
                 .hub
                 .send(WalletEvent::Status(Status::Disconnected));
-            connector.disconnect(session).await
+        }
+        async move {
+            match ended {
+                Some((session, connector)) => connector.disconnect(session).await,
+                None => Ok(()),
+            }
         }
     }
 
