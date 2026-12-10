@@ -14,6 +14,7 @@
 
 mod android;
 mod config;
+mod docs;
 mod doctor;
 mod files;
 mod hot;
