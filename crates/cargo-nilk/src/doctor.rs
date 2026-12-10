@@ -3,23 +3,84 @@
 
 use std::process::Command;
 
+use serde::Serialize;
+
 use crate::android::{Abi, Sdk};
 use crate::files;
 
-struct Report {
-    problems: usize,
+// ── Structured output ────────────────────────────────────────────────────────
+
+#[derive(Debug, Serialize)]
+pub struct CheckResult {
+    pub ok: bool,
+    pub items: Vec<CheckItem>,
 }
 
-impl Report {
-    fn ok(&self, what: &str, detail: impl std::fmt::Display) {
-        eprintln!("  {} {what}: {detail}", files::paint("32", "✓"));
+#[derive(Debug, Serialize)]
+pub struct CheckItem {
+    pub section: &'static str,
+    pub status: CheckStatus,
+    pub name: String,
+    pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckStatus {
+    Ok,
+    Bad,
+    Info,
+}
+
+struct Collector {
+    section: &'static str,
+    items: Vec<CheckItem>,
+}
+
+impl Collector {
+    fn new(section: &'static str) -> Self {
+        Collector { section, items: Vec::new() }
     }
-    fn bad(&mut self, what: &str, fix: impl std::fmt::Display) {
-        self.problems += 1;
-        eprintln!("  {} {what}\n      {fix}", files::paint("31", "✗"));
+
+    fn section(&mut self, s: &'static str) {
+        self.section = s;
     }
-    fn info(&self, what: &str, detail: impl std::fmt::Display) {
-        eprintln!("  {} {what}: {detail}", files::paint("33", "•"));
+
+    fn ok(&mut self, name: impl Into<String>, detail: impl std::fmt::Display) {
+        self.items.push(CheckItem {
+            section: self.section,
+            status: CheckStatus::Ok,
+            name: name.into(),
+            detail: detail.to_string(),
+            fix: None,
+        });
+    }
+
+    fn bad(&mut self, name: impl Into<String>, detail: impl std::fmt::Display, fix: impl Into<String>) {
+        self.items.push(CheckItem {
+            section: self.section,
+            status: CheckStatus::Bad,
+            name: name.into(),
+            detail: detail.to_string(),
+            fix: Some(fix.into()),
+        });
+    }
+
+    fn info(&mut self, name: impl Into<String>, detail: impl std::fmt::Display) {
+        self.items.push(CheckItem {
+            section: self.section,
+            status: CheckStatus::Info,
+            name: name.into(),
+            detail: detail.to_string(),
+            fix: None,
+        });
+    }
+
+    fn finish(self) -> CheckResult {
+        let ok = !self.items.iter().any(|i| matches!(i.status, CheckStatus::Bad));
+        CheckResult { ok, items: self.items }
     }
 }
 
@@ -44,14 +105,13 @@ fn java_major(line: &str) -> Option<u32> {
     }
 }
 
-/// Returns whether everything needed is there.
-pub fn run() -> bool {
-    let mut r = Report { problems: 0 };
+/// Checks the tools a build needs and returns structured results.
+pub fn check() -> CheckResult {
+    let mut c = Collector::new("Rust");
 
-    eprintln!("Rust");
     match version_of(&crate::project::cargo(), &["--version"]) {
-        Some(v) => r.ok("cargo", v),
-        None => r.bad("cargo not found", "install Rust: https://rustup.rs"),
+        Some(v) => c.ok("cargo", v),
+        None => c.bad("cargo", "not found", "install Rust: https://rustup.rs"),
     }
     let installed = files::output(
         Command::new("rustup").args(["target", "list", "--installed"]),
@@ -64,39 +124,40 @@ pub fn run() -> bool {
     }
     for t in targets {
         if installed.lines().any(|l| l.trim() == t) {
-            r.ok("target", t);
+            c.ok(format!("target {t}"), "installed");
         } else {
-            r.bad(
-                &format!("target {t} missing"),
+            c.bad(
+                format!("target {t}"),
+                "not installed",
                 format!("rustup target add {t}"),
             );
         }
     }
 
-    eprintln!("Android");
+    c.section("Android");
     match Sdk::sdk_dir() {
-        Ok(dir) => r.ok("SDK", dir.display()),
-        Err(e) => r.bad("Android SDK not found", e),
+        Ok(dir) => c.ok("SDK", dir.display()),
+        Err(e) => c.bad("Android SDK", e, "install Android Studio and set ANDROID_HOME"),
     }
     match Sdk::find() {
         Ok(sdk) => {
-            r.ok(
-                "NDK",
-                format!("{} ({})", sdk.ndk_version, sdk.ndk.display()),
-            );
+            c.ok("NDK", format!("{} ({})", sdk.ndk_version, sdk.ndk.display()));
             match version_of(&sdk.adb().to_string_lossy(), &["version"]) {
-                Some(v) => r.ok("adb", v),
-                None => r.bad(
-                    "adb not found",
+                Some(v) => c.ok("adb", v),
+                None => c.bad(
+                    "adb",
+                    "not found",
                     "install \"Android SDK Platform-Tools\" with the SDK Manager",
                 ),
             }
             match crate::android::device(&sdk, None) {
-                Ok(d) => r.info("device", format!("{} ({})", d.serial, d.abi.name())),
-                Err(e) => r.info("device", e),
+                Ok(d) => c.info("device", format!("{} ({})", d.serial, d.abi.name())),
+                Err(e) => c.info("device", e),
             }
         }
-        Err(e) if Sdk::sdk_dir().is_ok() => r.bad("NDK not found", e),
+        Err(e) if Sdk::sdk_dir().is_ok() => {
+            c.bad("NDK", e, "install NDK: sdkmanager \"ndk;27.1.12297006\"")
+        }
         Err(_) => {}
     }
     let java = std::env::var_os("JAVA_HOME")
@@ -108,47 +169,96 @@ pub fn run() -> bool {
         })
         .unwrap_or_else(|| "java".into());
     match version_of(&java, &["-version"]) {
-        Some(v) if java_major(&v).is_some_and(|m| m >= 17) => r.ok("JDK", v),
-        Some(v) => r.bad(
-            &format!("JDK 17 or newer needed (found {v})"),
-            "install JDK 17+ and set JAVA_HOME to it",
+        Some(v) if java_major(&v).is_some_and(|m| m >= 17) => c.ok("JDK", v),
+        Some(v) => c.bad(
+            "JDK",
+            format!("JDK 17 or newer needed (found {v})"),
+            "install JDK 17+ and set JAVA_HOME",
         ),
-        None => r.bad(
-            "JDK not found",
+        None => c.bad(
+            "JDK",
+            "not found",
             "install JDK 17+ (Android Studio bundles one) and set JAVA_HOME",
         ),
     }
 
+    c.section("iOS");
     if cfg!(target_os = "macos") {
-        eprintln!("iOS");
         match version_of("xcodebuild", &["-version"]) {
-            Some(v) => r.ok("Xcode", v),
-            None => r.bad(
-                "Xcode not found",
+            Some(v) => c.ok("Xcode", v),
+            None => c.bad(
+                "Xcode",
+                "not found",
                 "install Xcode from the App Store, then run it once",
             ),
         }
         match version_of("xcodegen", &["--version"]) {
-            Some(v) => r.ok("XcodeGen", v),
-            None => r.bad("XcodeGen not found", "brew install xcodegen"),
+            Some(v) => c.ok("XcodeGen", v),
+            None => c.bad("XcodeGen", "not found", "brew install xcodegen"),
         }
     } else {
-        eprintln!("iOS");
-        r.info("iOS", "builds need macOS with Xcode");
+        c.info("iOS", "builds need macOS with Xcode");
     }
 
+    c.finish()
+}
+
+/// Checks tools and prints results to stderr. Returns whether everything
+/// needed is installed.
+pub fn run() -> bool {
+    let result = check();
+    let mut last_section = "";
+    for item in &result.items {
+        if item.section != last_section {
+            eprintln!("{}", item.section);
+            last_section = item.section;
+        }
+        match &item.status {
+            CheckStatus::Ok => {
+                eprintln!("  {} {}: {}", files::paint("32", "✓"), item.name, item.detail)
+            }
+            CheckStatus::Bad => {
+                let fix = item.fix.as_deref().unwrap_or("");
+                eprintln!("  {} {}\n      {fix}", files::paint("31", "✗"), item.name);
+            }
+            CheckStatus::Info => {
+                eprintln!("  {} {}: {}", files::paint("33", "•"), item.name, item.detail)
+            }
+        }
+    }
     eprintln!();
-    if r.problems == 0 {
+    if result.ok {
         eprintln!("Everything needed is installed.");
     } else {
-        eprintln!("{} problem(s) found.", r.problems);
+        let n = result.items.iter().filter(|i| matches!(i.status, CheckStatus::Bad)).count();
+        eprintln!("{n} problem(s) found.");
     }
-    r.problems == 0
+    result.ok
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_returns_structured_data() {
+        // We can't assert specific tools are installed, but we can check that
+        // check() runs without panicking and returns consistent data.
+        let result = check();
+        assert!(!result.items.is_empty());
+        // ok == true only if no Bad items
+        let any_bad = result.items.iter().any(|i| matches!(i.status, CheckStatus::Bad));
+        assert_eq!(result.ok, !any_bad);
+        // Every Bad item has a fix
+        for item in &result.items {
+            if matches!(item.status, CheckStatus::Bad) {
+                assert!(item.fix.is_some(), "bad item {:?} has no fix", item.name);
+            }
+        }
+        // Serializes to valid JSON
+        let json = serde_json::to_string(&result).unwrap();
+        assert!(json.contains("\"items\""));
+    }
 
     #[test]
     fn java_versions() {

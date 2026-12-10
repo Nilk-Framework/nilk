@@ -434,6 +434,56 @@ pub struct Device {
     pub abi: Abi,
 }
 
+/// Entry in the list returned by [`list_devices`].
+#[derive(Debug, serde::Serialize)]
+pub struct DeviceEntry {
+    pub platform: &'static str,
+    pub kind: &'static str,
+    pub id: String,
+    /// ABI name (`arm64-v8a`, `x86_64`, …); `None` if the device is not ready.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub abi: Option<String>,
+    pub state: &'static str,
+}
+
+/// Lists all Android devices and emulators visible to adb, with their state
+/// and ABI (queried for ready ones).
+pub fn list_devices(sdk: &Sdk) -> Vec<DeviceEntry> {
+    let adb = sdk.adb();
+    let Ok(list) = files::output(Command::new(&adb).arg("devices"), "adb devices") else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    for line in list.lines().skip(1) {
+        let Some((serial, state_raw)) = line.split_once('\t') else { continue };
+        let serial = serial.trim().to_string();
+        let state_raw = state_raw.trim();
+        let state: &'static str = match state_raw {
+            "device" => "ready",
+            "offline" => "offline",
+            "unauthorized" => "unauthorized",
+            _ => continue,
+        };
+        let kind: &'static str = if serial.starts_with("emulator-") {
+            "emulator"
+        } else {
+            "device"
+        };
+        let abi = if state == "ready" {
+            files::output(
+                Command::new(&adb).args(["-s", &serial, "shell", "getprop", "ro.product.cpu.abi"]),
+                "adb shell getprop",
+            )
+            .ok()
+            .map(|s| s.trim().to_string())
+        } else {
+            None
+        };
+        entries.push(DeviceEntry { platform: "android", kind, id: serial, abi, state });
+    }
+    entries
+}
+
 /// The device to run on: `serial`, else `$ANDROID_SERIAL`, else the only
 /// one connected.
 pub fn device(sdk: &Sdk, serial: Option<&str>) -> Result<Device> {

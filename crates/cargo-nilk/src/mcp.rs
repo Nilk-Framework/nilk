@@ -11,10 +11,17 @@ use rmcp::{
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
+use crate::android;
+use crate::doctor;
+use crate::ios;
 use crate::new::{self, NewOptions};
 
 #[derive(Clone)]
 struct Server;
+
+/// Empty input for tools that take no parameters.
+#[derive(Debug, Deserialize, JsonSchema)]
+struct NoInput {}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct NewAppInput {
@@ -44,6 +51,42 @@ impl Server {
         match new_app_in(&cwd, input) {
             Ok(msg) => msg,
             Err(e) => format!("error: {e:#}"),
+        }
+    }
+
+    #[tool(description = "Check that the tools a Nilk build needs are \
+        installed. Returns JSON with an `ok` boolean and an `items` array; \
+        each item has `section`, `status` (ok/bad/info), `name`, `detail`, \
+        and an optional `fix` string.")]
+    fn doctor(&self, _: Parameters<NoInput>) -> String {
+        let result = doctor::check();
+        match serde_json::to_string_pretty(&result) {
+            Ok(json) => json,
+            Err(e) => format!("error: {e}"),
+        }
+    }
+
+    #[tool(description = "List connected Android devices and emulators, and \
+        (on macOS) available iOS simulators. Returns a JSON array; each entry \
+        has `platform`, `kind`, `id`, `state`, and for ready Android devices \
+        an `abi` field.")]
+    fn devices(&self, _: Parameters<NoInput>) -> String {
+        let mut all: Vec<serde_json::Value> = Vec::new();
+        if let Ok(sdk) = android::Sdk::find() {
+            for d in android::list_devices(&sdk) {
+                if let Ok(v) = serde_json::to_value(d) {
+                    all.push(v);
+                }
+            }
+        }
+        for s in ios::list_simulators() {
+            if let Ok(v) = serde_json::to_value(s) {
+                all.push(v);
+            }
+        }
+        match serde_json::to_string_pretty(&all) {
+            Ok(json) => json,
+            Err(e) => format!("error: {e}"),
         }
     }
 }
