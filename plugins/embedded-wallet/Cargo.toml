@@ -1,0 +1,57 @@
+[package]
+name = "nilk-embedded-wallet"
+description = "An experimental, opt-in wallet whose keys live on the device, as a nilk-web3 connector."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords = ["mobile", "web3", "wallet", "nilk", "plugin"]
+categories = ["gui", "cryptography::cryptocurrencies"]
+readme = "README.md"
+
+[features]
+# MemoryKeyStore and MemoryStorage: in-memory stand-ins for the hardware
+# key and secure storage, for host tests. Never for a real app.
+fake = []
+
+[dependencies]
+nilk.workspace = true
+nilk-web3.workspace = true
+nilk-secure-storage.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+# Crypto (see docs/web3-dependencies.md).
+k256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "fast", "zeroize"] }
+bip39 = { version = "3", default-features = false, features = ["std", "zeroize"] }
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+hmac = "0.13"
+sha2 = "0.11"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+zeroize = { version = "1.9", features = ["derive"] }
+getrandom = "0.4"
+tiny-keccak = { version = "2.0", features = ["keccak"] }
+alloy-primitives = { version = "1.7", default-features = false, features = ["std", "serde", "rlp"] }
+alloy-dyn-abi = { version = "1.7", default-features = false, features = ["std", "eip712"] }
+alloy-rlp = "0.3"
+base64 = "0.23"
+
+[dev-dependencies]
+nilk-test.workspace = true
+nilk-web3 = { workspace = true, features = ["mock"] }
+nilk-embedded-wallet = { path = ".", features = ["fake"] }
+tokio = { workspace = true, features = ["rt", "macros"] }
+
+[package.metadata.nilk.plugin.android]
+class = "dev.nilk.plugins.embeddedwallet.EmbeddedWalletPlugin"
+permissions = ["android.permission.USE_BIOMETRIC"]
+
+[package.metadata.nilk.plugin.ios]
+class = "NilkEmbeddedWalletPlugin"
+frameworks = ["Security", "LocalAuthentication"]
+
+[package.metadata.nilk.plugin.ios.info]
+NSFaceIDUsageDescription = "Face ID unlocks your wallet to sign."

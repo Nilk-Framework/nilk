@@ -22,6 +22,9 @@
 //! The transaction goes to the wallet unsigned; the wallet signs it as
 //! the fee payer and sends it. [`SolanaClient::confirm`] waits for it.
 //!
+//! [`summarize`] decodes a transaction for the confirmation sheet and
+//! [`simulate`] dry-runs it on the node (#70, #72).
+//!
 //! Before building, the node is checked against the account's cluster
 //! (its genesis hash), so a devnet account can't sign a mainnet
 //! transaction or the reverse.
@@ -32,12 +35,16 @@ pub mod instructions;
 pub mod message;
 mod pubkey;
 mod send;
+mod summary;
 
 pub use balance::{SolanaBalances, register, register_with_transport};
 pub use client::{AccountInfo, RecentBlockhash, SolanaClient, rpc_url, set_rpc_url};
-pub use message::{AccountMeta, Hash, Instruction, LookupTable};
+pub use message::{
+    AccountMeta, Hash, Instruction, LookupTable, Message, MessageAccount, Transaction,
+};
 pub use pubkey::{Pubkey, associated_token_address, programs};
 pub use send::{prepare_sol_transfer, prepare_spl_transfer, prepare_transaction};
+pub use summary::{parse_simulation, simulate, summarize, summarize_with};
 
 use nilk_web3::{AccountId, Web3Error};
 

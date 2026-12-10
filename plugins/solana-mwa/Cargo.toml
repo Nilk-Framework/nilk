@@ -1,0 +1,44 @@
+[package]
+name = "nilk-solana-mwa"
+description = "Solana Mobile Wallet Adapter for Nilk apps: a nilk-web3 connector for Solana wallets on Android."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords = ["mobile", "web3", "solana", "nilk", "plugin"]
+categories = ["gui", "cryptography::cryptocurrencies"]
+readme = "README.md"
+
+[features]
+default = []
+# SolanaWallet: MWA on Android, WalletConnect's solana namespace on iOS.
+walletconnect = ["dep:nilk-walletconnect"]
+
+[dependencies]
+nilk.workspace = true
+nilk-web3.workspace = true
+nilk-secure-storage.workspace = true
+nilk-walletconnect = { path = "../walletconnect", version = "0.0.12", optional = true }
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+nilk-test.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+
+# The Kotlin side uses the MWA client library (not clientlib-ktx:
+# NilkActivity is a plain Activity). The <queries> entry lets the app see
+# MWA wallets on Android 11+.
+[package.metadata.nilk.plugin.android]
+class = "dev.nilk.plugins.solanamwa.SolanaMwaPlugin"
+dependencies = ["com.solanamobile:mobile-wallet-adapter-clientlib:2.2.1"]
+queries = [
+    '<intent><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="solana-wallet" /></intent>',
+]
+
+# MWA doesn't exist on iOS: the class answers every call with
+# `unsupported`.
+[package.metadata.nilk.plugin.ios]
+class = "NilkSolanaMwaPlugin"

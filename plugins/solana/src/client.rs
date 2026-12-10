@@ -270,6 +270,31 @@ impl SolanaClient {
             .await
     }
 
+    /// Runs `transaction` against the node's current state without
+    /// sending it (`simulateTransaction`), with signatures unchecked and
+    /// the blockhash replaced, at `confirmed` commitment. Returns the
+    /// reply's `value`.
+    pub async fn simulate_transaction(&self, transaction: &[u8]) -> Result<Value, Web3Error> {
+        let reply: WithContext<Value> = self
+            .rpc
+            .call(
+                "simulateTransaction",
+                (
+                    BASE64.encode(transaction),
+                    json!({
+                        "encoding": "base64",
+                        "sigVerify": false,
+                        "replaceRecentBlockhash": true,
+                        // The state the balances read, not the older
+                        // finalized one (the node's default).
+                        "commitment": "confirmed",
+                    }),
+                ),
+            )
+            .await?;
+        Ok(reply.value)
+    }
+
     /// Waits until transaction `signature` is confirmed, checking every
     /// second, for at most `timeout`. A failed transaction is an error.
     pub async fn confirm(&self, signature: &str, timeout: Duration) -> Result<(), Web3Error> {

@@ -30,8 +30,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use nilk::{
-    Resource, Signal, TaskHandle, UserAction, spawn_then, task, ui_channel, use_context, use_hook,
-    use_resource,
+    AppState, Resource, Signal, TaskHandle, UserAction, spawn_then, task, ui_channel,
+    use_app_state, use_context, use_hook, use_resource,
 };
 use serde::{Deserialize, Serialize};
 
@@ -87,32 +87,44 @@ pub struct UseWallet {
 #[track_caller]
 pub fn use_wallet() -> UseWallet {
     let wallet = use_wallet_handle();
-    use_hook(move || {
-        let state = Signal::new(WalletState::of(&wallet));
-        let error = Signal::new(None);
-        let handle = Signal::new(wallet.clone());
-        // Each change reaches the UI thread, where the state is read
-        // again. No task waits on the pool, so tests can settle.
-        let (task, sender) = ui_channel(move |()| {
-            let now = WalletState::of(&handle.with_peek(Wallet::clone));
+    let hook = use_hook({
+        let wallet = wallet.clone();
+        move || {
+            let state = Signal::new(WalletState::of(&wallet));
+            let error = Signal::new(None);
+            let handle = Signal::new(wallet.clone());
+            // Each change reaches the UI thread, where the state is read
+            // again. No task waits on the pool, so tests can settle.
+            let (task, sender) = ui_channel(move |()| {
+                let now = WalletState::of(&handle.with_peek(Wallet::clone));
+                if state.with_peek(|s| *s != now) {
+                    state.set(now);
+                }
+            });
+            let watch = wallet.watch(move |_| sender.send(()));
+            let watched = wallet.clone();
+            task::on_cancel(task, move || watched.unwatch(watch));
+            // A change between the first read and the watch.
+            let now = WalletState::of(&wallet);
             if state.with_peek(|s| *s != now) {
                 state.set(now);
             }
-        });
-        let watch = wallet.watch(move |_| sender.send(()));
-        let watched = wallet.clone();
-        task::on_cancel(task, move || watched.unwatch(watch));
-        // A change between the first read and the watch.
-        let now = WalletState::of(&wallet);
-        if state.with_peek(|s| *s != now) {
-            state.set(now);
+            UseWallet {
+                wallet: handle,
+                state,
+                error,
+            }
         }
-        UseWallet {
-            wallet: handle,
-            state,
-            error,
-        }
-    })
+    });
+    // Coming back from a wallet app: connectors waiting for it can stop
+    // if the user returned without answering (#49).
+    let app = use_app_state();
+    let seen = use_hook(move || std::rc::Rc::new(std::cell::Cell::new(app)));
+    if seen.get() == AppState::Background && app == AppState::Active {
+        wallet.app_resumed();
+    }
+    seen.set(app);
+    hook
 }
 
 impl UseWallet {

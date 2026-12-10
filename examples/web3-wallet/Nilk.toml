@@ -1,0 +1,7 @@
+[app]
+name = "Nilk wallet"
+id = "dev.nilk.web3wallet"
+url_schemes = ["nilkwallet"]
+
+[web3]
+redirect_scheme = "nilkwallet"

@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use alloy_primitives::{Address, B256, Bytes, U256};
 use alloy_sol_types::SolCall;
-use nilk_web3::rpc::{JsonRpc, Transport, default_transport};
+use nilk_web3::rpc::{HttpRequest, JsonRpc, Transport, default_transport};
 use nilk_web3::{ChainId, Web3Error};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -208,6 +208,57 @@ impl EvmClient {
     /// The receipt of transaction `hash`, once it is mined.
     pub async fn receipt(&self, hash: B256) -> Result<Option<Receipt>, Web3Error> {
         self.rpc.call("eth_getTransactionReceipt", (hash,)).await
+    }
+}
+
+/// A node's JSON-RPC error object, with the `data` that
+/// [`Web3Error::Rpc`] leaves out (an `eth_call` revert's output).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NodeError {
+    pub code: i64,
+    pub message: String,
+    pub data: Option<Value>,
+}
+
+impl EvmClient {
+    /// Calls `method` with `params` and keeps the node's error object
+    /// whole: the outer error is for transport failures only.
+    pub(crate) async fn call_raw(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<Result<Value, NodeError>, Web3Error> {
+        let body = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params,
+        }))
+        .map_err(|e| Web3Error::InvalidRequest(e.to_string()))?;
+        let response = self
+            .rpc
+            .transport()
+            .send(HttpRequest::post(self.rpc.url(), "application/json", body))
+            .await?;
+        let reply: Value = response.json().map_err(|e| {
+            if response.status >= 400 {
+                Web3Error::Network(format!("{method}: HTTP {}", response.status))
+            } else {
+                e
+            }
+        })?;
+        if let Some(error) = reply.get("error") {
+            return Ok(Err(NodeError {
+                code: error.get("code").and_then(Value::as_i64).unwrap_or(0),
+                message: error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown error")
+                    .to_owned(),
+                data: error.get("data").cloned(),
+            }));
+        }
+        Ok(Ok(reply.get("result").cloned().unwrap_or(Value::Null)))
     }
 }
 

@@ -1,0 +1,344 @@
+import { Styles } from "./Styles";
+
+# Web3
+
+Nilk apps can connect to the user's wallet app, read balances and ask
+for signatures on Ethereum and other EVM chains, Solana and Stellar. The
+pieces are separate crates, so an app pays only for what it uses:
+
+| Crate | What it does |
+|---|---|
+| `nilk-web3` | Chain ids, the `Wallet`, hooks, widgets, the connect and confirm sheets |
+| `nilk-walletconnect` | Connects to wallet apps over WalletConnect v2, in pure Rust |
+| `nilk-evm`, `nilk-solana`, `nilk-stellar` | Balances, building, decoding and simulating transactions |
+| `nilk-solana-mwa` | Solana Mobile Wallet Adapter on Android |
+| `nilk-embedded-wallet` | A wallet inside the app (experimental, opt-in) |
+
+## Setup
+
+```toml
+[dependencies]
+nilk-web3 = "0.0.12"
+nilk-walletconnect = "0.0.12"
+nilk-evm = "0.0.12"
+```
+
+Wallet apps send the user back to your app through a URL scheme. Declare
+it in `Nilk.toml`, in both places:
+
+```toml
+[app]
+url_schemes = ["myapp"]
+
+[web3]
+redirect_scheme = "myapp"
+```
+
+WalletConnect needs a project id from the
+[WalletConnect dashboard](https://dashboard.reown.com). Nilk talks to the
+relay directly; there's no SDK license to accept, but the relay service
+has its own terms.
+
+Then, once at startup:
+
+```rust
+use nilk_web3::{ChainId, Wallet, Web3Config};
+use nilk_walletconnect::WalletConnect;
+
+Web3Config::new("My app", "myapp")
+    .chains([ChainId::ETHEREUM, ChainId::SOLANA])
+    .install()?;
+Wallet::global().add_connector(WalletConnect::new(env!("WALLETCONNECT_PROJECT_ID")));
+nilk_evm::register(); // balances on EVM chains
+```
+
+## Connecting
+
+`use_wallet` gives a component the wallet's state and re-renders it when
+the state changes. Connecting, signing and sending only work from an
+event handler: a timer or an effect can't ask the user to sign.
+
+<Styles
+  label="Connect and show the account"
+  builders={`
+#[component]
+fn Account() -> Widget {
+    let wallet = use_wallet();
+    match wallet.account() {
+        Some(account) => Text::new(account.address().to_owned()).into(),
+        None => Button::new()
+            .label("Connect")
+            .on_pressed(move |_| {
+                wallet.connect("walletconnect", ConnectRequest::new([ChainId::ETHEREUM]));
+            })
+            .into(),
+    }
+}`}
+  flutter={`
+#[component]
+fn Account() -> Widget {
+    let wallet = use_wallet();
+    match wallet.account() {
+        Some(account) => ui! { Text(account.address().to_owned()) },
+        None => ui! {
+            Button(label: "Connect", on_pressed: move |_| {
+                wallet.connect("walletconnect", ConnectRequest::new([ChainId::ETHEREUM]));
+            })
+        },
+    }
+}`}
+  rn={`
+#[component]
+fn Account() -> Widget {
+    let wallet = use_wallet();
+    match wallet.account() {
+        Some(account) => rsx! { <Text>{account.address().to_owned()}</Text> },
+        None => rsx! {
+            <Button label="Connect" on_press={move |_| {
+                wallet.connect("walletconnect", ConnectRequest::new([ChainId::ETHEREUM]));
+            }} />
+        },
+    }
+}`}
+/>
+
+### Picking the wallet app
+
+`WalletSheet` lists wallet apps, the installed ones first, and connects
+with the one the user taps. `nilk_walletconnect::wallet_options` finds
+the installed ones; `set_wallet_app` makes the connect open that app.
+Without a wallet app, show `WalletConnect::pairing_uri` as a QR code for
+a wallet on another phone.
+
+<Styles
+  label="The connect sheet"
+  builders={`
+#[component]
+fn Connect(options: Vec<WalletOption>, connector: WalletConnect) -> Widget {
+    let nav = use_navigator::<Route>();
+    WalletSheet::new()
+        .wallets(options)
+        .on_select(move |w: WalletOption| connector.set_wallet_app(wallet(&w.id)))
+        .on_close(move |_| { nav.pop(); })
+        .into()
+}`}
+  flutter={`
+#[component]
+fn Connect(options: Vec<WalletOption>, connector: WalletConnect) -> Widget {
+    let nav = use_navigator::<Route>();
+    ui! {
+        WalletSheet(
+            wallets: options,
+            on_select: move |w: WalletOption| connector.set_wallet_app(wallet(&w.id)),
+            on_close: move |_| { nav.pop(); },
+        )
+    }
+}`}
+  rn={`
+#[component]
+fn Connect(options: Vec<WalletOption>, connector: WalletConnect) -> Widget {
+    let nav = use_navigator::<Route>();
+    rsx! {
+        <WalletSheet wallets={options}
+            on_select={move |w: WalletOption| connector.set_wallet_app(wallet(&w.id))}
+            on_close={move |_| { nav.pop(); }} />
+    }
+}`}
+/>
+
+If the user comes back to your app without answering in the wallet, the
+connect or request ends with `Web3Error::Cancelled` after a few seconds,
+so your UI doesn't wait forever.
+
+## Balances
+
+`use_balance` loads an account's balance through the chain crate you
+registered (`nilk_evm::register()`, `nilk_solana::register()`,
+`nilk_stellar::register()`).
+
+<Styles
+  label="The native balance"
+  builders={`
+#[component]
+fn NativeBalance() -> Widget {
+    let wallet = use_wallet();
+    let balance = use_balance(wallet.account(), Asset::Native);
+    let label = match balance.state() {
+        ResourceState::Ready(b) => b.format(4),
+        ResourceState::Loading => "…".to_owned(),
+        ResourceState::Failed(e) => e.to_string(),
+    };
+    Text::new(label).into()
+}`}
+  flutter={`
+#[component]
+fn NativeBalance() -> Widget {
+    let wallet = use_wallet();
+    let balance = use_balance(wallet.account(), Asset::Native);
+    let label = match balance.state() {
+        ResourceState::Ready(b) => b.format(4),
+        ResourceState::Loading => "…".to_owned(),
+        ResourceState::Failed(e) => e.to_string(),
+    };
+    ui! { Text(label) }
+}`}
+  rn={`
+#[component]
+fn NativeBalance() -> Widget {
+    let wallet = use_wallet();
+    let balance = use_balance(wallet.account(), Asset::Native);
+    let label = match balance.state() {
+        ResourceState::Ready(b) => b.format(4),
+        ResourceState::Loading => "…".to_owned(),
+        ResourceState::Failed(e) => e.to_string(),
+    };
+    rsx! { <Text>{label}</Text> }
+}`}
+/>
+
+## Signing a message
+
+<Styles
+  label="Sign a message"
+  builders={`
+#[component]
+fn SignIn() -> Widget {
+    let sign = use_sign_message();
+    Column::new()
+        .children(widgets![
+            Button::new().label("Sign in").on_pressed(move |_| sign.sign("Sign in to My app")),
+            sign.error().map(|e| Text::new(e.to_string())),
+        ])
+        .into()
+}`}
+  flutter={`
+#[component]
+fn SignIn() -> Widget {
+    let sign = use_sign_message();
+    ui! {
+        Column(children: [
+            Button(label: "Sign in", on_pressed: move |_| sign.sign("Sign in to My app")),
+            if let Some(e) = sign.error() { Text(e.to_string()) },
+        ])
+    }
+}`}
+  rn={`
+#[component]
+fn SignIn() -> Widget {
+    let sign = use_sign_message();
+    rsx! {
+        <View>
+            <Button label="Sign in" on_press={move |_| sign.sign("Sign in to My app")} />
+            {sign.error().map(|e| rsx! { <Text>{e.to_string()}</Text> })}
+        </View>
+    }
+}`}
+/>
+
+## Sending a transaction
+
+Build the transaction with the chain crate, decode it into a `TxSummary`,
+check it, and show it in a `TxConfirmSheet` before sending. The sheet
+shows what the transaction does (decoded from the bytes that will be
+signed), the fee, whether a dry run succeeded, and any warnings. Approve
+is never the default, and a dangerous warning needs an extra tick.
+
+```rust
+// Fills in the nonce and fees from the chain.
+let SignRequest::Transaction { transaction: payload, .. } =
+    nilk_evm::prepare_transaction(account, TxRequest::transfer(to, value)).await?
+else {
+    unreachable!("prepare_transaction makes a transaction")
+};
+let summary = nilk_evm::summarize(&ChainId::ETHEREUM, &payload)?
+    .simulated(nilk_evm::simulate(&client, &payload).await?)
+    .check(&Checks {
+        session_chains: session.chains.clone(),
+        expect_simulation: true,
+        ..Checks::default()
+    });
+```
+
+<Styles
+  label="Confirm, then send"
+  builders={`
+#[component]
+fn Confirm(summary: TxSummary, payload: TransactionPayload) -> Widget {
+    let send = use_send_transaction();
+    let nav = use_navigator::<Route>();
+    TxConfirmSheet::new()
+        .summary(summary)
+        .on_approve(move |_| { send.send(payload.clone()); nav.pop(); })
+        .on_reject(move |_| { nav.pop(); })
+        .into()
+}`}
+  flutter={`
+#[component]
+fn Confirm(summary: TxSummary, payload: TransactionPayload) -> Widget {
+    let send = use_send_transaction();
+    let nav = use_navigator::<Route>();
+    ui! {
+        TxConfirmSheet(
+            summary: summary,
+            on_approve: move |_| { send.send(payload.clone()); nav.pop(); },
+            on_reject: move |_| { nav.pop(); },
+        )
+    }
+}`}
+  rn={`
+#[component]
+fn Confirm(summary: TxSummary, payload: TransactionPayload) -> Widget {
+    let send = use_send_transaction();
+    let nav = use_navigator::<Route>();
+    rsx! {
+        <TxConfirmSheet summary={summary}
+            on_approve={move |_| { send.send(payload.clone()); nav.pop(); }}
+            on_reject={move |_| { nav.pop(); }} />
+    }
+}`}
+/>
+
+The warnings: unlimited token approvals, approval of a whole NFT
+collection, contracts the app doesn't list in `Checks::known_contracts`,
+a chain the session doesn't have, a failed or missing simulation,
+Stellar operations that can hand over the account (signers, thresholds,
+master weight), and operations that can't be undone.
+
+## Widgets
+
+`ConnectButton`, `AccountChip` and `NetworkSwitcher` cover the common
+cases; see [Web3 widgets](/plugins/web3-widgets).
+
+## The embedded wallet (experimental)
+
+`nilk-embedded-wallet` keeps a wallet inside the app: the seed is
+encrypted in Rust and its key is held by the Android Keystore or the iOS
+Secure Enclave, unlocked with a biometric check for every signature. It's
+opt-in and hasn't had an outside security review yet; don't use it for
+real funds until it has.
+
+## Security
+
+The [threat model](https://github.com/Nilk-Framework/nilk/blob/main/docs/web3-threat-model.md)
+is what Nilk's Web3 code is reviewed against. What it means for your app:
+
+- Never log a `SignResponse`, a pairing URI or anything from the
+  embedded wallet. Keys and seeds are wrapped in `Secret`, which prints
+  as `[redacted]`; keep them that way.
+- Show what you ask users to sign with `TxConfirmSheet`, built from the
+  transaction itself, not from a description your backend sends.
+- Don't act on parameters of the wallet's redirect link: answers come
+  over WalletConnect, not the URL.
+- Use RPC endpoints you trust. A dry run is a hint, not a promise.
+- Debug builds log more than release builds; test with throwaway
+  accounts.
+
+## Store rules
+
+Apps that handle crypto must follow the store policies. Read them
+yourself; they change:
+
+- Apple: [App Review Guidelines, 3.1.5 Cryptocurrencies](https://developer.apple.com/app-store/review/guidelines/#cryptocurrencies)
+- Google Play: [Blockchain-based content](https://support.google.com/googleplay/android-developer/answer/13607354)
+  and [Financial services](https://support.google.com/googleplay/android-developer/answer/9876821)
+  (crypto exchanges and software wallets)

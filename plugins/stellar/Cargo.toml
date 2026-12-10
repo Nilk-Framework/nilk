@@ -20,5 +20,7 @@ sha2 = "0.10"
 base64 = "0.23"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+serde_json.workspace = true
 nilk-test.workspace = true
 nilk-web3 = { workspace = true, features = ["mock"] }

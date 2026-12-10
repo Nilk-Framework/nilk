@@ -1,6 +1,6 @@
 [package]
 name = "nilk-walletconnect"
-description = "WalletConnect for Nilk apps: a nilk-web3 connector over Reown's native SDKs."
+description = "WalletConnect for Nilk apps: a nilk-web3 connector with a pure-Rust WalletConnect v2 client."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,16 +11,33 @@ keywords = ["mobile", "web3", "walletconnect", "nilk", "plugin"]
 categories = ["gui", "cryptography::cryptocurrencies"]
 readme = "README.md"
 
-# The native classes come with #46 (Android) and #47 (iOS); until then the
-# plugin has no [package.metadata.nilk.plugin.*] and calls fail with
-# `unimplemented` on a phone.
+# The protocol runs in Rust (no Reown SDK), so the crate has no native
+# plugin class. It opens wallets through nilk-url-launcher and keeps
+# sessions in nilk-secure-storage.
 
 [dependencies]
 nilk.workspace = true
 nilk-web3.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-tokio = { workspace = true, features = ["sync", "time"] }
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
+nilk-secure-storage.workspace = true
+nilk-url-launcher.workspace = true
+# Crypto (see docs/web3-dependencies.md).
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "fast", "zeroize"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+hkdf = "0.13"
+sha2 = "0.11"
+getrandom = "0.4"
+zeroize = "1.9"
+base64 = "0.23"
+log = "0.4"
+# The relay connection.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "__rustls-tls"] }
+rustls.workspace = true
+webpki-roots.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
 [dev-dependencies]
 nilk-test.workspace = true

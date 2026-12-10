@@ -1,6 +1,7 @@
 //! [`WalletConnect`]: the [`Connector`] over a [`WalletConnectBackend`].
 
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,13 +15,18 @@ use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
 use crate::backend::{
-    BackendEvent, ChannelBackend, ConnectArgs, InitArgs, Metadata, NamespaceRequest, RequestArgs,
-    SessionInfo, TopicArgs, WalletConnectBackend,
+    BackendEvent, ConnectArgs, InitArgs, Metadata, NamespaceRequest, RequestArgs, SessionInfo,
+    TopicArgs, WalletConnectBackend,
 };
+use crate::client::{Opener, RustBackend, launcher};
 use crate::encoding::{base64, from_base64, from_hex, hex};
+use crate::registry::WalletInfo;
 
 /// How long a connect waits for the user to answer in the wallet.
 const PROPOSAL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// How long after the user comes back to the app a connect or request
+/// still waits for the wallet's answer, which can trail the switch back.
+const RESUME_GRACE: Duration = Duration::from_secs(4);
 
 /// The RPC methods asked for in `namespace` when the
 /// [`ConnectRequest`] names none.
@@ -58,6 +64,13 @@ pub struct WalletConnect {
     inner: Arc<Inner>,
 }
 
+/// The same connector: clones are equal (so it can be a component prop).
+impl PartialEq for WalletConnect {
+    fn eq(&self, other: &WalletConnect) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
 struct Inner {
     project_id: String,
     backend: Arc<dyn WalletConnectBackend>,
@@ -66,6 +79,12 @@ struct Inner {
     state: Mutex<State>,
     /// Serializes `init` and the event subscription.
     setup: tokio::sync::Mutex<bool>,
+    /// The wallet app a connect opens, if one was picked.
+    wallet_app: Mutex<Option<WalletInfo>>,
+    /// Opens the wallet app.
+    opener: Mutex<Opener>,
+    /// Counts the times the app came back to the foreground.
+    resumed: watch::Sender<u64>,
 }
 
 #[derive(Default)]
@@ -79,10 +98,10 @@ struct State {
 }
 
 impl WalletConnect {
-    /// The connector over Reown's native SDKs, with the project id from
-    /// the Reown dashboard.
+    /// The connector over [`RustBackend`], with the project id from the
+    /// WalletConnect (Reown) dashboard.
     pub fn new(project_id: impl Into<String>) -> WalletConnect {
-        WalletConnect::with_backend(project_id, ChannelBackend)
+        WalletConnect::with_backend(project_id, RustBackend::new())
     }
 
     /// The connector over another backend (a fake, in tests).
@@ -98,7 +117,68 @@ impl WalletConnect {
                 uri: watch::channel(None).0,
                 state: Mutex::new(State::default()),
                 setup: tokio::sync::Mutex::new(false),
+                wallet_app: Mutex::new(None),
+                opener: Mutex::new(launcher()),
+                resumed: watch::channel(0).0,
             }),
+        }
+    }
+
+    /// Picks the wallet app the next connects open with the pairing URI
+    /// (from [`crate::registry`]). `None` opens nothing: the app shows
+    /// [`WalletConnect::pairing_uri`] as a QR code instead.
+    pub fn set_wallet_app(&self, wallet: Option<WalletInfo>) {
+        *self
+            .inner
+            .wallet_app
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = wallet;
+    }
+
+    /// The wallet app picked with [`WalletConnect::set_wallet_app`].
+    pub fn wallet_app(&self) -> Option<WalletInfo> {
+        self.inner
+            .wallet_app
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Replaces how the wallet app is opened (a recorder, in tests).
+    pub fn set_opener(&self, opener: Opener) {
+        *self.inner.opener.lock().unwrap_or_else(|e| e.into_inner()) = opener;
+    }
+
+    /// Opens the picked wallet app with `uri`, if one was picked.
+    async fn open_wallet(&self, uri: &str) {
+        let Some(link) = self.wallet_app().and_then(|w| w.connect_link(uri)) else {
+            return;
+        };
+        let opener = self
+            .inner
+            .opener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        opener(link).await;
+    }
+
+    /// Waits for `future`, unless the user comes back to the app and no
+    /// answer arrives within [`RESUME_GRACE`]: then [`Web3Error::Cancelled`].
+    async fn unless_abandoned<T>(
+        &self,
+        future: impl Future<Output = Result<T, Web3Error>>,
+    ) -> Result<T, Web3Error> {
+        let mut resumed = self.inner.resumed.subscribe();
+        let abandoned = async move {
+            if resumed.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+            tokio::time::sleep(RESUME_GRACE).await;
+        };
+        tokio::select! {
+            result = future => result,
+            () = abandoned => Err(Web3Error::Cancelled),
         }
     }
 
@@ -274,13 +354,16 @@ impl WalletConnect {
             state.waiting.insert(pairing_topic.clone(), tx);
             rx
         };
-        let result = tokio::time::timeout(PROPOSAL_TIMEOUT, rx).await;
+        let answer = async {
+            match tokio::time::timeout(PROPOSAL_TIMEOUT, rx).await {
+                Ok(Ok(answer)) => answer,
+                Ok(Err(_)) => Err(Web3Error::Other("the connect was dropped".into())),
+                Err(_) => Err(Web3Error::Timeout),
+            }
+        };
+        let result = self.unless_abandoned(answer).await;
         self.state().waiting.remove(&pairing_topic);
-        match result {
-            Ok(Ok(answer)) => answer,
-            Ok(Err(_)) => Err(Web3Error::Other("the connect was dropped".into())),
-            Err(_) => Err(Web3Error::Timeout),
-        }
+        result
     }
 }
 
@@ -504,7 +587,8 @@ impl Connector for WalletConnect {
         Box::pin(async move {
             self.setup().await?;
             let pairing = self.inner.backend.connect(connect_args(&request)).await?;
-            self.inner.uri.send_replace(Some(pairing.uri));
+            self.inner.uri.send_replace(Some(pairing.uri.clone()));
+            self.open_wallet(&pairing.uri).await;
             let answer = self.wait_for_proposal(pairing.pairing_topic).await;
             self.inner.uri.send_replace(None);
             let session = self.session(answer?)?;
@@ -536,14 +620,12 @@ impl Connector for WalletConnect {
         Box::pin(async move {
             let (method, params, reply) = rpc(&request)?;
             let result = self
-                .inner
-                .backend
-                .request(RequestArgs {
+                .unless_abandoned(self.inner.backend.request(RequestArgs {
                     topic: session.id,
                     chain: request.chain().to_string(),
                     method,
                     params: params.to_string(),
-                })
+                }))
                 .await?;
             let value = serde_json::from_str(&result.result)
                 .map_err(|_| Web3Error::Other("the wallet's answer is not JSON".into()))?;
@@ -580,6 +662,10 @@ impl Connector for WalletConnect {
 
     fn events(&self) -> WalletEvents {
         self.inner.hub.subscribe()
+    }
+
+    fn app_resumed(&self) {
+        self.inner.resumed.send_modify(|n| *n += 1);
     }
 }
 
