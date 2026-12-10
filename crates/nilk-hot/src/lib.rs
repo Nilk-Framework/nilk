@@ -551,6 +551,73 @@ pub const NOT_CREATABLE: &[&str] = &["ListView", "FlatList", "Style"];
 /// The device-side port the app connects to (forwarded with `adb reverse`).
 pub const PORT: u16 = 47474;
 
+// ---------------------------------------------------------------------------
+// Debug channel (debug builds only)
+
+/// Port the app listens on for debug requests (forwarded with `adb forward`).
+/// Unlike [`PORT`], here the *app* is the server and `cargo nilk mcp` is the
+/// client.
+pub const DEBUG_PORT: u16 = 47475;
+
+/// Version of the debug-channel protocol.
+pub const DEBUG_PROTOCOL: u32 = 1;
+
+/// Sent by the client (`cargo nilk mcp`) to the app.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DebugRequest {
+    pub version: u32,
+    pub kind: DebugRequestKind,
+}
+
+impl DebugRequest {
+    pub fn tree() -> Self {
+        Self {
+            version: DEBUG_PROTOCOL,
+            kind: DebugRequestKind::Tree,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum DebugRequestKind {
+    /// Request the current widget tree.
+    Tree,
+}
+
+/// Sent by the app in response to a [`DebugRequest`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum DebugReply {
+    /// The widget tree at the time of the request.
+    Tree {
+        version: u32,
+        nodes: Vec<DebugNode>,
+    },
+    /// The client sent a protocol version the app doesn't support.
+    UnknownVersion { expected: u32 },
+}
+
+/// One node in the widget tree returned by [`DebugReply::Tree`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DebugNode {
+    pub id: u64,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<DebugFrame>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub children: Vec<DebugNode>,
+}
+
+/// Position and size of a node in logical pixels.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DebugFrame {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -734,6 +734,44 @@ impl Backend for MockBackend {
     fn request_flush(&mut self) {
         self.record(Op::RequestFlush);
     }
+
+    #[cfg(feature = "hot-reload")]
+    fn debug_tree(&self) -> Vec<nilk_core::hot::DebugNode> {
+        use nilk_core::hot::{DebugFrame, DebugNode};
+        fn walk(b: &MockBackend, id: NodeId) -> DebugNode {
+            let n = &b.nodes[&id];
+            let kind = format!("{:?}", n.kind);
+            let text = match n.kind {
+                NodeKind::Text => Some(n.text.clone()),
+                NodeKind::Button => n.props.get("label").and_then(|v| {
+                    if let PropValue::Str(s) = v { Some(s.clone()) } else { None }
+                }),
+                NodeKind::TextField => n.props.get("value").and_then(|v| {
+                    if let PropValue::Str(s) = v { Some(s.clone()) } else { None }
+                }),
+                NodeKind::Image => n.props.get("src").and_then(|v| {
+                    if let PropValue::Str(s) = v { Some(s.clone()) } else { None }
+                }),
+                _ => None,
+            };
+            let frame = n.frame.map(|r| DebugFrame {
+                x: r.x,
+                y: r.y,
+                width: r.width,
+                height: r.height,
+            });
+            let children = if n.hidden() {
+                Vec::new()
+            } else {
+                n.children.iter().map(|&c| walk(b, c)).collect()
+            };
+            DebugNode { id: id.0, kind, text, frame, children }
+        }
+        match self.root {
+            Some(root) => vec![walk(self, root)],
+            None => Vec::new(),
+        }
+    }
 }
 
 /// A mounted app on a [`MockBackend`].
@@ -1194,5 +1232,93 @@ impl TestApp {
     /// The native tree without frames.
     pub fn shape(&self) -> String {
         self.backend.shape()
+    }
+}
+
+#[cfg(all(test, feature = "hot-reload"))]
+mod debug_tree_tests {
+    use super::*;
+    use nilk_core::hot::DebugNode;
+
+    fn flatten(node: &DebugNode, out: &mut Vec<(String, Option<String>)>) {
+        out.push((node.kind.clone(), node.text.clone()));
+        for c in &node.children {
+            flatten(c, out);
+        }
+    }
+
+    #[test]
+    fn debug_tree_on_empty_backend_is_empty() {
+        let b = MockBackend::new();
+        let nodes = b.debug_tree();
+        assert!(nodes.is_empty(), "expected empty tree, got {nodes:?}");
+    }
+
+    #[test]
+    fn debug_tree_text_node() {
+        let mut b = MockBackend::new();
+        // Directly drive the backend to create a Text node with content.
+        let root_id = NodeId(1);
+        let text_id = NodeId(2);
+        b.create_node(root_id, NodeKind::View);
+        b.create_node(text_id, NodeKind::Text);
+        b.insert_child(root_id, text_id, 0);
+        b.set_text(text_id, "hello");
+        b.set_frame(root_id, Rect { x: 0.0, y: 0.0, width: 360.0, height: 100.0 });
+        b.set_frame(text_id, Rect { x: 0.0, y: 0.0, width: 40.0, height: 20.0 });
+        b.mount_root(root_id);
+        // Discard recorded ops — we only care about the tree.
+        let _ = b.take_ops();
+
+        let nodes = b.debug_tree();
+        let mut flat = Vec::new();
+        for n in &nodes {
+            flatten(n, &mut flat);
+        }
+        assert!(
+            flat.iter().any(|(k, t)| k == "Text" && t.as_deref() == Some("hello")),
+            "expected Text \"hello\" in {flat:?}"
+        );
+    }
+
+    #[test]
+    fn debug_tree_button_shows_label() {
+        let mut b = MockBackend::new();
+        let root_id = NodeId(1);
+        let btn_id = NodeId(2);
+        b.create_node(root_id, NodeKind::View);
+        b.create_node(btn_id, NodeKind::Button);
+        b.set_prop(btn_id, "label", &PropValue::Str("click me".into()));
+        b.insert_child(root_id, btn_id, 0);
+        b.set_frame(root_id, Rect { x: 0.0, y: 0.0, width: 360.0, height: 56.0 });
+        b.set_frame(btn_id, Rect { x: 0.0, y: 0.0, width: 80.0, height: 40.0 });
+        b.mount_root(root_id);
+        let _ = b.take_ops();
+
+        let nodes = b.debug_tree();
+        let mut flat = Vec::new();
+        for n in &nodes {
+            flatten(n, &mut flat);
+        }
+        assert!(
+            flat.iter().any(|(k, t)| k == "Button" && t.as_deref() == Some("click me")),
+            "expected Button \"click me\" in {flat:?}"
+        );
+    }
+
+    #[test]
+    fn debug_tree_frames_present() {
+        let mut b = MockBackend::new();
+        let root_id = NodeId(1);
+        b.create_node(root_id, NodeKind::View);
+        b.set_frame(root_id, Rect { x: 0.0, y: 0.0, width: 360.0, height: 640.0 });
+        b.mount_root(root_id);
+        let _ = b.take_ops();
+
+        let nodes = b.debug_tree();
+        assert!(
+            nodes.iter().any(|n| n.frame.is_some()),
+            "expected at least one node with a frame"
+        );
     }
 }
