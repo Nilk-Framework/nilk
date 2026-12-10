@@ -1,4 +1,27 @@
 //! `cargo nilk mcp`: MCP server over stdio for AI coding assistants.
+//!
+//! # Threat model (#104)
+//!
+//! The server can be steered by text it reads (logs, docs, app content).
+//! These limits prevent that from causing damage:
+//!
+//! 1. **Path confinement** – every `app` parameter and the screenshot
+//!    `save_to` path are resolved relative to the working directory and
+//!    checked with `is_inside` before use.  Symlink escapes are caught by
+//!    canonicalizing the first existing ancestor.
+//!
+//! 2. **Device selection** – only the device the user named (or the sole
+//!    connected one) is targeted.  No cross-device actions are possible.
+//!
+//! 3. **Release builds** – building or running a release APK/IPA triggers
+//!    signing and potentially a production upload.  The `build` and `run`
+//!    tools require `NILK_MCP_ALLOW_RELEASE=1` to proceed with
+//!    `profile: "release"`.
+//!
+//! 4. **No secrets in output** – logs are filtered to the app's PID so
+//!    other apps' tokens can't leak.  `doctor` reports tool presence and
+//!    version strings, never key material.  The snapshot written by `run`
+//!    contains only Rust source, never environment values.
 
 use anyhow::Result;
 use rmcp::{
@@ -212,12 +235,18 @@ impl Server {
         error message. `platform` is `\"android\"` or `\"ios\"`. \
         `profile` is `\"debug\"` (default) or `\"release\"`.")]
     fn build(&self, Parameters(input): Parameters<BuildInput>) -> String {
-        let app_dir = input.app.as_deref().map(Path::new);
-        let project = match Project::find(app_dir) {
+        let profile = build_profile(input.profile.as_deref());
+        if profile == android::Profile::Release && !allow_release() {
+            return "error: release builds require NILK_MCP_ALLOW_RELEASE=1".to_string();
+        }
+        let app_dir = match resolve_app_path(input.app.as_deref()) {
             Ok(p) => p,
             Err(e) => return format!("error: {e:#}"),
         };
-        let profile = build_profile(input.profile.as_deref());
+        let project = match Project::find(app_dir.as_deref()) {
+            Ok(p) => p,
+            Err(e) => return format!("error: {e:#}"),
+        };
         match input.platform.as_str() {
             "android" => {
                 let sdk = match android::Sdk::find() {
@@ -263,12 +292,18 @@ impl Server {
         `devices` tool to find device IDs. After launching, use the `logs` \
         tool to read its output.")]
     fn run(&self, Parameters(input): Parameters<RunInput>) -> String {
-        let app_dir = input.app.as_deref().map(Path::new);
-        let project = match Project::find(app_dir) {
+        let profile = build_profile(input.profile.as_deref());
+        if profile == android::Profile::Release && !allow_release() {
+            return "error: release builds require NILK_MCP_ALLOW_RELEASE=1".to_string();
+        }
+        let app_dir = match resolve_app_path(input.app.as_deref()) {
             Ok(p) => p,
             Err(e) => return format!("error: {e:#}"),
         };
-        let profile = build_profile(input.profile.as_deref());
+        let project = match Project::find(app_dir.as_deref()) {
+            Ok(p) => p,
+            Err(e) => return format!("error: {e:#}"),
+        };
         match input.platform.as_str() {
             "android" => {
                 let sdk = match android::Sdk::find() {
@@ -310,8 +345,11 @@ impl Server {
         their output. Use the `app` parameter if the working directory is not \
         the app.")]
     fn run_tests(&self, Parameters(input): Parameters<RunTestsInput>) -> String {
-        let app_dir = input.app.as_deref().map(Path::new);
-        let project = match Project::find(app_dir) {
+        let app_dir = match resolve_app_path(input.app.as_deref()) {
+            Ok(p) => p,
+            Err(e) => return format!("error: {e:#}"),
+        };
+        let project = match Project::find(app_dir.as_deref()) {
             Ok(p) => p,
             Err(e) => return format!("error: {e:#}"),
         };
@@ -323,8 +361,11 @@ impl Server {
         first). Rust panics are prefixed with `[PANIC]`. Only this app's \
         lines are returned — other apps are never included.")]
     fn logs(&self, Parameters(input): Parameters<LogsInput>) -> String {
-        let app_dir = input.app.as_deref().map(Path::new);
-        let project = match Project::find(app_dir) {
+        let app_dir = match resolve_app_path(input.app.as_deref()) {
+            Ok(p) => p,
+            Err(e) => return format!("error: {e:#}"),
+        };
+        let project = match Project::find(app_dir.as_deref()) {
             Ok(p) => p,
             Err(e) => return format!("error: {e:#}"),
         };
@@ -375,7 +416,25 @@ impl Server {
             Ok(d) => d,
             Err(e) => return format!("error: {e:#}"),
         };
-        match capture_screenshot(&sdk, &device, input.save_to.as_deref()) {
+        // If the caller named a destination, confine it to CWD.
+        let save_to: Option<String> = match input.save_to.as_deref() {
+            None => None,
+            Some(raw) => {
+                let cwd = match std::env::current_dir() {
+                    Ok(d) => d,
+                    Err(e) => return format!("error: {e:#}"),
+                };
+                let dest = cwd.join(raw);
+                if !is_inside(&dest, &cwd) {
+                    return format!(
+                        "error: save_to path {} escapes the working directory",
+                        dest.display()
+                    );
+                }
+                Some(dest.display().to_string())
+            }
+        };
+        match capture_screenshot(&sdk, &device, save_to.as_deref()) {
             Ok(path) => format!("Screenshot saved to: {path}"),
             Err(e) => format!("error: {e:#}"),
         }
@@ -386,8 +445,11 @@ impl Server {
         anything else returns `{\"restart_needed\": true, \"reason\": \"...\"}`. \
         Run `run` first; `hot_reload` reads the snapshot saved at that time.")]
     fn hot_reload(&self, Parameters(input): Parameters<HotReloadInput>) -> String {
-        let app_dir = input.app.as_deref().map(Path::new);
-        let project = match Project::find(app_dir) {
+        let app_dir = match resolve_app_path(input.app.as_deref()) {
+            Ok(p) => p,
+            Err(e) => return format!("error: {e:#}"),
+        };
+        let project = match Project::find(app_dir.as_deref()) {
             Ok(p) => p,
             Err(e) => return format!("error: {e:#}"),
         };
@@ -410,8 +472,11 @@ impl Server {
         After restarting, any `hot_reload` patches are lost; use `run` or \
         `hot_reload` to restore them.")]
     fn restart(&self, Parameters(input): Parameters<RestartInput>) -> String {
-        let app_dir = input.app.as_deref().map(Path::new);
-        let project = match Project::find(app_dir) {
+        let app_dir = match resolve_app_path(input.app.as_deref()) {
+            Ok(p) => p,
+            Err(e) => return format!("error: {e:#}"),
+        };
+        let project = match Project::find(app_dir.as_deref()) {
             Ok(p) => p,
             Err(e) => return format!("error: {e:#}"),
         };
@@ -982,6 +1047,30 @@ fn restart_app(project: &Project, sdk: &android::Sdk, device: &android::Device) 
     Ok(format!("Restarted {} on {}", id, device.serial))
 }
 
+/// Returns `true` if the user has opted in to release builds from the MCP
+/// server.  Release builds trigger signing and can reach production; they
+/// must be explicitly allowed.
+fn allow_release() -> bool {
+    std::env::var_os("NILK_MCP_ALLOW_RELEASE")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false)
+}
+
+/// Resolve an optional `app` parameter to a `Path` that is confirmed to be
+/// inside the current working directory.  Returns `None` when no `app` was
+/// given (callers then let `Project::find` search upward from CWD).
+fn resolve_app_path(app: Option<&str>) -> Result<Option<PathBuf>> {
+    let Some(raw) = app else {
+        return Ok(None);
+    };
+    let cwd = std::env::current_dir()?;
+    let dest = cwd.join(raw);
+    if !is_inside(&dest, &cwd) {
+        anyhow::bail!("app path {} escapes the working directory", dest.display());
+    }
+    Ok(Some(dest))
+}
+
 fn new_app_in(cwd: &Path, input: NewAppInput) -> Result<String> {
     let dest = cwd.join(&input.path);
     if !is_inside(&dest, cwd) {
@@ -1072,6 +1161,48 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{err:#}").contains("escapes"), "{err:#}");
+    }
+
+    #[test]
+    fn resolve_app_path_confines_to_cwd() {
+        // A relative subdirectory is fine.
+        let result = {
+            let tmp = tempfile::tempdir().unwrap();
+            std::env::set_current_dir(tmp.path()).unwrap();
+            resolve_app_path(Some("my-app"))
+        };
+        assert!(result.is_ok(), "{result:?}");
+
+        // A traversal escape is rejected.
+        let tmp = tempfile::tempdir().unwrap();
+        let sub = tmp.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::env::set_current_dir(&sub).unwrap();
+        let err = resolve_app_path(Some("../escape")).unwrap_err();
+        assert!(format!("{err:#}").contains("escapes"), "{err:#}");
+    }
+
+    #[test]
+    fn release_blocked_without_env_var() {
+        // Clear any ambient env var so the test is deterministic.
+        // SAFETY: single-threaded test; no concurrent env reads.
+        unsafe { std::env::remove_var("NILK_MCP_ALLOW_RELEASE") };
+        assert!(!allow_release());
+        unsafe { std::env::set_var("NILK_MCP_ALLOW_RELEASE", "1") };
+        assert!(allow_release());
+        unsafe { std::env::remove_var("NILK_MCP_ALLOW_RELEASE") };
+        assert!(!allow_release());
+    }
+
+    #[test]
+    fn screenshot_save_to_escape_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sub = tmp.path().join("proj");
+        std::fs::create_dir(&sub).unwrap();
+        std::env::set_current_dir(&sub).unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let dest = cwd.join("../outside.png");
+        assert!(!is_inside(&dest, &cwd));
     }
 
     #[test]
