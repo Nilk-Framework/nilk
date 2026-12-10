@@ -18,6 +18,7 @@ mod doctor;
 mod files;
 mod hot;
 mod ios;
+mod mcp;
 mod new;
 mod plugins;
 mod project;
@@ -80,6 +81,8 @@ enum Cmd {
     },
     /// Check that the tools a build needs are installed.
     Doctor,
+    /// Serve an MCP server over stdio for AI coding assistants.
+    Mcp,
     /// Work with plugins: crates with native code apps can depend on.
     Plugin {
         #[command(subcommand)]
@@ -159,6 +162,7 @@ fn run(cmd: Cmd) -> Result<bool> {
             })?;
         }
         Cmd::Doctor => return Ok(doctor::run()),
+        Cmd::Mcp => mcp::run()?,
         Cmd::Plugin {
             command: PluginCmd::New { path, nilk_path },
         } => {
