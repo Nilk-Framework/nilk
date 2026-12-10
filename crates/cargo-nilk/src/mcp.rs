@@ -90,6 +90,24 @@ struct RunTestsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct LogsInput {
+    /// Android device serial from `adb devices`. Required when more than one
+    /// device is connected.
+    #[serde(default)]
+    device: Option<String>,
+    /// App directory (default: nearest directory with a `Nilk.toml`).
+    #[serde(default)]
+    app: Option<String>,
+    /// Maximum number of log lines to return (default: 100, max: 500).
+    #[serde(default)]
+    lines: Option<usize>,
+    /// Minimum log level: `"verbose"` (default), `"debug"`, `"info"`,
+    /// `"warn"`, or `"error"`.
+    #[serde(default)]
+    level: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct SearchDocsInput {
     /// The text to search for (case-insensitive).
     query: String,
@@ -257,6 +275,32 @@ impl Server {
         run_tests_in(&project, input.filter.as_deref())
     }
 
+    #[tool(description = "Return recent log lines from the running Nilk app \
+        on an Android device. The app must already be launched (use `run` \
+        first). Rust panics are prefixed with `[PANIC]`. Only this app's \
+        lines are returned — other apps are never included.")]
+    fn logs(&self, Parameters(input): Parameters<LogsInput>) -> String {
+        let app_dir = input.app.as_deref().map(Path::new);
+        let project = match Project::find(app_dir) {
+            Ok(p) => p,
+            Err(e) => return format!("error: {e:#}"),
+        };
+        let sdk = match android::Sdk::find() {
+            Ok(s) => s,
+            Err(e) => return format!("error: {e:#}"),
+        };
+        let device = match android::device(&sdk, input.device.as_deref()) {
+            Ok(d) => d,
+            Err(e) => return format!("error: {e:#}"),
+        };
+        let lines = input.lines.unwrap_or(100).min(500);
+        let level = log_level_filter(input.level.as_deref());
+        match fetch_logs(&project, &sdk, &device, lines, level) {
+            Ok(text) => text,
+            Err(e) => format!("error: {e:#}"),
+        }
+    }
+
     #[tool(description = "Search the Nilk documentation. Returns up to \
         `limit` matching excerpts with their page slug and title. Use the \
         `nilk://docs/{slug}` resources to read a full page.")]
@@ -356,6 +400,89 @@ impl ServerHandler for Server {
                 None,
             )),
         }
+    }
+}
+
+fn log_level_filter(level: Option<&str>) -> &'static str {
+    match level {
+        Some("error") => "*:E",
+        Some("warn") => "*:W",
+        Some("info") => "*:I",
+        Some("debug") => "*:D",
+        _ => "*:V",
+    }
+}
+
+/// Fetch up to `lines` recent log lines for the app's PID on `device`.
+fn fetch_logs(
+    project: &crate::project::Project,
+    sdk: &android::Sdk,
+    device: &android::Device,
+    lines: usize,
+    level: &str,
+) -> Result<String> {
+    use anyhow::Context as _;
+
+    let id = &project.config.app.id;
+
+    // Look up the app's PID. If it isn't running, say so clearly.
+    let pid_out = device
+        .adb(sdk)
+        .args(["shell", "pidof", "-s", id])
+        .output()
+        .context("adb shell pidof")?;
+    let pid = String::from_utf8_lossy(&pid_out.stdout).trim().to_string();
+    if pid.is_empty() {
+        anyhow::bail!(
+            "{id} is not running on {}. Launch it with the `run` tool first.",
+            device.serial
+        );
+    }
+
+    // Dump the recent log buffer for this PID and exit (-d).
+    let raw = device
+        .adb(sdk)
+        .args([
+            "logcat",
+            "-d",
+            "-v",
+            "brief",
+            &format!("--pid={pid}"),
+            "-t",
+            &lines.to_string(),
+            level,
+        ])
+        .output()
+        .context("adb logcat")?;
+
+    if !raw.status.success() {
+        let stderr = String::from_utf8_lossy(&raw.stderr);
+        anyhow::bail!("adb logcat failed: {}", stderr.trim());
+    }
+
+    let text = String::from_utf8_lossy(&raw.stdout);
+    Ok(format_logcat(&text))
+}
+
+/// Format logcat output: highlight Rust panic lines with `[PANIC]`.
+fn format_logcat(raw: &str) -> String {
+    let mut out = String::new();
+    for line in raw.lines() {
+        // logcat -v brief format: `P/tag(pid): message`
+        // Rust panics log under tag "RustPanic" or as "FATAL EXCEPTION" text.
+        let is_panic = line.contains("RustPanic")
+            || line.contains("thread 'main' panicked")
+            || line.contains("FATAL EXCEPTION");
+        if is_panic {
+            out.push_str("[PANIC] ");
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if out.is_empty() {
+        "No log lines found. The app may not have written anything yet.".to_string()
+    } else {
+        out.trim_end().to_string()
     }
 }
 
