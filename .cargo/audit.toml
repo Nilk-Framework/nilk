@@ -1,0 +1,23 @@
+# cargo-audit reads Cargo.lock, which lists every optional dependency
+# whether or not anything enables it. These advisories are for crates
+# that Nilk doesn't compile, or only runs as a build-time macro.
+# cargo-deny (deny.toml) checks the crates that are actually built.
+#
+# Check before adding an ID here:
+#   cargo tree -i <crate> --workspace --all-features --target all -e normal,build
+# and remove it once the dependency that brings it in moves on.
+
+[advisories]
+ignore = [
+    # crypto-bigint 0.5: timing variability. Lock-only: it comes with
+    # alloy-primitives' optional `k256` feature, which Nilk doesn't enable.
+    # elliptic-curve 0.13 can't use the patched 0.7.
+    "RUSTSEC-2026-0387",
+    # chrono: unmaintained. Lock-only, through ruint's optional `ark-ff`.
+    "RUSTSEC-2026-0543",
+    # derivative: unmaintained. Lock-only, through ruint's optional `ark-ff`.
+    "RUSTSEC-2024-0388",
+    # paste: unmaintained. A proc macro used by alloy-primitives and
+    # syn-solidity while compiling; none of its code ends up in an app.
+    "RUSTSEC-2024-0436",
+]
