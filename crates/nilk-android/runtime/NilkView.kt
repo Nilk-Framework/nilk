@@ -687,6 +687,62 @@ open class NilkView(context: Context) : ViewGroup(context) {
             }
         }
 
+        /**
+         * MIUI's variable system font, when the ROM is MIUI. MIUI swaps the
+         * typeface of every paint drawing system text for this font at its
+         * own weights (its bold is barely heavier than regular), except a
+         * typeface made from a font file, which it leaves alone.
+         */
+        private val miuiFont: android.graphics.fonts.Font? by lazy {
+            if (Build.VERSION.SDK_INT < 31) return@lazy null
+            val miui = try {
+                Class.forName("miui.util.TypefaceUtils"); true
+            } catch (_: Throwable) {
+                false
+            }
+            if (!miui) return@lazy null
+            val p = Paint()
+            p.typeface = Typeface.create("miui", Typeface.NORMAL)
+            val glyphs = android.graphics.text.TextRunShaper
+                .shapeTextRun("a", 0, 1, 0, 1, 0f, 0f, false, p)
+            val font = if (glyphs.glyphCount() > 0) glyphs.getFont(0) else null
+            font?.takeIf { f -> f.file != null && f.axes?.any { it.tag == "wght" } == true }
+        }
+
+        /** [weighted] typefaces by weight, made once each. */
+        private val weightedFaces = java.util.concurrent.ConcurrentHashMap<Int, Typeface>()
+
+        /**
+         * The typeface for [s]: on MIUI, upright system text other than
+         * regular is made from MIUI's font file with the 'wght' axis at its
+         * weight (once each: making a typeface takes about 20 ms). The font
+         * has no italic, so slanted text keeps the system's typeface.
+         */
+        private fun weighted(s: Style): Typeface {
+            val base = typeface(s)
+            if (s.weight == 400 || s.italic || s.family != null || Build.VERSION.SDK_INT < 31) {
+                return base
+            }
+            val font = miuiFont ?: return base
+            return weightedFaces.getOrPut(s.weight) { fromFile(font, s.weight) ?: base }
+        }
+
+        @android.annotation.TargetApi(31)
+        private fun fromFile(font: android.graphics.fonts.Font, weight: Int): Typeface? {
+            val axes = font.axes.orEmpty().filter { it.tag != "wght" }
+                .map { "'${it.tag}' ${it.styleValue}" } + "'wght' $weight"
+            return try {
+                Typeface.Builder(font.file!!)
+                    .setTtcIndex(font.ttcIndex)
+                    .setFontVariationSettings(axes.joinToString(","))
+                    .setWeight(weight)
+                    .setFallback("sans-serif")
+                    .build()
+            } catch (_: Exception) {
+                null
+            }
+        }
+
         private fun decorate(flags: Int, decoration: Int): Int {
             val cleared = flags and (Paint.UNDERLINE_TEXT_FLAG or Paint.STRIKE_THRU_TEXT_FLAG).inv()
             return cleared or when (decoration) {
@@ -701,10 +757,7 @@ open class NilkView(context: Context) : ViewGroup(context) {
         private class RunSpan(ctx: Context, s: Style) : MetricAffectingSpan() {
             private val size = s.size ?: DEFAULT_TEXT_SP
             private val sizePx = sp(ctx, size)
-            private val typeface = typeface(s)
-            /** The weight axis for variable fonts (MIUI's system font draws
-             *  at its default weight whatever face is picked). */
-            private val variation = if (s.weight != 400) "'wght' ${s.weight}" else null
+            private val typeface = weighted(s)
             private val letterSpacing = (s.letterSpacing ?: 0f) / size
             private val color = s.color
             private val decoration = if (s.drawsDecoration) 0 else s.decoration
@@ -716,7 +769,6 @@ open class NilkView(context: Context) : ViewGroup(context) {
             override fun updateMeasureState(p: TextPaint) {
                 p.textSize = sizePx
                 p.typeface = typeface
-                if (Build.VERSION.SDK_INT >= 26) p.fontVariationSettings = variation
                 p.letterSpacing = letterSpacing
             }
 
