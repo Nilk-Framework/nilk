@@ -156,7 +156,8 @@ fn button(
     }
 }
 
-/// A sheet's frame: rounded top, the theme's surface, padded.
+/// A sheet's frame: rounded, the theme's surface, padded, and clear of
+/// the status bar and notch.
 fn frame(theme: &Web3Theme, children: Vec<Widget>) -> Widget {
     Container::new()
         .padding(EdgeInsets::all(20.0))
@@ -165,7 +166,9 @@ fn frame(theme: &Web3Theme, children: Vec<Widget>) -> Widget {
                 .color(theme.surface)
                 .border_radius(BorderRadius::circular(16.0)),
         )
-        .child(SingleChildScrollView::new().child(Column::new().spacing(12).children(children)))
+        .child(SafeArea::new().child(
+            SingleChildScrollView::new().child(Column::new().spacing(12).children(children)),
+        ))
         .into()
 }
 

@@ -380,3 +380,17 @@ pub fn Settings() -> Widget {
         </View>
     }
 }
+
+/// The app on a phone: [`setup`] once, with the WalletConnect project id
+/// from the `WALLETCONNECT_PROJECT_ID` environment variable at build time.
+#[component]
+pub fn Main() -> Widget {
+    let connector = use_hook(|| setup(option_env!("WALLETCONNECT_PROJECT_ID").unwrap_or_default()));
+    App::new().connector(connector).into()
+}
+
+#[cfg(target_os = "android")]
+nilk_android::export_app!(Main);
+
+#[cfg(target_os = "ios")]
+nilk_ios::export_app!(Main);

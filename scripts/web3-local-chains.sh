@@ -48,14 +48,15 @@ up() {
   fi
   if ! docker inspect "$STELLAR_CONTAINER" >/dev/null 2>&1; then
     docker run -d --rm --name "$STELLAR_CONTAINER" -p 8001:8000 \
-      stellar/quickstart:latest --local --enable core,horizon >/dev/null
+      stellar/quickstart:latest --local >/dev/null
   fi
 
   wait_for anvil "rpc_ok $EVM_RPC '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_chainId\",\"params\":[]}'" 60
   wait_for solana-test-validator "rpc_ok $SOLANA_RPC '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getHealth\"}'" 120
   # Horizon answers before it has ingested a ledger; friendbot needs one.
   wait_for horizon "curl -sf $HORIZON_URL/ | grep -Eq '\"history_latest_ledger\": *[1-9]'" 300
-  wait_for friendbot "curl -sf -o /dev/null -w '%{http_code}' '$HORIZON_URL/friendbot' | grep -qv '^5'" 120
+  # Without an addr, a running friendbot answers 400.
+  wait_for friendbot "curl -s -o /dev/null -w '%{http_code}' '$HORIZON_URL/friendbot' | grep -q '^400'" 300
 
   cat <<ENV
 export NILK_EVM_RPC=$EVM_RPC
