@@ -491,6 +491,13 @@ fn render_list(p: ListProps) -> Widget {
             start += e;
             total = start;
         }
+        // Nothing measured yet: build the first item alone. Its layout,
+        // later in the same flush, sizes the estimate that fills the view,
+        // so a guess far below the real extent doesn't build (and measure
+        // the texts of) many items that won't be on screen.
+        if n == 0 && p.item_extent.is_none() && first != usize::MAX {
+            last = first;
+        }
         let range = if first == usize::MAX {
             (0, 0, total, 0.0)
         } else {
