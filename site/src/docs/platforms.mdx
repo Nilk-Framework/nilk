@@ -72,9 +72,8 @@ cargo nilk build android --release
 ```
 
 Release APKs are signed with the debug key for now, so they can be
-installed but not uploaded to Google Play. R8 is off; if you turn it on,
-the generated `proguard-rules.pro` keeps the `dev.nilk.*` classes Rust
-looks up by name.
+installed but not uploaded to Google Play. Release builds are shrunk and
+optimized with R8 (`[android] minify`).
 
 ## iOS
 

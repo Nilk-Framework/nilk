@@ -69,6 +69,7 @@ redirect_scheme = "myapp"    # must be in app.url_schemes
 | `app.build` | `1` | The build number. |
 | `android.min_sdk` | `24` | The lowest Android API level; Nilk needs 24 (Android 7.0). |
 | `android.permissions` | `[]` | `<uses-permission>`s the app needs beside its plugins' ones. |
+| `android.minify` | `true` | Shrink and optimize release builds with R8. Turn it off if a plugin's Kotlin or Java code finds classes by name (reflection) without keeping them. |
 | `ios.deployment_target` | `"15.0"` | The lowest iOS version. |
 | `ios.team_id` | `""` | Your Apple developer team id. Not needed for the simulator. |
 | `ios.info` | `{}` | Info.plist entries, such as the purpose strings iOS shows when asking for a permission. A string wins over plugins' entries; a list of strings (`LSApplicationQueriesSchemes = ["mail"]`) is merged with theirs. |

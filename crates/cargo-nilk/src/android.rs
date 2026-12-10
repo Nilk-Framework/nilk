@@ -377,6 +377,7 @@ fn generate(project: &Project, sdk: &Sdk, runtime: &Path, out: &Path) -> Result<
     let project_name = project.project_name();
     let min_sdk = project.config.android.min_sdk.to_string();
     let build_number = app.build.to_string();
+    let minify = project.config.android.minify.to_string();
     let vars = [
         ("project", project_name.as_str()),
         ("ndk_version", sdk.ndk_version.as_str()),
@@ -385,6 +386,7 @@ fn generate(project: &Project, sdk: &Sdk, runtime: &Path, out: &Path) -> Result<
         ("min_sdk", min_sdk.as_str()),
         ("build_number", build_number.as_str()),
         ("assets_dir", assets_kts.as_str()),
+        ("minify", minify.as_str()),
     ];
     let app_name = files::kotlin_str(&app.name);
     let version = files::kotlin_str(&app.version);

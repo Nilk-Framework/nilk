@@ -22,10 +22,10 @@ android {
 
     buildTypes {
         release {
-            // R8 is off: Rust looks up dev.nilk.* classes by name over JNI.
-            // If you enable it, keep proguard-rules.pro.
-            isMinifyEnabled = false
-            proguardFiles("proguard-rules.pro")
+            // R8 (`[android] minify` in Nilk.toml): proguard-rules.pro keeps
+            // what Rust looks up by name over JNI.
+            isMinifyEnabled = {{minify}}
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Debug-signed so `assembleRelease` installs without a keystore.
             signingConfig = signingConfigs.getByName("debug")
         }
