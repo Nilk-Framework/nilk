@@ -153,6 +153,32 @@ fn list_builds_only_what_is_near_the_viewport() {
 }
 
 #[test]
+fn first_build_does_not_overbuild_tall_items() {
+    // Items of 10 lines (200), far above the 56 estimate.
+    let mut app = TestApp::new(
+        ListView::builder()
+            .item_count(1000)
+            .item_builder(|i| Text::new(format!("item {i}{}", "\nline".repeat(9)))),
+    );
+    // 640 visible + 250 below: items 0 to 4.
+    let tall: Vec<_> = app
+        .backend
+        .all(NodeKind::Text)
+        .into_iter()
+        .filter(|&id| app.backend.text(id).starts_with("item "))
+        .collect();
+    assert_eq!(tall.len(), 5);
+    // The first item alone sized the estimate: no row was built (with its
+    // texts measured) and then dropped.
+    let made = app
+        .log()
+        .iter()
+        .filter(|op| op.starts_with("create") && op.contains("Text"))
+        .count();
+    assert_eq!(made, 5);
+}
+
+#[test]
 fn scrolling_recycles_rows() {
     let mut app = TestApp::new(feed(1000));
     let sv = app.scroll_view(0);
