@@ -7,11 +7,11 @@
 //! The `Mcp-Session-Id` header is echoed back on every request so the
 //! server can resume a dropped connection.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde_json::Value;
 
 use crate::error::McpError;
@@ -25,8 +25,7 @@ fn build_client() -> reqwest::Client {
             let roots = rustls::RootCertStore {
                 roots: webpki_roots::TLS_SERVER_ROOTS.into(),
             };
-            let provider =
-                std::sync::Arc::new(rustls::crypto::ring::default_provider());
+            let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
             let tls = rustls::ClientConfig::builder_with_provider(provider)
                 .with_protocol_versions(rustls::DEFAULT_VERSIONS)
                 .expect("rustls protocol versions")
@@ -64,8 +63,7 @@ impl Transport {
     }
 
     pub fn with_bearer_token(mut self, token: &str) -> Self {
-        let value = HeaderValue::from_str(&format!("Bearer {token}"))
-            .expect("valid token header");
+        let value = HeaderValue::from_str(&format!("Bearer {token}")).expect("valid token header");
         self.extra_headers
             .insert(reqwest::header::AUTHORIZATION, value);
         self
@@ -148,17 +146,11 @@ impl Transport {
             .get("Mcp-Session-Id")
             .and_then(|v| v.to_str().ok())
         {
-            *self
-                .session_id
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = Some(id.to_string());
+            *self.session_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.to_string());
         }
 
         if !resp.status().is_success() {
-            return Err(McpError::Transport(format!(
-                "HTTP {}",
-                resp.status()
-            )));
+            return Err(McpError::Transport(format!("HTTP {}", resp.status())));
         }
 
         let ct = resp
@@ -177,15 +169,11 @@ impl Transport {
         }
     }
 
-    async fn collect_sse(
-        &self,
-        resp: reqwest::Response,
-    ) -> Result<Vec<Response>, McpError> {
+    async fn collect_sse(&self, resp: reqwest::Response) -> Result<Vec<Response>, McpError> {
         use reqwest::header::HeaderValue;
 
         let bytes = resp.bytes().await?;
-        let text =
-            std::str::from_utf8(&bytes).map_err(|e| McpError::Parse(e.to_string()))?;
+        let text = std::str::from_utf8(&bytes).map_err(|e| McpError::Parse(e.to_string()))?;
 
         let mut results = Vec::new();
         for line in text.lines() {
@@ -206,10 +194,7 @@ impl Transport {
 
 /// Resolve the first response with `id == req_id` or return a protocol
 /// error.
-pub(crate) fn pick_response(
-    responses: Vec<Response>,
-    req_id: u64,
-) -> Result<Value, McpError> {
+pub(crate) fn pick_response(responses: Vec<Response>, req_id: u64) -> Result<Value, McpError> {
     let target = serde_json::json!(req_id);
     for r in responses {
         if r.id.as_ref() == Some(&target) {

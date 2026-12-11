@@ -65,7 +65,10 @@ impl McpClient {
         pick_response(responses, id)?;
         self.inner.initialized.store(true, Ordering::Relaxed);
         // Send the initialized notification (no response expected).
-        self.inner.transport.notify("notifications/initialized", json!({})).await;
+        self.inner
+            .transport
+            .notify("notifications/initialized", json!({}))
+            .await;
         Ok(())
     }
 
@@ -103,8 +106,7 @@ impl McpClient {
         let id = self.inner.transport.next_id();
         let req = Request::new(id, "resources/list", Some(json!({})));
         let res = pick_response(self.inner.transport.send(&req).await?, id)?;
-        let resources: Vec<Resource> =
-            serde_json::from_value(res["resources"].clone())?;
+        let resources: Vec<Resource> = serde_json::from_value(res["resources"].clone())?;
         Ok(resources)
     }
 
@@ -113,8 +115,7 @@ impl McpClient {
         let id = self.inner.transport.next_id();
         let req = Request::new(id, "resources/read", Some(json!({ "uri": uri })));
         let res = pick_response(self.inner.transport.send(&req).await?, id)?;
-        let contents: Vec<ResourceContents> =
-            serde_json::from_value(res["contents"].clone())?;
+        let contents: Vec<ResourceContents> = serde_json::from_value(res["contents"].clone())?;
         Ok(contents)
     }
 
@@ -125,8 +126,7 @@ impl McpClient {
         let id = self.inner.transport.next_id();
         let req = Request::new(id, "prompts/list", Some(json!({})));
         let res = pick_response(self.inner.transport.send(&req).await?, id)?;
-        let prompts: Vec<Prompt> =
-            serde_json::from_value(res["prompts"].clone())?;
+        let prompts: Vec<Prompt> = serde_json::from_value(res["prompts"].clone())?;
         Ok(prompts)
     }
 

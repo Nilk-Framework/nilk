@@ -6,7 +6,11 @@ pub enum McpError {
     /// A network or HTTP-level problem.
     Transport(String),
     /// The server returned a JSON-RPC error object.
-    Protocol { code: i64, message: String, data: Option<serde_json::Value> },
+    Protocol {
+        code: i64,
+        message: String,
+        data: Option<serde_json::Value>,
+    },
     /// A response could not be parsed.
     Parse(String),
     /// The request timed out.

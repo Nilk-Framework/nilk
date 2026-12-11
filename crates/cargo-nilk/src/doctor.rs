@@ -41,7 +41,10 @@ struct Collector {
 
 impl Collector {
     fn new(section: &'static str) -> Self {
-        Collector { section, items: Vec::new() }
+        Collector {
+            section,
+            items: Vec::new(),
+        }
     }
 
     fn section(&mut self, s: &'static str) {
@@ -58,7 +61,12 @@ impl Collector {
         });
     }
 
-    fn bad(&mut self, name: impl Into<String>, detail: impl std::fmt::Display, fix: impl Into<String>) {
+    fn bad(
+        &mut self,
+        name: impl Into<String>,
+        detail: impl std::fmt::Display,
+        fix: impl Into<String>,
+    ) {
         self.items.push(CheckItem {
             section: self.section,
             status: CheckStatus::Bad,
@@ -79,8 +87,14 @@ impl Collector {
     }
 
     fn finish(self) -> CheckResult {
-        let ok = !self.items.iter().any(|i| matches!(i.status, CheckStatus::Bad));
-        CheckResult { ok, items: self.items }
+        let ok = !self
+            .items
+            .iter()
+            .any(|i| matches!(i.status, CheckStatus::Bad));
+        CheckResult {
+            ok,
+            items: self.items,
+        }
     }
 }
 
@@ -137,11 +151,18 @@ pub fn check() -> CheckResult {
     c.section("Android");
     match Sdk::sdk_dir() {
         Ok(dir) => c.ok("SDK", dir.display()),
-        Err(e) => c.bad("Android SDK", e, "install Android Studio and set ANDROID_HOME"),
+        Err(e) => c.bad(
+            "Android SDK",
+            e,
+            "install Android Studio and set ANDROID_HOME",
+        ),
     }
     match Sdk::find() {
         Ok(sdk) => {
-            c.ok("NDK", format!("{} ({})", sdk.ndk_version, sdk.ndk.display()));
+            c.ok(
+                "NDK",
+                format!("{} ({})", sdk.ndk_version, sdk.ndk.display()),
+            );
             match version_of(&sdk.adb().to_string_lossy(), &["version"]) {
                 Some(v) => c.ok("adb", v),
                 None => c.bad(
@@ -215,14 +236,24 @@ pub fn run() -> bool {
         }
         match &item.status {
             CheckStatus::Ok => {
-                eprintln!("  {} {}: {}", files::paint("32", "✓"), item.name, item.detail)
+                eprintln!(
+                    "  {} {}: {}",
+                    files::paint("32", "✓"),
+                    item.name,
+                    item.detail
+                )
             }
             CheckStatus::Bad => {
                 let fix = item.fix.as_deref().unwrap_or("");
                 eprintln!("  {} {}\n      {fix}", files::paint("31", "✗"), item.name);
             }
             CheckStatus::Info => {
-                eprintln!("  {} {}: {}", files::paint("33", "•"), item.name, item.detail)
+                eprintln!(
+                    "  {} {}: {}",
+                    files::paint("33", "•"),
+                    item.name,
+                    item.detail
+                )
             }
         }
     }
@@ -230,7 +261,11 @@ pub fn run() -> bool {
     if result.ok {
         eprintln!("Everything needed is installed.");
     } else {
-        let n = result.items.iter().filter(|i| matches!(i.status, CheckStatus::Bad)).count();
+        let n = result
+            .items
+            .iter()
+            .filter(|i| matches!(i.status, CheckStatus::Bad))
+            .count();
         eprintln!("{n} problem(s) found.");
     }
     result.ok
@@ -247,7 +282,10 @@ mod tests {
         let result = check();
         assert!(!result.items.is_empty());
         // ok == true only if no Bad items
-        let any_bad = result.items.iter().any(|i| matches!(i.status, CheckStatus::Bad));
+        let any_bad = result
+            .items
+            .iter()
+            .any(|i| matches!(i.status, CheckStatus::Bad));
         assert_eq!(result.ok, !any_bad);
         // Every Bad item has a fix
         for item in &result.items {

@@ -588,10 +588,7 @@ pub enum DebugRequestKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DebugReply {
     /// The widget tree at the time of the request.
-    Tree {
-        version: u32,
-        nodes: Vec<DebugNode>,
-    },
+    Tree { version: u32, nodes: Vec<DebugNode> },
     /// The client sent a protocol version the app doesn't support.
     UnknownVersion { expected: u32 },
 }

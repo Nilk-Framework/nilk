@@ -25,10 +25,7 @@
 
 use anyhow::Result;
 use rmcp::{
-    ErrorData as McpError,
-    RoleServer,
-    ServerHandler,
-    ServiceExt,
+    ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
     handler::server::wrapper::Parameters,
     model::{
         ListResourceTemplatesResult, ListResourcesResult, PaginatedRequestParams,
@@ -505,9 +502,7 @@ impl Server {
         }
         let mut out = String::new();
         for (slug, title, excerpt) in results {
-            out.push_str(&format!(
-                "nilk://docs/{slug} — {title}\n{excerpt}\n\n"
-            ));
+            out.push_str(&format!("nilk://docs/{slug} — {title}\n{excerpt}\n\n"));
         }
         out.trim_end().to_string()
     }
@@ -584,8 +579,9 @@ impl ServerHandler for Server {
             .trim_start_matches('/');
         match docs::markdown(slug) {
             Some(content) => {
-                let contents = vec![ResourceContents::text(content, uri.clone())
-                    .with_mime_type("text/markdown")];
+                let contents = vec![
+                    ResourceContents::text(content, uri.clone()).with_mime_type("text/markdown"),
+                ];
                 Ok(ReadResourceResult::new(contents).into())
             }
             None => Err(McpError::invalid_params(
@@ -731,7 +727,9 @@ fn run_tests_in(project: &Project, filter: Option<&str>) -> String {
         // Include failing tests from stdout.
         let failures: String = stdout
             .lines()
-            .filter(|l| l.starts_with("FAILED") || l.starts_with("failures:") || l.contains("FAILED"))
+            .filter(|l| {
+                l.starts_with("FAILED") || l.starts_with("failures:") || l.contains("FAILED")
+            })
             .take(20)
             .collect::<Vec<_>>()
             .join("\n");
@@ -764,9 +762,8 @@ fn fetch_widget_tree(sdk: &android::Sdk, device: &android::Device) -> Result<Str
         .output();
 
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], nilk_hot::DEBUG_PORT));
-    let stream =
-        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3))
-            .context("connecting to debug channel — is the app running as a debug build?")?;
+    let stream = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3))
+        .context("connecting to debug channel — is the app running as a debug build?")?;
     stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     let mut writer = stream.try_clone()?;
     let mut reader = std::io::BufReader::new(stream);
@@ -845,11 +842,7 @@ fn save_hot_snapshot(project: &Project) -> Result<()> {
 }
 
 /// Recursively collect `.rs` file contents (skipping `target/` and hidden dirs).
-fn collect_sources(
-    dir: &Path,
-    skip: &Path,
-    out: &mut std::collections::BTreeMap<String, String>,
-) {
+fn collect_sources(dir: &Path, skip: &Path, out: &mut std::collections::BTreeMap<String, String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -894,8 +887,7 @@ fn send_hot_reload(
         serde_json::from_str(&snap_json).context("reading hot-reload snapshot")?;
 
     // Collect current sources.
-    let mut current: std::collections::BTreeMap<String, String> =
-        std::collections::BTreeMap::new();
+    let mut current: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     collect_sources(&project.dir, &project.target_dir, &mut current);
 
     // Check for file additions/removals (always require a rebuild).
@@ -993,7 +985,9 @@ fn send_hot_reload(
 
     let mut reader = std::io::BufReader::new(stream);
     let mut line = String::new();
-    reader.read_line(&mut line).context("reading hot-reload reply")?;
+    reader
+        .read_line(&mut line)
+        .context("reading hot-reload reply")?;
     let reply: nilk_hot::Reply =
         serde_json::from_str(line.trim()).context("parsing hot-reload reply")?;
 

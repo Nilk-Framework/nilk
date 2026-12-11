@@ -10,14 +10,14 @@
 //! println!("{}", result.content[0].as_text().unwrap_or(""));
 //! ```
 
+mod client;
 pub mod error;
 pub mod protocol;
 mod transport;
-mod client;
 
 pub use client::McpClient;
 pub use error::McpError;
 pub use protocol::{
-    CallToolResult, Content, GetPromptResult, Prompt, PromptArgument,
-    PromptMessage, Resource, ResourceContents, Tool, PROTOCOL_VERSION,
+    CallToolResult, Content, GetPromptResult, PROTOCOL_VERSION, Prompt, PromptArgument,
+    PromptMessage, Resource, ResourceContents, Tool,
 };

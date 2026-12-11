@@ -455,7 +455,9 @@ pub fn list_devices(sdk: &Sdk) -> Vec<DeviceEntry> {
     };
     let mut entries = Vec::new();
     for line in list.lines().skip(1) {
-        let Some((serial, state_raw)) = line.split_once('\t') else { continue };
+        let Some((serial, state_raw)) = line.split_once('\t') else {
+            continue;
+        };
         let serial = serial.trim().to_string();
         let state_raw = state_raw.trim();
         let state: &'static str = match state_raw {
@@ -479,7 +481,13 @@ pub fn list_devices(sdk: &Sdk) -> Vec<DeviceEntry> {
         } else {
             None
         };
-        entries.push(DeviceEntry { platform: "android", kind, id: serial, abi, state });
+        entries.push(DeviceEntry {
+            platform: "android",
+            kind,
+            id: serial,
+            abi,
+            state,
+        });
     }
     entries
 }

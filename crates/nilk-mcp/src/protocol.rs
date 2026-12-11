@@ -18,7 +18,12 @@ pub struct Request {
 
 impl Request {
     pub fn new(id: u64, method: &'static str, params: Option<serde_json::Value>) -> Self {
-        Request { jsonrpc: "2.0", id, method, params }
+        Request {
+            jsonrpc: "2.0",
+            id,
+            method,
+            params,
+        }
     }
 }
 
@@ -63,9 +68,17 @@ pub struct CallToolResult {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Content {
-    Text { text: String },
-    Image { data: String, #[serde(rename = "mimeType")] mime_type: String },
-    Resource { resource: ResourceContents },
+    Text {
+        text: String,
+    },
+    Image {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
+    Resource {
+        resource: ResourceContents,
+    },
 }
 
 impl Content {
@@ -93,8 +106,18 @@ pub struct Resource {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum ResourceContents {
-    Text { uri: String, text: String, #[serde(rename = "mimeType", default)] mime_type: Option<String> },
-    Blob { uri: String, blob: String, #[serde(rename = "mimeType", default)] mime_type: Option<String> },
+    Text {
+        uri: String,
+        text: String,
+        #[serde(rename = "mimeType", default)]
+        mime_type: Option<String>,
+    },
+    Blob {
+        uri: String,
+        blob: String,
+        #[serde(rename = "mimeType", default)]
+        mime_type: Option<String>,
+    },
 }
 
 /// An MCP prompt.

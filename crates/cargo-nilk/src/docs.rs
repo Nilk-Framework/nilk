@@ -255,7 +255,10 @@ mod tests {
     fn strip_removes_imports() {
         let src = "import { Foo } from \"./Foo\";\n\n# Title\n\nBody text.\n";
         let stripped = strip_mdx(src);
-        assert!(!stripped.contains("import"), "import not removed: {stripped}");
+        assert!(
+            !stripped.contains("import"),
+            "import not removed: {stripped}"
+        );
         assert!(stripped.contains("# Title"));
         assert!(stripped.contains("Body text."));
     }
@@ -272,7 +275,10 @@ mod tests {
     #[test]
     fn search_finds_match() {
         let results = search("counter", 5);
-        assert!(!results.is_empty(), "expected at least one hit for 'counter'");
+        assert!(
+            !results.is_empty(),
+            "expected at least one hit for 'counter'"
+        );
     }
 
     #[test]

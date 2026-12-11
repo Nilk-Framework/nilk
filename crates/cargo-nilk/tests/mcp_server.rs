@@ -215,9 +215,7 @@ fn new_app_tool_creates_project() {
     );
     assert!(resp.get("error").is_none(), "tools/call error: {resp}");
 
-    let content = resp["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or("");
+    let content = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
     assert!(
         !content.starts_with("error:"),
         "new_app returned error: {content}"
@@ -252,7 +250,10 @@ fn tools_schema_has_descriptions() {
     for tool in tools {
         let name = tool["name"].as_str().unwrap_or("?");
         assert!(
-            tool.get("description").and_then(|d| d.as_str()).map(|d| !d.is_empty()).unwrap_or(false),
+            tool.get("description")
+                .and_then(|d| d.as_str())
+                .map(|d| !d.is_empty())
+                .unwrap_or(false),
             "tool {name:?} has no description"
         );
     }

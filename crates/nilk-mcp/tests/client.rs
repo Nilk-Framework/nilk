@@ -3,7 +3,7 @@
 //! A minimal in-process HTTP server speaks the Streamable HTTP MCP protocol
 //! so the tests run without any external infrastructure.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
@@ -46,18 +46,12 @@ impl MockServer {
                     let mut body = String::new();
                     // We use a small fixed read for the test JSON bodies.
                     let mut buf = [0u8; 4096];
-                    let n = tokio::io::AsyncReadExt::read(
-                        &mut reader,
-                        &mut buf,
-                    )
-                    .await
-                    .unwrap_or(0);
-                    body.push_str(
-                        &String::from_utf8_lossy(&buf[..n]),
-                    );
+                    let n = tokio::io::AsyncReadExt::read(&mut reader, &mut buf)
+                        .await
+                        .unwrap_or(0);
+                    body.push_str(&String::from_utf8_lossy(&buf[..n]));
 
-                    let req: Value =
-                        serde_json::from_str(body.trim()).unwrap_or(json!({}));
+                    let req: Value = serde_json::from_str(body.trim()).unwrap_or(json!({}));
                     let method = req["method"].as_str().unwrap_or("");
                     let id = &req["id"];
 
@@ -240,8 +234,5 @@ async fn list_and_get_prompt() {
         .expect("get_prompt");
     assert_eq!(result.messages.len(), 1);
     assert_eq!(result.messages[0].role, "user");
-    assert_eq!(
-        result.messages[0].content.as_text(),
-        Some("Hello!")
-    );
+    assert_eq!(result.messages[0].content.as_text(), Some("Hello!"));
 }

@@ -744,13 +744,25 @@ impl Backend for MockBackend {
             let text = match n.kind {
                 NodeKind::Text => Some(n.text.clone()),
                 NodeKind::Button => n.props.get("label").and_then(|v| {
-                    if let PropValue::Str(s) = v { Some(s.clone()) } else { None }
+                    if let PropValue::Str(s) = v {
+                        Some(s.clone())
+                    } else {
+                        None
+                    }
                 }),
                 NodeKind::TextField => n.props.get("value").and_then(|v| {
-                    if let PropValue::Str(s) = v { Some(s.clone()) } else { None }
+                    if let PropValue::Str(s) = v {
+                        Some(s.clone())
+                    } else {
+                        None
+                    }
                 }),
                 NodeKind::Image => n.props.get("src").and_then(|v| {
-                    if let PropValue::Str(s) = v { Some(s.clone()) } else { None }
+                    if let PropValue::Str(s) = v {
+                        Some(s.clone())
+                    } else {
+                        None
+                    }
                 }),
                 _ => None,
             };
@@ -765,7 +777,13 @@ impl Backend for MockBackend {
             } else {
                 n.children.iter().map(|&c| walk(b, c)).collect()
             };
-            DebugNode { id: id.0, kind, text, frame, children }
+            DebugNode {
+                id: id.0,
+                kind,
+                text,
+                frame,
+                children,
+            }
         }
         match self.root {
             Some(root) => vec![walk(self, root)],
@@ -1264,8 +1282,24 @@ mod debug_tree_tests {
         b.create_node(text_id, NodeKind::Text);
         b.insert_child(root_id, text_id, 0);
         b.set_text(text_id, "hello");
-        b.set_frame(root_id, Rect { x: 0.0, y: 0.0, width: 360.0, height: 100.0 });
-        b.set_frame(text_id, Rect { x: 0.0, y: 0.0, width: 40.0, height: 20.0 });
+        b.set_frame(
+            root_id,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 360.0,
+                height: 100.0,
+            },
+        );
+        b.set_frame(
+            text_id,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 40.0,
+                height: 20.0,
+            },
+        );
         b.mount_root(root_id);
         // Discard recorded ops — we only care about the tree.
         let _ = b.take_ops();
@@ -1276,7 +1310,8 @@ mod debug_tree_tests {
             flatten(n, &mut flat);
         }
         assert!(
-            flat.iter().any(|(k, t)| k == "Text" && t.as_deref() == Some("hello")),
+            flat.iter()
+                .any(|(k, t)| k == "Text" && t.as_deref() == Some("hello")),
             "expected Text \"hello\" in {flat:?}"
         );
     }
@@ -1290,8 +1325,24 @@ mod debug_tree_tests {
         b.create_node(btn_id, NodeKind::Button);
         b.set_prop(btn_id, "label", &PropValue::Str("click me".into()));
         b.insert_child(root_id, btn_id, 0);
-        b.set_frame(root_id, Rect { x: 0.0, y: 0.0, width: 360.0, height: 56.0 });
-        b.set_frame(btn_id, Rect { x: 0.0, y: 0.0, width: 80.0, height: 40.0 });
+        b.set_frame(
+            root_id,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 360.0,
+                height: 56.0,
+            },
+        );
+        b.set_frame(
+            btn_id,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 80.0,
+                height: 40.0,
+            },
+        );
         b.mount_root(root_id);
         let _ = b.take_ops();
 
@@ -1301,7 +1352,8 @@ mod debug_tree_tests {
             flatten(n, &mut flat);
         }
         assert!(
-            flat.iter().any(|(k, t)| k == "Button" && t.as_deref() == Some("click me")),
+            flat.iter()
+                .any(|(k, t)| k == "Button" && t.as_deref() == Some("click me")),
             "expected Button \"click me\" in {flat:?}"
         );
     }
@@ -1311,7 +1363,15 @@ mod debug_tree_tests {
         let mut b = MockBackend::new();
         let root_id = NodeId(1);
         b.create_node(root_id, NodeKind::View);
-        b.set_frame(root_id, Rect { x: 0.0, y: 0.0, width: 360.0, height: 640.0 });
+        b.set_frame(
+            root_id,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 360.0,
+                height: 640.0,
+            },
+        );
         b.mount_root(root_id);
         let _ = b.take_ops();
 

@@ -221,8 +221,7 @@ pub fn list_simulators() -> Vec<SimulatorEntry> {
         return Vec::new();
     }
     let Ok(out) = crate::files::output(
-        std::process::Command::new("xcrun")
-            .args(["simctl", "list", "devices", "--json"]),
+        std::process::Command::new("xcrun").args(["simctl", "list", "devices", "--json"]),
         "xcrun simctl",
     ) else {
         return Vec::new();
@@ -246,10 +245,16 @@ fn parse_simulators(json: &str) -> Vec<SimulatorEntry> {
             .unwrap_or(runtime_id)
             .replacen('-', " ", 1)
             .replace('-', ".");
-        let Some(sims) = sims.as_array() else { continue };
+        let Some(sims) = sims.as_array() else {
+            continue;
+        };
         for sim in sims {
-            let Some(udid) = sim["udid"].as_str() else { continue };
-            let Some(name) = sim["name"].as_str() else { continue };
+            let Some(udid) = sim["udid"].as_str() else {
+                continue;
+            };
+            let Some(name) = sim["name"].as_str() else {
+                continue;
+            };
             let state = sim["state"].as_str().unwrap_or("Shutdown").to_lowercase();
             entries.push(SimulatorEntry {
                 platform: "ios",

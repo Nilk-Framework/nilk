@@ -31,8 +31,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub use nilk_hot::{
-    Arg, BlockPatch, Call, DebugFrame, DebugNode, DebugReply, DebugRequest, DebugRequestKind,
-    Lit, Message, Node, Part, Reply, Site,
+    Arg, BlockPatch, Call, DebugFrame, DebugNode, DebugReply, DebugRequest, DebugRequestKind, Lit,
+    Message, Node, Part, Reply, Site,
 };
 
 use crate::text::UiNode;
