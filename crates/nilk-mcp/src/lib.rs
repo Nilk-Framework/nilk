@@ -15,6 +15,8 @@ pub mod error;
 #[cfg(feature = "hooks")]
 pub mod hooks;
 pub mod protocol;
+#[cfg(feature = "secure-storage")]
+pub mod token_store;
 mod transport;
 
 pub use client::McpClient;

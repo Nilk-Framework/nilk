@@ -2716,6 +2716,8 @@ name = "nilk-mcp"
 version = "0.0.12"
 dependencies = [
  "nilk-core",
+ "nilk",
+ "nilk-secure-storage",
  "reqwest",
  "rustls",
  "serde",

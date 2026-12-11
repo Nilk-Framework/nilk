@@ -20,6 +20,8 @@ jobs:
   rust:
     name: Rust (test, clippy, fmt)
     runs-on: ubuntu-latest
+    # Usually 3 to 5 minutes: a hung test fails here, not after 6 hours.
+    timeout-minutes: 30
     env:
       # The workspace builds in several configurations here; full debug info
       # fills the runner's disk.

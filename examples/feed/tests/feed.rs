@@ -97,18 +97,25 @@ fn memory_stays_flat_through_all_1000_posts() {
 fn pages_load_at_the_end() {
     let mut app = TestApp::new(ui_syntax::App::new());
     app.text_node(&format!("{PAGE} posts · 0"));
+    let loaded = |app: &TestApp, posts: usize| {
+        app.backend
+            .find(|_, t, _| t.starts_with(&format!("{posts} posts")))
+            .is_some()
+    };
+    // A screen down is far from the end: no new page.
+    scroll_by(&mut app, 600.0);
+    assert!(loaded(&app, PAGE), "{}", app.tree());
+    // Jump to the end. Where that lands depends on the estimated extent of
+    // the posts not measured yet, so don't wait for a given post: wait for
+    // the next page, and give up after a few jumps rather than hang.
     let sv = app.scroll_view(0);
-    // Jump close to the end of the first page.
-    while !post_ids(&app).contains(&(PAGE - 1)) {
+    for _ in 0..5 {
+        if loaded(&app, 2 * PAGE) {
+            break;
+        }
         app.scroll(sv, app.backend.max_scroll(sv));
     }
-    assert!(
-        app.backend
-            .find(|_, t, _| t.starts_with(&format!("{} posts", 2 * PAGE)))
-            .is_some(),
-        "{}",
-        app.tree()
-    );
+    assert!(loaded(&app, 2 * PAGE), "{}", app.tree());
 }
 
 #[test]

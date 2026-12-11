@@ -22,6 +22,11 @@ nilk-core = { workspace = true, optional = true }
 
 [features]
 hooks = ["dep:nilk-core"]
+nilk = { workspace = true, optional = true }
+nilk-secure-storage = { workspace = true, optional = true }
+
+[features]
+secure-storage = ["dep:nilk", "dep:nilk-secure-storage"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "net"] }
