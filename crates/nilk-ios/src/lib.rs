@@ -1585,7 +1585,7 @@ impl Backend for IosBackend<'_> {
             }
             Some(NativeView::Tabs { tabs, .. }) => {
                 if name == "selected" {
-                    tabs.setSelectedIndex(int_of(value, 0).max(0) as usize);
+                    tabs.select(int_of(value, 0).max(0) as usize);
                 }
                 return;
             }
