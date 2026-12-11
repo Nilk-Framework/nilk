@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde_json::Value;
 
 use crate::error::McpError;
@@ -25,6 +25,8 @@ fn build_client() -> reqwest::Client {
             let roots = rustls::RootCertStore {
                 roots: webpki_roots::TLS_SERVER_ROOTS.into(),
             };
+            // ring rather than aws-lc-rs — no cmake needed in every build env.
+            #[allow(deprecated)]
             let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
             let tls = rustls::ClientConfig::builder_with_provider(provider)
                 .with_protocol_versions(rustls::DEFAULT_VERSIONS)
@@ -64,8 +66,7 @@ impl Transport {
 
     pub fn with_bearer_token(mut self, token: &str) -> Self {
         let value = HeaderValue::from_str(&format!("Bearer {token}")).expect("valid token header");
-        self.extra_headers
-            .insert(reqwest::header::AUTHORIZATION, value);
+        self.extra_headers.insert(AUTHORIZATION, value);
         self
     }
 
@@ -73,19 +74,8 @@ impl Transport {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// The underlying HTTP client (for notifications).
-    pub(crate) fn client(&self) -> &reqwest::Client {
-        &self.client
-    }
-
-    /// The server URL.
-    pub(crate) fn url(&self) -> &str {
-        &self.url
-    }
-
     /// Send a JSON-RPC notification (no id, no response expected).
     pub(crate) async fn notify(&self, method: &str, params: serde_json::Value) {
-        use reqwest::header::CONTENT_TYPE;
         let body = serde_json::json!({
             "jsonrpc": "2.0",
             "method": method,
@@ -170,8 +160,6 @@ impl Transport {
     }
 
     async fn collect_sse(&self, resp: reqwest::Response) -> Result<Vec<Response>, McpError> {
-        use reqwest::header::HeaderValue;
-
         let bytes = resp.bytes().await?;
         let text = std::str::from_utf8(&bytes).map_err(|e| McpError::Parse(e.to_string()))?;
 
