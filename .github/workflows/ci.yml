@@ -102,6 +102,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('crates/cargo-nilk/templates/android/**/*.gradle*', 'crates/cargo-nilk/templates/android/**/libs.versions.toml') }}
+          restore-keys: gradle-
       # The runner has the Android SDK and NDKs; cargo nilk finds them.
       - run: cargo run -q -p cargo-nilk -- nilk doctor || true
       - name: Build an example APK
