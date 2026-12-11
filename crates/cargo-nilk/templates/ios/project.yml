@@ -26,7 +26,7 @@ targets:
       # Frameworks and Swift packages the app's plugins use.
 {{frameworks}}    settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: {{app_id}}
+        PRODUCT_BUNDLE_IDENTIFIER: {{bundle_id}}
         MARKETING_VERSION: "{{version}}"
         CURRENT_PROJECT_VERSION: "{{build_number}}"
         SWIFT_VERSION: "5.0"

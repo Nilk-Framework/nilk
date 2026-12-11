@@ -100,7 +100,7 @@ pub fn build(project: &Project, profile: Profile, targets: &[&str]) -> Result<Bu
 
 /// The `CFBundleURLTypes` Info.plist entry for `schemes` (validated by
 /// `config`: nothing to escape), indented for `project.yml`.
-fn url_types(app_id: &str, schemes: &[String]) -> String {
+fn url_types(bundle_id: &str, schemes: &[String]) -> String {
     if schemes.is_empty() {
         return String::new();
     }
@@ -109,7 +109,7 @@ fn url_types(app_id: &str, schemes: &[String]) -> String {
         "        CFBundleURLTypes:\n\
          \x20         - CFBundleURLName: \"{}\"\n\
          \x20           CFBundleURLSchemes: [{}]\n",
-        files::quoted_str(app_id),
+        files::quoted_str(bundle_id),
         list.join(", ")
     )
 }
@@ -121,7 +121,8 @@ fn generate(project: &Project, runtime: &Path, out: &Path) -> Result<()> {
     let build_number = app.build.to_string();
     let sources = out.join("Sources");
     let parts = crate::plugins::ios(&project.plugins, &ios.info, &sources)?;
-    let url_types = url_types(&app.id, &app.url_schemes);
+    let bundle = app.ios_bundle_id();
+    let url_types = url_types(&bundle, &app.url_schemes);
     let vars = [
         ("url_types", url_types.as_str()),
         ("frameworks", parts.frameworks.as_str()),
@@ -129,7 +130,7 @@ fn generate(project: &Project, runtime: &Path, out: &Path) -> Result<()> {
         ("info", parts.info.as_str()),
         ("conditions", parts.conditions.as_str()),
         ("project", name.as_str()),
-        ("app_id", app.id.as_str()),
+        ("bundle_id", bundle.as_str()),
         (
             "deployment_target",
             &files::quoted_str(&ios.deployment_target),
@@ -197,9 +198,10 @@ pub fn run_simulator(project: &Project, profile: Profile) -> Result<()> {
             .arg(&app),
         "xcrun simctl install",
     )?;
-    step("Launching", &project.config.app.id);
+    let bundle = project.config.app.ios_bundle_id();
+    step("Launching", &bundle);
     files::run(
-        Command::new("xcrun").args(["simctl", "launch", "booted", &project.config.app.id]),
+        Command::new("xcrun").args(["simctl", "launch", "booted", &bundle]),
         "xcrun simctl launch",
     )
 }

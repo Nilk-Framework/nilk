@@ -27,7 +27,7 @@ An app is a library crate with a `Nilk.toml` next to its `Cargo.toml`:
 ```toml
 [app]
 name = "My App"              # shown under the icon
-id = "com.example.my_app"    # Android applicationId, iOS bundle id
+id = "com.example.my_app"    # Android applicationId; iOS bundle id with _ as -
 version = "0.1.0"
 build = 1                    # versionCode / CFBundleVersion
 
