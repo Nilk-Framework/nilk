@@ -708,7 +708,7 @@ fn run_tests_in(project: &Project, filter: Option<&str>) -> String {
             .rev()
             .find(|l| l.contains("test result:"))
             .unwrap_or("test result: ok");
-        format!("{summary}")
+        summary.to_string()
     } else {
         // Build failures appear on stderr; test failures appear on stdout.
         let mut out = String::new();
@@ -856,10 +856,10 @@ fn collect_sources(dir: &Path, skip: &Path, out: &mut std::collections::BTreeMap
                 continue;
             }
             collect_sources(&path, skip, out);
-        } else if name.ends_with(".rs") {
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                out.insert(path.display().to_string(), content);
-            }
+        } else if name.ends_with(".rs")
+            && let Ok(content) = std::fs::read_to_string(&path)
+        {
+            out.insert(path.display().to_string(), content);
         }
     }
 }

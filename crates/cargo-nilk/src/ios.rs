@@ -241,7 +241,7 @@ fn parse_simulators(json: &str) -> Vec<SimulatorEntry> {
         // e.g. "com.apple.CoreSimulator.SimRuntime.iOS-18-0" → "iOS 18.0"
         let runtime = runtime_id
             .split('.')
-            .last()
+            .next_back()
             .unwrap_or(runtime_id)
             .replacen('-', " ", 1)
             .replace('-', ".");
