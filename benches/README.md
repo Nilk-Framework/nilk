@@ -79,7 +79,8 @@ launches the app with it on the main thread instead, to compare.
 The script builds a release APK and installs it. Then for each scenario and
 syntax it:
 
-1. cold-starts the app 10 times (`am start -W`) and records the median;
+1. starts the app 10 times each cold, warm and hot (`am start -W`) and
+   records the medians;
 2. runs each update scenario for 10 seconds, swiping through the scrolling
    ones with `input swipe`;
 3. reads frame times from `dumpsys gfxinfo` and the app's own

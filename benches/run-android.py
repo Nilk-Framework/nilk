@@ -12,8 +12,11 @@ screen on while it runs by sending wake-ups, and changes no settings.
 
 What it measures, per scenario and syntax:
 
-- start: `am start -W` TotalTime (launch to first frame drawn), cold: the
-  app is stopped before each run. Median of --runs.
+- start: `am start -W` TotalTime (launch to first frame drawn), median of
+  --runs for each kind of launch: cold (the app is stopped before each
+  run), warm (the process is running, the activity is created again) and
+  hot (back from the background after Home). A run Android reports as
+  another kind (LaunchState) is left out and counted.
 - counter, ticker: --seconds of updates. chat, list, busy: --seconds of
   swipes (and, for chat, a message every 200 ms; for busy, the runtime
   computes for 50 ms every 100 ms).
@@ -109,10 +112,15 @@ class Device:
                 return
         sys.exit("The phone stayed in landscape: results would not be comparable.")
 
-    def open(self, url, wait=False):
-        cmd = (f"am start {'-W ' if wait else ''}-S -a android.intent.action.VIEW -d {url} "
-               f"-n {ACTIVITY}{self.extra}")
+    def open(self, url, wait=False, stop=True, flags=""):
+        cmd = (f"am start {'-W ' if wait else ''}{'-S ' if stop else ''}{flags}"
+               f"-a android.intent.action.VIEW -d {url} -n {ACTIVITY}{self.extra}")
         return self.shell(cmd)
+
+    def resume(self):
+        """Brings the app's task to the front, as its launcher icon does."""
+        return self.shell(f"am start -W -a android.intent.action.MAIN "
+                          f"-c android.intent.category.LAUNCHER -n {ACTIVITY}")
 
 
 def build(device):
@@ -139,17 +147,53 @@ def sizes(apk):
     }
 
 
-def cold_start(device, syntax, runs):
-    times = []
+def launch_time(out, expected):
+    """TotalTime from `am start -W` output, or None if the launch wasn't of
+    the expected kind. LaunchState is printed by Android 10+; without it,
+    the run is trusted."""
+    total = re.search(r"TotalTime:\s*(\d+)", out)
+    state = re.search(r"LaunchState:\s*(\w+)", out)
+    if not total or (state and state.group(1) != expected):
+        return None
+    return int(total.group(1))
+
+
+def start_times(device, syntax, runs, kind):
+    """Launch times (ms) of `kind`: COLD, WARM or HOT; and how many runs
+    were left out because Android reported another kind of launch.
+
+    - COLD: the process is stopped first.
+    - WARM: the process stays and the activity is created again
+      (`--activity-clear-task` finishes the old one).
+    - HOT: the activity is brought back from the background (after Home).
+    """
+    url = f"nilkbench://start/{syntax}"
+    times, skipped = [], 0
+    if kind != "COLD":
+        # A running process (and, for HOT, an activity) to come back to.
+        device.wake()
+        device.require_portrait()
+        device.open(url, wait=True)
+        time.sleep(1.0)
     for _ in range(runs):
         device.wake()
         device.require_portrait()
-        out = device.open(f"nilkbench://start/{syntax}", wait=True)
-        m = re.search(r"TotalTime:\s*(\d+)", out)
-        if m:
-            times.append(int(m.group(1)))
+        if kind == "COLD":
+            out = device.open(url, wait=True)
+        elif kind == "WARM":
+            out = device.open(url, wait=True, stop=False, flags="--activity-clear-task ")
+        else:
+            device.shell("input keyevent KEYCODE_HOME")
+            time.sleep(1.0)
+            out = device.resume()
+        t = launch_time(out, kind)
+        if t is None:
+            skipped += 1
+        else:
+            times.append(t)
         time.sleep(1.0)
-    return times
+    device.shell(f"am force-stop {PKG}")
+    return times, skipped
 
 
 def gfx(device):
@@ -225,7 +269,7 @@ def fmt(v, digits=0):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--device")
-    p.add_argument("--runs", type=int, default=10, help="cold starts per syntax")
+    p.add_argument("--runs", type=int, default=10, help="starts per syntax and kind of launch")
     p.add_argument("--seconds", type=float, default=10.0, help="per update/scroll scenario")
     p.add_argument("--repeat", type=int, default=3,
                    help="runs of each update/scroll scenario, interleaved; medians across them")
@@ -265,14 +309,20 @@ def main():
     ]
 
     if "start" in only:
-        out += ["### Cold start (am start -W TotalTime, ms)", "",
-                "| Syntax | Median | Min | Max | Runs |", "|---|---:|---:|---:|---:|"]
-        for syntax in SYNTAXES:
-            t = cold_start(device, syntax, a.runs)
-            print(f"start/{syntax}: {t}", flush=True)
-            out.append(f"| {syntax} | {fmt(statistics.median(t)) if t else '–'} | "
-                       f"{fmt(min(t)) if t else '–'} | {fmt(max(t)) if t else '–'} | {len(t)} |")
-        device.shell(f"am force-stop {PKG}")
+        out += ["### Start (am start -W TotalTime, ms)", "",
+                "Cold: the process is stopped first. Warm: the process is running and the "
+                "activity is created again. Hot: the app comes back from the background "
+                "(after Home). Runs where Android reported another kind of launch are left out.",
+                "",
+                "| Launch | Syntax | Median | Min | Max | Runs | Left out |",
+                "|---|---|---:|---:|---:|---:|---:|"]
+        for kind in ["COLD", "WARM", "HOT"]:
+            for syntax in SYNTAXES:
+                t, skipped = start_times(device, syntax, a.runs, kind)
+                print(f"start/{syntax} {kind.lower()}: {t} ({skipped} left out)", flush=True)
+                out.append(f"| {kind.lower()} | {syntax} | {fmt(statistics.median(t)) if t else '–'} | "
+                           f"{fmt(min(t)) if t else '–'} | {fmt(max(t)) if t else '–'} | "
+                           f"{len(t)} | {skipped} |")
         out.append("")
 
     # Interleaved (every scenario and syntax once, then again) so a slow
