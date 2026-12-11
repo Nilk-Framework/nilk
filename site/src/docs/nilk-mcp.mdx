@@ -1,0 +1,140 @@
+# nilk-mcp: MCP client plugin
+
+`nilk-mcp` lets a Nilk app connect to any [Model Context Protocol](https://modelcontextprotocol.io) server — hosted AI tools, internal knowledge bases, code-generation APIs — and call their tools and read their resources from Rust.
+
+```toml
+[dependencies]
+nilk-mcp = "0.0.12"
+```
+
+## Connecting
+
+```rust
+use nilk_mcp::{McpClient, McpError};
+
+let client = McpClient::connect("https://api.example.com/mcp").await?;
+```
+
+For servers that require an OAuth bearer token:
+
+```rust
+let client = McpClient::connect_with_token(
+    "https://api.example.com/mcp",
+    &token,
+).await?;
+```
+
+`connect` and `connect_with_token` both run `initialize` and `notifications/initialized` before returning, so the client is ready to use immediately.
+
+## Tools
+
+### Listing tools
+
+```rust
+let tools = client.list_tools().await?;
+for tool in &tools {
+    println!("{}: {}", tool.name, tool.description.as_deref().unwrap_or(""));
+}
+```
+
+### Calling a tool
+
+```rust
+use serde_json::json;
+
+let result = client.call_tool("translate", json!({
+    "text": "Hello",
+    "target_language": "fr",
+})).await?;
+
+for content in &result.content {
+    if let Some(text) = &content.text {
+        println!("{text}");
+    }
+}
+```
+
+`call_tool` returns a `CallToolResult` with a `content` list. Each item is text, an image (base64 PNG/JPEG), or an embedded resource.
+
+## Resources
+
+```rust
+let resources = client.list_resources().await?;
+
+let contents = client.read_resource("docs://getting-started").await?;
+for item in &contents {
+    if let Some(text) = &item.text {
+        println!("{text}");
+    }
+}
+```
+
+## Prompts
+
+```rust
+let prompts = client.list_prompts().await?;
+
+let result = client.get_prompt("summarise", json!({ "length": "short" })).await?;
+for msg in &result.messages {
+    println!("{}: {:?}", msg.role, msg.content);
+}
+```
+
+## Reacting to tool changes
+
+Some servers push `notifications/tools/list_changed` when their tool list updates. Register a callback before connecting:
+
+```rust
+client.on_tools_changed(|| {
+    println!("tools changed — refetch if needed");
+});
+```
+
+## Using McpClient in a component
+
+`McpClient` is `Clone` and cheap to clone (it wraps an `Arc`). Store it in context so every component can reach it:
+
+```rust
+#[component]
+fn App() -> Widget {
+    let client = use_resource((), |()| {
+        McpClient::connect("https://api.example.com/mcp")
+    });
+
+    match client.state() {
+        ResourceState::Loading => ui! { Text("Connecting…") },
+        ResourceState::Error(e) => ui! { Text(format!("Error: {e}")) },
+        ResourceState::Ready(c) => {
+            provide_context(c.clone());
+            ui! { MainScreen() }
+        }
+    }
+}
+
+#[component]
+fn MainScreen() -> Widget {
+    let client: McpClient = use_context();
+    let tools = use_resource((), move |()| {
+        let c = client.clone();
+        async move { c.list_tools().await }
+    });
+    // …
+}
+```
+
+## Error handling
+
+All methods return `Result<_, McpError>`:
+
+| Variant | Meaning |
+|---------|---------|
+| `McpError::Transport(e)` | Network or HTTP error from the server |
+| `McpError::Protocol { code, message, .. }` | The server returned a JSON-RPC error |
+| `McpError::Parse(e)` | The server's response could not be decoded |
+| `McpError::Timeout` | The request exceeded the connection timeout |
+
+## Transport
+
+`nilk-mcp` uses **Streamable HTTP** (MCP spec 2025-03-26): each request is an HTTP POST. When the server streams multiple events, it uses Server-Sent Events; when it returns a single value, it uses plain JSON. Session resumption is handled automatically with the `Mcp-Session-Id` header.
+
+TLS uses `rustls` with the `ring` backend and the `webpki-roots` certificate bundle — the same setup as `nilk-http` — so no platform certificates need to be configured.
