@@ -46,6 +46,7 @@ export const SECTIONS: DocSection[] = [
       { slug: "plugins/storage", title: "Storage", description: "nilk-storage: key-value storage of any serde value." },
       { slug: "plugins/secure-storage", title: "Secure storage", description: "nilk-secure-storage: secrets in the Android Keystore and the iOS Keychain." },
       { slug: "plugins/http", title: "HTTP", description: "nilk-http: HTTP requests with JSON, in pure Rust." },
+      { slug: "nilk-mcp", title: "MCP client", description: "nilk-mcp: connect to any MCP server, list and call tools, read resources and prompts." },
       { slug: "plugins/permissions", title: "Permissions", description: "nilk-permissions: check and request runtime permissions." },
       { slug: "plugins/image-picker", title: "Image picker", description: "nilk-image-picker: pick photos or take one with the camera." },
       { slug: "plugins/notifications", title: "Notifications", description: "nilk-notifications: local notifications, now or scheduled, and their taps." },
