@@ -60,8 +60,8 @@ pub enum NodeKind {
     /// Screens with a tab bar, one shown at a time. Its children are
     /// [`Screen`](NodeKind::Screen)s, one per tab. Props: `selected` (Int,
     /// the index of the shown tab; it is set before the screens are
-    /// inserted, so keep it until that tab exists). Reports [`EventKind::TabSelect`] when
-    /// the user picks a tab.
+    /// inserted, so keep it until that tab exists). Reports
+    /// [`EventKind::TabSelect`] when the user picks a tab.
     Tabs,
 }
 
