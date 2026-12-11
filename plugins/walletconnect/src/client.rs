@@ -146,7 +146,8 @@ impl RustBackend {
     }
 
     /// Sends the app's package name (Android) or bundle id (iOS) to the
-    /// relay, for projects restricted to listed apps.
+    /// relay, for projects restricted to listed apps. The iOS bundle id is
+    /// `app.id` with each `_` as `-`.
     pub fn app_id(self, id: impl Into<String>) -> RustBackend {
         let shared = Arc::try_unwrap(self.shared).unwrap_or_else(|_| {
             panic!("RustBackend::app_id must be called before the backend is shared")

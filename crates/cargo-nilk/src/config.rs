@@ -35,7 +35,8 @@ pub struct Web3 {
 pub struct App {
     /// Shown under the app icon.
     pub name: String,
-    /// Reverse-DNS id: Android `applicationId`, iOS bundle id.
+    /// Reverse-DNS id: Android `applicationId`. iOS uses
+    /// [`App::ios_bundle_id`].
     pub id: String,
     #[serde(default = "default_version")]
     pub version: String,
@@ -46,6 +47,15 @@ pub struct App {
     /// `notes://edit/5`.
     #[serde(default)]
     pub url_schemes: Vec<String>,
+}
+
+impl App {
+    /// The iOS bundle id: `id` with each `_` as `-`, since bundle ids
+    /// can't have `_`. `check_app_id` rejects `-`, so two ids never get
+    /// the same bundle id.
+    pub fn ios_bundle_id(&self) -> String {
+        self.id.replace('_', "-")
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -166,8 +176,8 @@ impl Config {
 }
 
 /// A valid id for both platforms: two or more dot-separated parts, each a
-/// letter followed by letters, digits or `_` (Android's rule, which is the
-/// stricter one).
+/// letter followed by letters, digits or `_` (Android's rule; iOS gets
+/// each `_` as `-`, see [`App::ios_bundle_id`]).
 pub fn check_app_id(id: &str) -> Result<()> {
     let parts: Vec<&str> = id.split('.').collect();
     let part_ok = |p: &&str| {
@@ -207,6 +217,22 @@ pub fn check_url_scheme(scheme: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ios_bundle_ids_have_no_underscores() {
+        let app = |id: &str| App {
+            name: "A".into(),
+            id: id.into(),
+            version: "1.0".into(),
+            build: 1,
+            url_schemes: vec![],
+        };
+        assert_eq!(
+            app("com.example.my_app").ios_bundle_id(),
+            "com.example.my-app"
+        );
+        assert_eq!(app("dev.nilk.hello").ios_bundle_id(), "dev.nilk.hello");
+    }
 
     #[test]
     fn minimal_config_gets_defaults() {
