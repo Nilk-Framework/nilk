@@ -463,6 +463,10 @@ pub(crate) fn adopt(child: &UIViewController, view: &UIView, root: &UIViewContro
 
 pub(crate) struct TabsIvars {
     node: NodeId,
+    /// The tab the core picked. The core sets it before it inserts the
+    /// screens, and UIKit ignores an index past the tabs it has, so
+    /// `insert` and `remove` apply it again.
+    selected: Cell<usize>,
 }
 
 define_class!(
@@ -484,6 +488,7 @@ define_class!(
     unsafe impl UITabBarControllerDelegate for TabsController {
         #[unsafe(method(tabBarController:didSelectViewController:))]
         fn did_select(&self, tabs: &UITabBarController, _controller: &UIViewController) {
+            self.ivars().selected.set(tabs.selectedIndex());
             send(self.ivars().node, Event::TabSelected(tabs.selectedIndex()));
         }
     }
@@ -491,7 +496,10 @@ define_class!(
 
 impl TabsController {
     pub(crate) fn new(mtm: MainThreadMarker, node: NodeId, view: &UIView) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(TabsIvars { node });
+        let this = Self::alloc(mtm).set_ivars(TabsIvars {
+            node,
+            selected: Cell::new(0),
+        });
         // SAFETY: `init` is a valid initialiser of UITabBarController.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
         // A weak reference to itself.
@@ -509,28 +517,47 @@ impl TabsController {
     /// Puts `screen` at `index` among the tabs.
     pub(crate) fn insert(&self, screen: &ScreenController, index: usize) {
         screen.set_in_tabs(true);
-        let mut list: Vec<Retained<UIViewController>> = self
-            .viewControllers()
-            .map(|a| a.to_vec())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|c| !std::ptr::eq(&**c, screen.as_super()))
-            .collect();
+        let mut list = self.others(screen);
         list.insert(index.min(list.len()), screen.as_super().retain());
-        let refs: Vec<&UIViewController> = list.iter().map(|c| &**c).collect();
-        self.setViewControllers_animated(Some(&NSArray::from_slice(&refs)), false);
+        self.set_tabs(&list);
     }
 
     pub(crate) fn remove(&self, screen: &ScreenController) {
-        let list: Vec<Retained<UIViewController>> = self
-            .viewControllers()
+        self.set_tabs(&self.others(screen));
+    }
+
+    /// The tabs other than `screen`.
+    fn others(&self, screen: &ScreenController) -> Vec<Retained<UIViewController>> {
+        self.viewControllers()
             .map(|a| a.to_vec())
             .unwrap_or_default()
             .into_iter()
             .filter(|c| !std::ptr::eq(&**c, screen.as_super()))
-            .collect();
+            .collect()
+    }
+
+    /// Sets the tabs, then the selected one again: UIKit keeps or resets
+    /// its own selection when the list changes.
+    fn set_tabs(&self, list: &[Retained<UIViewController>]) {
         let refs: Vec<&UIViewController> = list.iter().map(|c| &**c).collect();
         self.setViewControllers_animated(Some(&NSArray::from_slice(&refs)), false);
+        self.show_selected();
+    }
+
+    /// Shows tab `index`, now or once its screen is inserted.
+    pub(crate) fn select(&self, index: usize) {
+        self.ivars().selected.set(index);
+        self.show_selected();
+    }
+
+    fn show_selected(&self) {
+        let index = self.ivars().selected.get();
+        if self
+            .viewControllers()
+            .is_some_and(|list| index < list.count())
+        {
+            self.setSelectedIndex(index);
+        }
     }
 }
 
