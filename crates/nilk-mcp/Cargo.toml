@@ -19,13 +19,11 @@ rustls = { workspace = true }
 webpki-roots.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 nilk-core = { workspace = true, optional = true }
-
-[features]
-hooks = ["dep:nilk-core"]
 nilk = { workspace = true, optional = true }
 nilk-secure-storage = { workspace = true, optional = true }
 
 [features]
+hooks = ["dep:nilk-core"]
 secure-storage = ["dep:nilk", "dep:nilk-secure-storage"]
 
 [dev-dependencies]
