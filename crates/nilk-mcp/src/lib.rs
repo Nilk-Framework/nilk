@@ -12,6 +12,8 @@
 
 mod client;
 pub mod error;
+#[cfg(feature = "hooks")]
+pub mod hooks;
 pub mod protocol;
 mod transport;
 

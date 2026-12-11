@@ -1,7 +1,7 @@
 use std::fmt;
 
 /// An error from the MCP client.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum McpError {
     /// A network or HTTP-level problem.
     Transport(String),
