@@ -13,6 +13,8 @@
 mod client;
 pub mod error;
 pub mod protocol;
+#[cfg(feature = "secure-storage")]
+pub mod token_store;
 mod transport;
 
 pub use client::McpClient;

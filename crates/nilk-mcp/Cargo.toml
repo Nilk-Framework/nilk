@@ -18,6 +18,11 @@ reqwest = { workspace = true, features = ["stream"] }
 rustls = { workspace = true }
 webpki-roots.workspace = true
 tokio = { workspace = true, features = ["sync"] }
+nilk = { workspace = true, optional = true }
+nilk-secure-storage = { workspace = true, optional = true }
+
+[features]
+secure-storage = ["dep:nilk", "dep:nilk-secure-storage"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "net"] }
