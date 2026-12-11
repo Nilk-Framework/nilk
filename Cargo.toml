@@ -10,6 +10,7 @@ members = [
     "crates/nilk-macros",
     "crates/nilk",
     "crates/cargo-nilk",
+    "crates/nilk-mcp",
     "examples/hello",
     "examples/counter",
     "examples/login",

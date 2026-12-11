@@ -206,9 +206,93 @@ pub fn run_simulator(project: &Project, profile: Profile) -> Result<()> {
     )
 }
 
+/// An iOS simulator entry returned by [`list_simulators`].
+#[derive(Debug, serde::Serialize)]
+pub struct SimulatorEntry {
+    pub platform: &'static str,
+    pub kind: &'static str,
+    pub id: String,
+    pub name: String,
+    pub runtime: String,
+    pub state: String,
+}
+
+/// Lists available iOS simulators. Returns an empty vec on non-macOS.
+pub fn list_simulators() -> Vec<SimulatorEntry> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    let Ok(out) = crate::files::output(
+        std::process::Command::new("xcrun").args(["simctl", "list", "devices", "--json"]),
+        "xcrun simctl",
+    ) else {
+        return Vec::new();
+    };
+    parse_simulators(&out)
+}
+
+fn parse_simulators(json: &str) -> Vec<SimulatorEntry> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let Some(devices) = v["devices"].as_object() else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    for (runtime_id, sims) in devices {
+        // e.g. "com.apple.CoreSimulator.SimRuntime.iOS-18-0" → "iOS 18.0"
+        let runtime = runtime_id
+            .split('.')
+            .next_back()
+            .unwrap_or(runtime_id)
+            .replacen('-', " ", 1)
+            .replace('-', ".");
+        let Some(sims) = sims.as_array() else {
+            continue;
+        };
+        for sim in sims {
+            let Some(udid) = sim["udid"].as_str() else {
+                continue;
+            };
+            let Some(name) = sim["name"].as_str() else {
+                continue;
+            };
+            let state = sim["state"].as_str().unwrap_or("Shutdown").to_lowercase();
+            entries.push(SimulatorEntry {
+                platform: "ios",
+                kind: "simulator",
+                id: udid.to_string(),
+                name: name.to_string(),
+                runtime: runtime.clone(),
+                state,
+            });
+        }
+    }
+    entries
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_simctl_json() {
+        let json = r#"{
+            "devices": {
+                "com.apple.CoreSimulator.SimRuntime.iOS-18-0": [
+                    {"udid": "AA-BB", "name": "iPhone 16", "state": "Booted"},
+                    {"udid": "CC-DD", "name": "iPhone 16 Plus", "state": "Shutdown"}
+                ]
+            }
+        }"#;
+        let sims = parse_simulators(json);
+        assert_eq!(sims.len(), 2);
+        assert_eq!(sims[0].id, "AA-BB");
+        assert_eq!(sims[0].name, "iPhone 16");
+        assert_eq!(sims[0].runtime, "iOS 18.0");
+        assert_eq!(sims[0].state, "booted");
+        assert_eq!(sims[1].state, "shutdown");
+    }
 
     #[test]
     fn url_types_list_the_schemes() {

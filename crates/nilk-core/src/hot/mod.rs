@@ -30,7 +30,10 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
-pub use nilk_hot::{Arg, BlockPatch, Call, Lit, Message, Node, Part, Reply, Site};
+pub use nilk_hot::{
+    Arg, BlockPatch, Call, DebugFrame, DebugNode, DebugReply, DebugRequest, DebugRequestKind, Lit,
+    Message, Node, Part, Reply, Site,
+};
 
 use crate::text::UiNode;
 use crate::widget::Widget;
@@ -1318,6 +1321,17 @@ type Waker = Arc<dyn Fn() + Send + Sync>;
 static WAKER: Mutex<Option<Waker>> = Mutex::new(None);
 static WRITER: Mutex<Option<std::net::TcpStream>> = Mutex::new(None);
 
+// ---------------------------------------------------------------------------
+// Debug channel (compiled in with `hot-reload` feature, debug builds only)
+
+/// The last debug tree snapshot, serialized as JSON.
+static DEBUG_SNAPSHOT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Called by `VirtualDom::flush` after each commit to cache the tree.
+pub(crate) fn set_debug_snapshot(json: String) {
+    *DEBUG_SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner()) = Some(json);
+}
+
 /// Connects to `cargo nilk` (once per process) and keeps listening for
 /// patches. `waker` asks the UI thread to flush; it is replaced on each
 /// call (a new Activity, say).
@@ -1333,6 +1347,16 @@ pub(crate) fn start(waker: Option<Waker>) {
             .spawn(listen);
         if let Err(e) = spawned {
             log::warn!("hot reload: could not start: {e}");
+        }
+        // Debug channel: the app listens, MCP connects.
+        #[cfg(debug_assertions)]
+        {
+            let spawned = std::thread::Builder::new()
+                .name("nilk-debug".into())
+                .spawn(listen_debug);
+            if let Err(e) = spawned {
+                log::warn!("debug channel: could not start: {e}");
+            }
         }
     });
 }
@@ -1379,5 +1403,85 @@ fn send(reply: &Reply) {
         && writeln!(w, "{json}").is_err()
     {
         *writer = None;
+    }
+}
+
+/// Debug server: listens on [`nilk_hot::DEBUG_PORT`], answers tree requests.
+/// Compiled only in debug builds (the `#[cfg(debug_assertions)]` guard in
+/// `start` ensures this thread is never spawned in release).
+#[cfg(debug_assertions)]
+fn listen_debug() {
+    use std::io::{BufRead, Write};
+    use std::net::TcpListener;
+
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], nilk_hot::DEBUG_PORT));
+    let listener = match TcpListener::bind(addr) {
+        Ok(l) => l,
+        Err(e) => {
+            log::warn!("debug channel: could not bind {addr}: {e}");
+            return;
+        }
+    };
+    log::info!("debug channel: listening on {addr}");
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        let peer = stream.peer_addr().ok();
+        log::debug!("debug channel: connection from {peer:?}");
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap_or_else(|_| {
+            // If try_clone fails we can't reply; just drop the connection.
+            panic!("debug channel: try_clone failed")
+        }));
+        let mut writer = stream;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let req: nilk_hot::DebugRequest = match serde_json::from_str(line.trim()) {
+                Ok(r) => r,
+                Err(e) => {
+                    log::warn!("debug channel: bad request: {e}");
+                    break;
+                }
+            };
+            if req.version != nilk_hot::DEBUG_PROTOCOL {
+                let reply = nilk_hot::DebugReply::UnknownVersion {
+                    expected: nilk_hot::DEBUG_PROTOCOL,
+                };
+                if let Ok(json) = serde_json::to_string(&reply) {
+                    let _ = writeln!(writer, "{json}");
+                }
+                break;
+            }
+            let reply = match req.kind {
+                nilk_hot::DebugRequestKind::Tree => {
+                    let snapshot = DEBUG_SNAPSHOT
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                        .unwrap_or_else(|| "[]".to_string());
+                    // snapshot is already a JSON array of DebugNode
+                    let nodes: Vec<nilk_hot::DebugNode> =
+                        serde_json::from_str(&snapshot).unwrap_or_default();
+                    nilk_hot::DebugReply::Tree {
+                        version: nilk_hot::DEBUG_PROTOCOL,
+                        nodes,
+                    }
+                }
+            };
+            match serde_json::to_string(&reply) {
+                Ok(json) => {
+                    if writeln!(writer, "{json}").is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    log::warn!("debug channel: could not serialize reply: {e}");
+                    break;
+                }
+            }
+        }
     }
 }

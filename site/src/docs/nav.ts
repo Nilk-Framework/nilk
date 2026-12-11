@@ -14,6 +14,7 @@ export const SECTIONS: DocSection[] = [
       { slug: "install", title: "Installation", description: "The Rust toolchain, the Android SDK and NDK, Xcode, and cargo nilk doctor." },
       { slug: "first-app", title: "Your first app", description: "Create an app with cargo nilk new, run it on a phone, and test it on your computer." },
       { slug: "cli", title: "CLI and Nilk.toml", description: "Every cargo nilk command, and every Nilk.toml setting." },
+      { slug: "mcp-server", title: "MCP server", description: "cargo nilk mcp: let AI coding assistants (Claude Code, Cursor, VS Code) build, run and inspect your app." },
     ],
   },
   {

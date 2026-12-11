@@ -1,0 +1,112 @@
+# MCP server
+
+`cargo nilk mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server that lets AI coding assistants — Claude Code, Cursor, VS Code Copilot and others — work on a Nilk app the way a developer does: create a project, build and run it on a device, read its logs, inspect the widget tree, and hot-reload changes.
+
+The server speaks MCP over stdio. All protocol traffic goes on stdout; diagnostics go to stderr so they never interfere.
+
+## Tools
+
+| Tool | What it does |
+|------|-------------|
+| `new_app` | Create a new Nilk app (wraps `cargo nilk new`) |
+| `doctor` | Check whether the required tools are installed |
+| `devices` | List connected Android devices and iOS simulators |
+| `build` | Build the app for Android or iOS |
+| `run` | Build, install and launch the app on a device |
+| `logs` | Read the running app's recent log lines (Android) |
+| `widget_tree` | Return the running app's widget tree as JSON |
+| `screenshot` | Capture a screenshot from the connected device |
+| `hot_reload` | Push in-place edits without rebuilding |
+| `restart` | Kill and relaunch without rebuilding |
+| `run_tests` | Run the app's test suite with `cargo test` |
+| `search_docs` | Search the Nilk documentation |
+
+### Security limits
+
+Tools that touch the filesystem only write inside the working directory. Release builds require `NILK_MCP_ALLOW_RELEASE=1` in the environment. Logs are filtered to the app's process — no other app's output is returned.
+
+## Resources
+
+The server also exposes every Nilk docs page as an MCP resource:
+
+```
+nilk://docs/first-app
+nilk://docs/plugins/storage
+nilk://docs/hot-reload
+…
+```
+
+Assistants can read a page with `resources/read` or search across all pages with the `search_docs` tool.
+
+## Setup
+
+### Claude Code
+
+Add the server to your Claude Code configuration (`~/.claude.json` or `.claude/mcp.json` in the project):
+
+```json
+{
+  "mcpServers": {
+    "nilk": {
+      "command": "cargo",
+      "args": ["nilk", "mcp"]
+    }
+  }
+}
+```
+
+Then restart Claude Code. The `nilk` server will appear in the tool list.
+
+### Cursor
+
+Open **Settings → Features → MCP servers → Add server** and fill in:
+
+- **Name**: `nilk`
+- **Command**: `cargo nilk mcp`
+
+Or add it directly to `.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "nilk": {
+      "command": "cargo",
+      "args": ["nilk", "mcp"]
+    }
+  }
+}
+```
+
+### VS Code (GitHub Copilot)
+
+Add a `.vscode/mcp.json` file to the workspace:
+
+```json
+{
+  "servers": {
+    "nilk": {
+      "type": "stdio",
+      "command": "cargo",
+      "args": ["nilk", "mcp"]
+    }
+  }
+}
+```
+
+VS Code picks it up automatically when the MCP extension is installed.
+
+## Allowing release builds
+
+The `build` and `run` tools refuse `profile: "release"` by default because a release build can trigger signing and production uploads. Set `NILK_MCP_ALLOW_RELEASE=1` in the server's environment to enable them:
+
+```json
+{
+  "mcpServers": {
+    "nilk": {
+      "command": "cargo",
+      "args": ["nilk", "mcp"],
+      "env": { "NILK_MCP_ALLOW_RELEASE": "1" }
+    }
+  }
+}
+```

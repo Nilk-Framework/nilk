@@ -236,6 +236,14 @@ pub trait Backend {
         crate::commands::replay(commands, self);
     }
 
+    /// Snapshot of the native node tree as debug data (debug builds with the
+    /// `hot-reload` feature only). Called after each flush to update the
+    /// debug channel. The default returns an empty list.
+    #[cfg(feature = "hot-reload")]
+    fn debug_tree(&self) -> Vec<nilk_hot::DebugNode> {
+        Vec::new()
+    }
+
     /// The same as [`waker`](Backend::waker), its former name.
     fn hot_waker(&self) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
         self.waker()

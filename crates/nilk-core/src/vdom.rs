@@ -505,11 +505,23 @@ impl VirtualDom {
             }
             self.flush_rounds(b);
             crate::hot::report();
+            #[cfg(debug_assertions)]
+            self.push_debug_snapshot(b);
             crate::stats::time!(FLUSH_NS, started);
             return;
         }
         self.flush_rounds(b);
+        #[cfg(all(feature = "hot-reload", debug_assertions))]
+        self.push_debug_snapshot(b);
         crate::stats::time!(FLUSH_NS, started);
+    }
+
+    #[cfg(all(feature = "hot-reload", debug_assertions))]
+    fn push_debug_snapshot(&self, b: &dyn Backend) {
+        let nodes = b.debug_tree();
+        if let Ok(json) = serde_json::to_string(&nodes) {
+            crate::hot::set_debug_snapshot(json);
+        }
     }
 
     fn flush_rounds(&mut self, b: &mut dyn Backend) {
