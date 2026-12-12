@@ -14,10 +14,11 @@ readme = "README.md"
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-reqwest = { workspace = true, features = ["stream"] }
+reqwest = { workspace = true, features = ["stream", "json"] }
 rustls = { workspace = true }
 webpki-roots.workspace = true
 tokio = { workspace = true, features = ["sync"] }
+ring = { version = "0.17", default-features = false, features = ["std"] }
 nilk-core = { workspace = true, optional = true }
 nilk = { workspace = true, optional = true }
 nilk-secure-storage = { workspace = true, optional = true }
@@ -25,6 +26,15 @@ nilk-secure-storage = { workspace = true, optional = true }
 [features]
 hooks = ["dep:nilk-core"]
 secure-storage = ["dep:nilk", "dep:nilk-secure-storage"]
+oauth = ["dep:nilk"]
+
+[package.metadata.nilk.plugin.android]
+class = "dev.nilk.plugins.mcpauth.McpAuthPlugin"
+dependencies = ["androidx.browser:browser:1.8.0"]
+
+[package.metadata.nilk.plugin.ios]
+class = "NilkMcpAuthPlugin"
+frameworks = ["AuthenticationServices"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "net"] }

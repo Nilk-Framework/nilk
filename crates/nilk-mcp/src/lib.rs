@@ -14,6 +14,9 @@ mod client;
 pub mod error;
 #[cfg(feature = "hooks")]
 pub mod hooks;
+pub mod oauth;
+#[cfg(feature = "oauth")]
+pub mod oauth_browser;
 pub mod protocol;
 #[cfg(feature = "secure-storage")]
 pub mod token_store;

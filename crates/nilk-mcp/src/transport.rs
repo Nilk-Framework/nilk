@@ -17,6 +17,10 @@ use serde_json::Value;
 use crate::error::McpError;
 use crate::protocol::{Request, Response};
 
+pub(crate) fn build_http_client() -> reqwest::Client {
+    build_client()
+}
+
 fn build_client() -> reqwest::Client {
     use std::sync::OnceLock;
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
