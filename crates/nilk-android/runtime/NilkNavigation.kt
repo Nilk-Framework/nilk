@@ -1,7 +1,7 @@
 package dev.nilk
 
 import android.content.Context
-import android.graphics.Color
+import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.util.TypedValue
@@ -27,9 +27,6 @@ object NilkNav {
     const val PUSH = 1
     const val POP = 2
 
-    /** The accent of the selected tab. */
-    const val ACCENT = 0xFF3F51B5.toInt()
-    const val BAR_COLOR = Color.WHITE
     const val DIVIDER = 0x1F000000
 
     /**
@@ -58,9 +55,26 @@ object NilkNav {
 
     fun dp(view: View, v: Float): Int = (v * view.resources.displayMetrics.density).roundToInt()
 
-    /** The theme's back arrow; null if it has none. */
-    fun upArrow(ctx: Context): Drawable? {
-        val a = ctx.obtainStyledAttributes(intArrayOf(android.R.attr.homeAsUpIndicator))
+    /** [attr]'s colours in [ctx]'s theme, which follows dark mode. */
+    fun themeColors(ctx: Context, attr: Int): ColorStateList? {
+        val a = ctx.obtainStyledAttributes(intArrayOf(attr))
+        try {
+            return a.getColorStateList(0)
+        } finally {
+            a.recycle()
+        }
+    }
+
+    /** [attr]'s colour in [ctx]'s theme (its default state's). */
+    fun themeColor(ctx: Context, attr: Int): Int = themeColors(ctx, attr)?.defaultColor ?: 0
+
+    /** The selected tab: indigo 500, or indigo 200 on the dark bar. */
+    fun accent(ctx: Context): Int =
+        if (NilkActivity.isNight(ctx)) 0xFF9FA8DA.toInt() else 0xFF3F51B5.toInt()
+
+    /** [attr]'s drawable in [ctx]'s theme; null if it has none. */
+    fun themeDrawable(ctx: Context, attr: Int): Drawable? {
+        val a = ctx.obtainStyledAttributes(intArrayOf(attr))
         try {
             return a.getDrawable(0)
         } finally {
@@ -91,7 +105,7 @@ class NilkScreen(context: Context) : NilkView(context) {
     private var bar: Toolbar? = null
 
     init {
-        setBackgroundColor(Color.WHITE)
+        applyColors()
     }
 
     /** The title the tab bar shows. */
@@ -104,11 +118,11 @@ class NilkScreen(context: Context) : NilkView(context) {
             return
         }
         val t = bar ?: Toolbar(context).also {
-            it.setBackgroundColor(NilkNav.BAR_COLOR)
             it.elevation = NilkNav.dp(this, 2f).toFloat()
             it.title = title
             it.setNavigationOnClickListener { _ -> (context as NilkActivity).goBack() }
             bar = it
+            applyColors()
             // Last: Rust's children keep their indices.
             addView(it)
         }
@@ -116,11 +130,29 @@ class NilkScreen(context: Context) : NilkView(context) {
             t.navigationIcon = if (modal) {
                 context.getDrawable(android.R.drawable.ic_menu_close_clear_cancel)
             } else {
-                NilkNav.upArrow(context)
+                NilkNav.themeDrawable(context, android.R.attr.homeAsUpIndicator)
             }
             t.navigationContentDescription = if (modal) "Close" else "Back"
         } else {
             t.navigationIcon = null
+        }
+    }
+
+    /** After a switch to or from dark mode: the theme's new colours. */
+    fun themeChanged() {
+        applyColors()
+        // The back arrow is tinted when it is loaded.
+        updateBar()
+    }
+
+    private fun applyColors() {
+        val background = NilkNav.themeColor(context, android.R.attr.colorBackground)
+        setBackgroundColor(background)
+        bar?.let {
+            it.setBackgroundColor(background)
+            // Set, not left to the Toolbar: one made after a switch to dark
+            // mode still drew its title in the light theme's colour.
+            it.setTitleTextColor(NilkNav.themeColor(context, android.R.attr.textColorPrimary))
         }
     }
 
@@ -284,7 +316,7 @@ class NilkTabs(context: Context) : NilkView(context) {
     private var bottomDp = 0f
     private val bar = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
-        setBackgroundColor(NilkNav.BAR_COLOR)
+        setBackgroundColor(NilkNav.themeColor(context, android.R.attr.colorBackground))
         elevation = NilkNav.dp(this@NilkTabs, 8f).toFloat()
     }
 
@@ -311,7 +343,10 @@ class NilkTabs(context: Context) : NilkView(context) {
                 gravity = Gravity.CENTER
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 val on = i == selected
-                setTextColor(if (on) NilkNav.ACCENT else 0x99000000.toInt())
+                setTextColor(
+                    if (on) NilkNav.accent(context)
+                    else NilkNav.themeColor(context, android.R.attr.textColorSecondary)
+                )
                 typeface = if (on) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 isSelected = on
                 contentDescription = s.label
@@ -329,6 +364,12 @@ class NilkTabs(context: Context) : NilkView(context) {
             }
             bar.addView(item, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
         }
+    }
+
+    /** After a switch to or from dark mode: the theme's new colours. */
+    fun themeChanged() {
+        bar.setBackgroundColor(NilkNav.themeColor(context, android.R.attr.colorBackground))
+        refresh()
     }
 
     override fun onViewAdded(child: View) {
