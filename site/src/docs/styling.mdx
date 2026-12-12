@@ -189,6 +189,8 @@ Differences from React Native:
 
 ## Dark mode
 
-Nilk doesn't read the system's light or dark setting yet. Keep your
-colours in a context (see [State](/docs/state#context)) so that switching
-them later is one change.
+Nilk doesn't give apps the system's light or dark setting yet. Its own
+defaults follow it on both platforms: screen backgrounds, headers, tab
+bars, text without a `color` and text fields. Colours you set stay as
+they are, so keep them in a context (see [State](/docs/state#context))
+so that switching them later is one change.

@@ -67,7 +67,10 @@ class NilkActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        night = isNight(this)
         goEdgeToEdge()
+        // Before Rust styles any text: its default colours are the theme's.
+        NilkView.applyTheme(findViewById(android.R.id.content))
         System.loadLibrary(libraryName())
         threaded = !intent.getBooleanExtra(MAIN_THREAD_RUNTIME, false)
         runtime = if (threaded) Handler(runtimeLooper()) else mainHandler
@@ -251,10 +254,13 @@ class NilkActivity : Activity() {
         rt { nativeResize(widthDp, heightDp, density, l, t, r, b, generation) }
     }
 
+    /** Whether the theme is dark: [onConfigurationChanged] compares. */
+    private var night = false
+
     /**
      * Draws behind the status and navigation bars and the display cutout,
      * like Flutter: apps keep content clear of them with `SafeArea`. The
-     * bars are transparent with dark icons, for Nilk's light default.
+     * bars are transparent, with icons that contrast with the theme.
      */
     @Suppress("DEPRECATION")
     private fun goEdgeToEdge() {
@@ -274,17 +280,24 @@ class NilkActivity : Activity() {
             w.isNavigationBarContrastEnforced = false
             w.isStatusBarContrastEnforced = false
         }
+        if (Build.VERSION.SDK_INT >= 30) w.setDecorFitsSystemWindows(false)
+        setSystemBarIcons()
+    }
+
+    /** Dark icons on the light theme, light icons on the dark one. */
+    @Suppress("DEPRECATION")
+    private fun setSystemBarIcons() {
+        val w = window
         if (Build.VERSION.SDK_INT >= 30) {
-            w.setDecorFitsSystemWindows(false)
             val light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                 android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            w.insetsController?.setSystemBarsAppearance(light, light)
+            w.insetsController?.setSystemBarsAppearance(if (night) 0 else light, light)
         } else {
             var flags = android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
                 android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-                android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-            if (Build.VERSION.SDK_INT >= 26) {
+                android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            if (!night) flags = flags or android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            if (!night && Build.VERSION.SDK_INT >= 26) {
                 flags = flags or android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
             }
             w.decorView.systemUiVisibility = flags
@@ -296,6 +309,13 @@ class NilkActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (isNight(this) != night) {
+            // The manifest handles uiMode: the activity stays, so its views
+            // take the new theme's colours here.
+            night = !night
+            setSystemBarIcons()
+            NilkView.applyTheme(findViewById(android.R.id.content))
+        }
         rt { nativeRemeasure() }
     }
 
@@ -437,6 +457,12 @@ class NilkActivity : Activity() {
          * as before Stage 3, to compare. Read once per activity.
          */
         const val MAIN_THREAD_RUNTIME = "dev.nilk.mainThreadRuntime"
+
+        /** Whether [ctx] is in dark mode, so its theme is the dark one. */
+        fun isNight(ctx: android.content.Context): Boolean =
+            (ctx.resources.configuration.uiMode and
+                android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
 
         private const val STATE_KEY = "dev.nilk.state"
         // As `AppState` in Rust.

@@ -342,6 +342,14 @@ const ANDROID_TEMPLATES: &[(&str, &[u8])] = &[
         "app/src/main/AndroidManifest.xml",
         include_bytes!("../templates/android/AndroidManifest.xml"),
     ),
+    (
+        "app/src/main/res/values/themes.xml",
+        include_bytes!("../templates/android/res/values/themes.xml"),
+    ),
+    (
+        "app/src/main/res/values-night/themes.xml",
+        include_bytes!("../templates/android/res/values-night/themes.xml"),
+    ),
 ];
 
 /// The intent filter that opens the activity for links with `schemes`

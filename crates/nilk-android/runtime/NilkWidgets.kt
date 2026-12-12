@@ -405,6 +405,8 @@ class NilkField(ctx: Context) : EditText(ctx) {
     private var keyboard = 0
     private var obscure = false
     private var lineCount = 1
+    /** The theme's underline, until the app gives the field a background. */
+    private var themeBackground = background
 
     init {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, NilkView.DEFAULT_TEXT_SP)
@@ -422,6 +424,16 @@ class NilkField(ctx: Context) : EditText(ctx) {
         setOnEditorActionListener { _, _, _ ->
             if (submits) NilkEvents.send(node, NilkEvents.TEXT_SUBMITTED, text = text.toString())
             false // the default: Done hides the keyboard, Next moves focus
+        }
+    }
+
+    /** After a switch to or from dark mode: the theme's new colours. */
+    fun themeChanged() {
+        NilkNav.themeColors(context, android.R.attr.editTextColor)?.let { setTextColor(it) }
+        NilkNav.themeColors(context, android.R.attr.textColorHint)?.let { setHintTextColor(it) }
+        if (background === themeBackground) {
+            themeBackground = NilkNav.themeDrawable(context, android.R.attr.editTextBackground)
+            background = themeBackground
         }
     }
 

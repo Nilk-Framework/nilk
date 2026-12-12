@@ -6,7 +6,7 @@
 {{permissions}}    <!-- Apps the app's plugins look for (package visibility) -->
 {{queries}}    <application
         android:label="${nilkLabel}"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:theme="@style/Theme.Nilk"
         android:enableOnBackInvokedCallback="true">
         <!-- The Rust library NilkActivity loads (libnilk_<app>.so). -->
         <meta-data android:name="dev.nilk.lib" android:value="${nilkLib}" />
