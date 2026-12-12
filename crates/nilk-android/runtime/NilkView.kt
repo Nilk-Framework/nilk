@@ -548,6 +548,30 @@ open class NilkView(context: Context) : ViewGroup(context) {
         private var defaultColors: android.content.res.ColorStateList? = null
 
         /**
+         * Gives [view] and its descendants the colours of its theme, except
+         * colours the app set; text styled later defaults to them too. The
+         * activity calls it before Rust starts, and after each switch to or
+         * from dark mode.
+         */
+        fun applyTheme(view: View) {
+            val colors = newText(view.context).textColors
+            defaultColors = colors
+            recolor(view, colors)
+        }
+
+        private fun recolor(view: View, colors: android.content.res.ColorStateList) {
+            when (view) {
+                is NilkScreen -> view.themeChanged()
+                is NilkTabs -> view.themeChanged()
+                is NilkText -> if (!view.appColor) view.setTextColor(colors)
+                is NilkField -> view.themeChanged()
+            }
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) recolor(view.getChildAt(i), colors)
+            }
+        }
+
+        /**
          * Sets everything about [tv]'s text, encoded by Rust (`text_args`):
          * the runs' texts; a font family per style (paragraph first, then
          * each run's effective style); those styles, [STYLE_INTS] ints each
@@ -565,6 +589,7 @@ open class NilkView(context: Context) : ViewGroup(context) {
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
             val colors = defaultColors ?: newText(ctx).textColors.also { defaultColors = it }
             if (base.color != null) tv.setTextColor(base.color) else tv.setTextColor(colors)
+            (tv as? NilkText)?.appColor = base.color != null
             tv.typeface = typeface(base)
             tv.letterSpacing = (base.letterSpacing ?: 0f) / size
             if (base.height != null && Build.VERSION.SDK_INT >= 28) {
@@ -846,6 +871,8 @@ class DecorSpan(val kind: Int, val color: Int?, val style: Int, val sizePx: Floa
 
 /** A TextView that also draws its [DecorSpan]s. */
 class NilkText(context: Context) : TextView(context) {
+    /** Its text has a `color`, which a switch to or from dark mode keeps. */
+    var appColor = false
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val path = Path()
 
