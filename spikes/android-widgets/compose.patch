@@ -1,0 +1,161 @@
+diff -ruN -x build -x .gradle -x build.log -x local.properties -x jniLibs spike-control/app/build.gradle.kts spike-compose/app/build.gradle.kts
+--- spike-control/app/build.gradle.kts	2026-12-14 13:36:47.099533698 +0100
++++ spike-compose/app/build.gradle.kts	2026-12-14 13:38:51.438047129 +0100
+@@ -2,6 +2,7 @@
+ plugins {
+     id("com.android.application")
+     id("org.jetbrains.kotlin.android")
++    id("org.jetbrains.kotlin.plugin.compose")
+ }
+ 
+ android {
+@@ -35,6 +36,8 @@
+     // Image.asset("x.png") reads the app's assets/x.png.
+     sourceSets["main"].assets.srcDirs()
+ 
++    buildFeatures { compose = true }
++
+     compileOptions {
+         sourceCompatibility = JavaVersion.VERSION_17
+         targetCompatibility = JavaVersion.VERSION_17
+@@ -47,4 +50,7 @@
+ 
+ // Native dependencies of the app's plugins.
+ dependencies {
++    implementation(platform("androidx.compose:compose-bom:2025.06.00"))
++    implementation("androidx.compose.material3:material3")
++    implementation("androidx.activity:activity-compose:1.10.1")
+ }
+diff -ruN -x build -x .gradle -x build.log -x local.properties -x jniLibs spike-control/app/src/main/java/dev/nilk/NilkActivity.kt spike-compose/app/src/main/java/dev/nilk/NilkActivity.kt
+--- spike-control/app/src/main/java/dev/nilk/NilkActivity.kt	2026-12-14 13:36:47.100533702 +0100
++++ spike-compose/app/src/main/java/dev/nilk/NilkActivity.kt	2026-12-14 13:41:35.901749403 +0100
+@@ -1,6 +1,6 @@
+ package dev.nilk
+ 
+-import android.app.Activity
++import androidx.activity.ComponentActivity
+ import android.content.pm.PackageManager
+ import android.os.Build
+ import android.os.Bundle
+@@ -26,7 +26,7 @@
+  * [requestFlush] when state changed; the flush then runs on the runtime's
+  * looper after the current work.
+  */
+-class NilkActivity : Activity() {
++class NilkActivity : ComponentActivity() {
+     private val mainHandler = Handler(Looper.getMainLooper())
+ 
+     /** The runtime runs on its own thread (see the class documentation). */
+@@ -234,7 +234,7 @@
+     }
+ 
+     override fun onRequestPermissionsResult(
+-        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
++        requestCode: Int, permissions: Array<String>, grantResults: IntArray
+     ) {
+         if (!NilkPlugins.onRequestPermissionsResult(requestCode, permissions, grantResults)) {
+             super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+@@ -441,7 +441,7 @@
+             .getString("dev.nilk.lib")!!
+ 
+     private external fun nativeStart(
+-        activity: Activity, widthDp: Float, heightDp: Float, density: Float)
++        activity: android.app.Activity, widthDp: Float, heightDp: Float, density: Float)
+     private external fun nativeRemeasure()
+     private external fun nativeHandleEvents()
+     private external fun nativeResize(
+diff -ruN -x build -x .gradle -x build.log -x local.properties -x jniLibs spike-control/app/src/main/java/dev/nilk/NilkComposeButton.kt spike-compose/app/src/main/java/dev/nilk/NilkComposeButton.kt
+--- spike-control/app/src/main/java/dev/nilk/NilkComposeButton.kt	1970-01-01 01:00:00.000000000 +0100
++++ spike-compose/app/src/main/java/dev/nilk/NilkComposeButton.kt	2026-12-14 13:38:51.469047259 +0100
+@@ -0,0 +1,33 @@
++package dev.nilk
++
++import android.content.Context
++import androidx.compose.foundation.isSystemInDarkTheme
++import androidx.compose.material3.Button
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
++import androidx.compose.material3.darkColorScheme
++import androidx.compose.material3.lightColorScheme
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.platform.AbstractComposeView
++
++/** Spike (#173): `Button` as a Material 3 Compose button in a View. */
++class NilkComposeButton(context: Context) : AbstractComposeView(context) {
++    var label by mutableStateOf("")
++    var enabledProp by mutableStateOf(true)
++    var onPress: (() -> Unit)? = null
++
++    override fun setEnabled(enabled: Boolean) {
++        super.setEnabled(enabled)
++        enabledProp = enabled
++    }
++
++    @Composable
++    override fun Content() {
++        MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
++            Button(onClick = { onPress?.invoke() }, enabled = enabledProp) { Text(label) }
++        }
++    }
++}
+diff -ruN -x build -x .gradle -x build.log -x local.properties -x jniLibs spike-control/app/src/main/java/dev/nilk/NilkWidgets.kt spike-compose/app/src/main/java/dev/nilk/NilkWidgets.kt
+--- spike-control/app/src/main/java/dev/nilk/NilkWidgets.kt	2026-12-14 13:36:47.099533698 +0100
++++ spike-compose/app/src/main/java/dev/nilk/NilkWidgets.kt	2026-12-14 13:38:51.465047243 +0100
+@@ -20,7 +20,7 @@
+ import android.view.ViewConfiguration
+ import android.view.ViewGroup
+ import android.view.inputmethod.EditorInfo
+-import android.widget.Button
++
+ import android.widget.EditText
+ import android.widget.FrameLayout
+ import android.widget.HorizontalScrollView
+@@ -195,7 +195,7 @@
+     @JvmStatic
+     fun create(ctx: Context, kind: Int): View = when (kind) {
+         TEXT -> NilkView.newText(ctx)
+-        BUTTON -> Button(ctx)
++        BUTTON -> NilkComposeButton(ctx)
+         IMAGE -> NilkImage(ctx)
+         TEXT_FIELD -> NilkField(ctx)
+         SCROLL_VIEW -> NilkScroll(ctx)
+@@ -243,8 +243,8 @@
+             }
+             is NilkTabs -> if (name == "selected") view.selected = if (unset) 0 else i.toInt()
+             is NilkScroll -> if (name == "axis") view.setVertical(unset || i != 0L)
+-            is Button -> when (name) {
+-                "label" -> view.text = if (unset) "" else s
++            is NilkComposeButton -> when (name) {
++                "label" -> view.label = if (unset) "" else s!!
+                 "enabled" -> view.isEnabled = unset || b
+             }
+         }
+@@ -253,6 +253,8 @@
+     @JvmStatic
+     fun listen(view: View, node: Long, kind: Int, on: Boolean) {
+         when {
++            view is NilkComposeButton && kind == NilkEvents.PRESS ->
++                view.onPress = if (on) ({ NilkEvents.send(node, NilkEvents.PRESS) }) else null
+             kind == NilkEvents.PRESS ->
+                 view.setOnClickListener(if (on) View.OnClickListener {
+                     NilkEvents.send(node, NilkEvents.PRESS)
+diff -ruN -x build -x .gradle -x build.log -x local.properties -x jniLibs spike-control/build.gradle.kts spike-compose/build.gradle.kts
+--- spike-control/build.gradle.kts	2026-12-14 13:36:47.098533694 +0100
++++ spike-compose/build.gradle.kts	2026-12-14 13:38:51.428047087 +0100
+@@ -1,4 +1,5 @@
+ plugins {
+     id("com.android.application") version "8.11.1" apply false
+     id("org.jetbrains.kotlin.android") version "2.2.0" apply false
++    id("org.jetbrains.kotlin.plugin.compose") version "2.2.0" apply false
+ }
+diff -ruN -x build -x .gradle -x build.log -x local.properties -x jniLibs spike-control/gradle.properties spike-compose/gradle.properties
+--- spike-control/gradle.properties	2026-12-14 13:36:47.098533694 +0100
++++ spike-compose/gradle.properties	2026-12-14 13:38:51.425047075 +0100
+@@ -1,3 +1,3 @@
+ org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+-android.useAndroidX=false
++android.useAndroidX=true
+ kotlin.code.style=official

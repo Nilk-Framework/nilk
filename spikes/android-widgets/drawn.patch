@@ -1,0 +1,131 @@
+diff -ruN -x build -x .gradle -x build.log -x local.properties -x jniLibs spike-control/app/src/main/java/dev/nilk/NilkButton.kt spike-drawn/app/src/main/java/dev/nilk/NilkButton.kt
+--- spike-control/app/src/main/java/dev/nilk/NilkButton.kt	1970-01-01 01:00:00.000000000 +0100
++++ spike-drawn/app/src/main/java/dev/nilk/NilkButton.kt	2026-12-14 13:39:07.550114867 +0100
+@@ -0,0 +1,95 @@
++package dev.nilk
++
++import android.content.Context
++import android.content.res.ColorStateList
++import android.content.res.Configuration
++import android.graphics.Canvas
++import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.RippleDrawable
++import android.text.BoringLayout
++import android.text.Layout
++import android.text.TextPaint
++import android.util.TypedValue
++import android.view.View
++import kotlin.math.ceil
++import kotlin.math.max
++
++/**
++ * Spike (#173): `Button` as a plain View that draws its own label, with a
++ * Material 3 filled-button look and the framework's ripple. No
++ * `android.widget`, no AndroidX.
++ */
++class NilkButton(context: Context) : View(context) {
++    private val dp = resources.displayMetrics.density
++    private val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
++        Configuration.UI_MODE_NIGHT_YES
++    private val fill = if (dark) 0xFFD0BCFF.toInt() else 0xFF6750A4.toInt()
++    private val onFill = if (dark) 0xFF381E72.toInt() else 0xFFFFFFFF.toInt()
++    private val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
++        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
++        isFakeBoldText = false
++        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
++        color = onFill
++    }
++    private var layout: Layout? = null
++
++    var label: String = ""
++        set(v) {
++            if (v == field) return
++            field = v
++            layout = null
++            contentDescription = null
++            requestLayout()
++            invalidate()
++        }
++
++    init {
++        isClickable = true
++        isFocusable = true
++        val shape = GradientDrawable().apply {
++            cornerRadius = 20 * dp
++            setColor(fill)
++        }
++        background = RippleDrawable(ColorStateList.valueOf(0x33000000 or (onFill and 0xFFFFFF)), shape, null)
++        val h = (24 * dp).toInt()
++        setPadding(h, 0, h, 0)
++    }
++
++    private fun textLayout(): Layout = layout ?: run {
++        val width = ceil(Layout.getDesiredWidth(label, paint)).toInt()
++        val metrics = BoringLayout.isBoring(label, paint) ?: BoringLayout.Metrics().also {
++            val fm = paint.fontMetricsInt
++            it.top = fm.top; it.ascent = fm.ascent; it.descent = fm.descent; it.bottom = fm.bottom
++        }
++        BoringLayout.make(label, paint, max(width, 1), Layout.Alignment.ALIGN_CENTER, 1f, 0f, metrics, false)
++            .also { layout = it }
++    }
++
++    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
++        val l = textLayout()
++        val w = l.width + paddingLeft + paddingRight
++        val h = max((40 * dp).toInt(), l.height + (20 * dp).toInt())
++        setMeasuredDimension(resolveSize(w, widthMeasureSpec), resolveSize(h, heightMeasureSpec))
++    }
++
++    override fun onDraw(canvas: Canvas) {
++        val l = textLayout()
++        canvas.save()
++        canvas.translate((width - l.width) / 2f, (height - l.height) / 2f)
++        l.draw(canvas)
++        canvas.restore()
++    }
++
++    override fun setEnabled(enabled: Boolean) {
++        super.setEnabled(enabled)
++        alpha = if (enabled) 1f else 0.38f
++    }
++
++    // TalkBack reads it as a button; the label is its text.
++    override fun getAccessibilityClassName(): CharSequence = "android.widget.Button"
++
++    override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo) {
++        super.onInitializeAccessibilityNodeInfo(info)
++        info.text = label
++    }
++}
+diff -ruN -x build -x .gradle -x build.log -x local.properties -x jniLibs spike-control/app/src/main/java/dev/nilk/NilkWidgets.kt spike-drawn/app/src/main/java/dev/nilk/NilkWidgets.kt
+--- spike-control/app/src/main/java/dev/nilk/NilkWidgets.kt	2026-12-14 13:36:47.099533698 +0100
++++ spike-drawn/app/src/main/java/dev/nilk/NilkWidgets.kt	2026-12-14 13:39:07.548114858 +0100
+@@ -20,7 +20,7 @@
+ import android.view.ViewConfiguration
+ import android.view.ViewGroup
+ import android.view.inputmethod.EditorInfo
+-import android.widget.Button
++
+ import android.widget.EditText
+ import android.widget.FrameLayout
+ import android.widget.HorizontalScrollView
+@@ -195,7 +195,7 @@
+     @JvmStatic
+     fun create(ctx: Context, kind: Int): View = when (kind) {
+         TEXT -> NilkView.newText(ctx)
+-        BUTTON -> Button(ctx)
++        BUTTON -> NilkButton(ctx)
+         IMAGE -> NilkImage(ctx)
+         TEXT_FIELD -> NilkField(ctx)
+         SCROLL_VIEW -> NilkScroll(ctx)
+@@ -243,8 +243,8 @@
+             }
+             is NilkTabs -> if (name == "selected") view.selected = if (unset) 0 else i.toInt()
+             is NilkScroll -> if (name == "axis") view.setVertical(unset || i != 0L)
+-            is Button -> when (name) {
+-                "label" -> view.text = if (unset) "" else s
++            is NilkButton -> when (name) {
++                "label" -> view.label = if (unset) "" else s!!
+                 "enabled" -> view.isEnabled = unset || b
+             }
+         }
