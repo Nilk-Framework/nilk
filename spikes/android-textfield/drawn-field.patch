@@ -1,0 +1,1038 @@
+diff --git a/crates/nilk-android/runtime/NilkCommands.kt b/crates/nilk-android/runtime/NilkCommands.kt
+index 824728f..791462a 100644
+--- a/crates/nilk-android/runtime/NilkCommands.kt
++++ b/crates/nilk-android/runtime/NilkCommands.kt
+@@ -4,7 +4,6 @@ import android.content.Context
+ import android.os.Handler
+ import android.os.Looper
+ import android.view.View
+-import android.widget.EditText
+ import android.widget.TextView
+ import java.nio.ByteBuffer
+ import java.nio.ByteOrder
+@@ -179,7 +178,7 @@ object NilkCommands {
+                             val value = str(buf)
+                             // Typed into since Rust made this buffer: keep
+                             // what the user typed; Rust answers that edit.
+-                            val stale = name == "value" && v is EditText &&
++                            val stale = name == "value" && v is NilkField &&
+                                 NilkEvents.editSeq(id) > appliedSeq
+                             if (!stale) NilkWidgets.setProp(v, name, 1, value, 0, false)
+                         }
+diff --git a/crates/nilk-android/runtime/NilkField.kt b/crates/nilk-android/runtime/NilkField.kt
+new file mode 100644
+index 0000000..7da07f4
+--- /dev/null
++++ b/crates/nilk-android/runtime/NilkField.kt
+@@ -0,0 +1,847 @@
++package dev.nilk
++
++import android.content.ClipData
++import android.content.ClipboardManager
++import android.content.Context
++import android.content.res.ColorStateList
++import android.graphics.Canvas
++import android.graphics.Paint
++import android.graphics.Path
++import android.graphics.Rect
++import android.graphics.Typeface
++import android.graphics.drawable.Drawable
++import android.os.Build
++import android.os.Bundle
++import android.os.SystemClock
++import android.text.BoringLayout
++import android.text.Editable
++import android.text.InputType
++import android.text.Layout
++import android.text.Selection
++import android.text.SpanWatcher
++import android.text.Spannable
++import android.text.Spanned
++import android.text.StaticLayout
++import android.text.TextPaint
++import android.text.TextWatcher
++import android.text.method.PasswordTransformationMethod
++import android.util.TypedValue
++import android.view.ActionMode
++import android.view.GestureDetector
++import android.view.KeyEvent
++import android.view.Menu
++import android.view.MenuItem
++import android.view.MotionEvent
++import android.view.View
++import android.view.ViewStructure
++import android.view.accessibility.AccessibilityNodeInfo
++import android.view.autofill.AutofillManager
++import android.view.autofill.AutofillValue
++import android.view.inputmethod.BaseInputConnection
++import android.view.inputmethod.EditorInfo
++import android.view.inputmethod.ExtractedText
++import android.view.inputmethod.ExtractedTextRequest
++import android.view.inputmethod.InputConnection
++import android.view.inputmethod.InputMethodManager
++import kotlin.math.ceil
++import kotlin.math.floor
++import kotlin.math.max
++import kotlin.math.min
++
++/**
++ * SPIKE (#177): a `TextField` drawn as a plain View with its own
++ * [InputConnection], instead of an `android.widget.EditText`.
++ *
++ * The text lives in an [Editable] that the keyboard edits through
++ * [BaseInputConnection] (composing text, commits, deletes, selection), as
++ * TextView hands its own Editable to its connection. The view draws the
++ * text, hint, selection and a blinking cursor, places the cursor on tap,
++ * selects a word on long press with the floating cut/copy/paste toolbar,
++ * handles hardware keys, obscures passwords with the platform's
++ * [PasswordTransformationMethod], and supports autofill and accessibility.
++ *
++ * Not done (see docs/android-text-input.md): selection handles and the
++ * magnifier, spell checking, smart selection, undo, drag and drop,
++ * stylus handwriting, CursorAnchorInfo, and the full-screen (extract) editor.
++ */
++class NilkField(ctx: Context) : View(ctx) {
++    private var node = 0L
++    private var changes = false
++    private var submits = false
++    /** Set while Rust changes the text, so it isn't reported. */
++    private var muted = false
++    private var keyboard = 0
++    private var obscure = false
++    private var lineCount = 1
++    private var action = EditorInfo.IME_ACTION_DONE
++
++    val text: Editable = Editable.Factory.getInstance().newEditable("")
++    private val password = PasswordTransformationMethod.getInstance()
++    private val imm = ctx.getSystemService(InputMethodManager::class.java)
++
++    var hint: CharSequence? = null
++        set(v) {
++            field = v
++            hintLayout = null
++            requestLayout()
++            invalidate()
++        }
++
++    private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
++        density = resources.displayMetrics.density
++        textSize = TypedValue.applyDimension(
++            TypedValue.COMPLEX_UNIT_SP, NilkView.DEFAULT_TEXT_SP, resources.displayMetrics)
++    }
++    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++    private var textColors: ColorStateList = ColorStateList.valueOf(0xFF000000.toInt())
++    private var hintColors: ColorStateList = ColorStateList.valueOf(0xFF808080.toInt())
++    private var cursor: Drawable? = null
++    /** The theme's underline, until the app gives the field a background. */
++    private var themeBackground: Drawable? = null
++
++    private var layout: Layout? = null
++    private var hintLayout: Layout? = null
++    /** Horizontal (one line) or vertical (several) scroll of the text. */
++    private var textScrollX = 0
++    private var textScrollY = 0
++    private var blinkStart = 0L
++    private var batch = 0
++    private var extractToken = -1
++    private var actionMode: ActionMode? = null
++    private val path = Path()
++    private val rect = Rect()
++
++    private val blink = object : Runnable {
++        override fun run() {
++            if (!isFocused) return
++            invalidate()
++            postDelayed(this, BLINK_MS)
++        }
++    }
++
++    private val gestures = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
++        override fun onDown(e: MotionEvent) = true
++
++        override fun onSingleTapUp(e: MotionEvent): Boolean {
++            if (!isEnabled) return false
++            if (!isFocused) requestFocus()
++            stopActionMode()
++            val o = offsetAt(e.x, e.y)
++            Selection.setSelection(text, o)
++            imm.showSoftInput(this@NilkField, 0)
++            return true
++        }
++
++        override fun onDoubleTap(e: MotionEvent): Boolean {
++            selectWordAt(e.x, e.y)
++            return true
++        }
++
++        override fun onLongPress(e: MotionEvent) {
++            if (!isEnabled) return
++            if (!isFocused) requestFocus()
++            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
++            selectWordAt(e.x, e.y)
++        }
++    })
++
++    /** Selection and text changes, as TextView's ChangeWatcher. */
++    private val watcher = object : TextWatcher, SpanWatcher {
++        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
++        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
++        override fun afterTextChanged(s: Editable) {
++            layout = null
++            invalidate()
++            restartBlink()
++            if (Build.VERSION.SDK_INT >= 26) {
++                context.getSystemService(AutofillManager::class.java)?.notifyValueChanged(this@NilkField)
++            }
++            if (changes && !muted) {
++                NilkEvents.send(node, NilkEvents.TEXT_CHANGED, text = s.toString())
++            }
++            sendExtracted()
++        }
++
++        override fun onSpanAdded(text: Spannable, what: Any, start: Int, end: Int) = spanChanged(what)
++        override fun onSpanRemoved(text: Spannable, what: Any, start: Int, end: Int) = spanChanged(what)
++        override fun onSpanChanged(text: Spannable, what: Any, os: Int, oe: Int, ns: Int, ne: Int) =
++            spanChanged(what)
++    }
++
++    private fun spanChanged(what: Any) {
++        if (what === Selection.SELECTION_START || what === Selection.SELECTION_END ||
++            isComposing(what)
++        ) {
++            if (batch == 0) updateImeSelection()
++            restartBlink()
++            bringCursorIntoView()
++            invalidate()
++        } else if (what.javaClass.name.contains("PasswordTransformationMethod")) {
++            // A typed character stops showing: draw it as a dot.
++            layout = null
++            invalidate()
++        }
++    }
++
++    private fun isComposing(what: Any) =
++        text.getSpanFlags(what) and Spanned.SPAN_COMPOSING != 0
++
++    init {
++        isFocusable = true
++        isFocusableInTouchMode = true
++        isClickable = true
++        isLongClickable = true
++        if (Build.VERSION.SDK_INT >= 26) importantForAutofill = IMPORTANT_FOR_AUTOFILL_YES
++        text.setSpan(watcher, 0, 0, Spanned.SPAN_INCLUSIVE_INCLUSIVE or
++            (100 shl Spanned.SPAN_PRIORITY_SHIFT))
++        readStyle()
++    }
++
++    /** What EditText takes from the theme's `editTextStyle`. */
++    private fun readStyle() {
++        val attrs = intArrayOf(
++            android.R.attr.background,
++            android.R.attr.textColor,
++            android.R.attr.textColorHint,
++            android.R.attr.textColorHighlight,
++            android.R.attr.minHeight,
++            android.R.attr.textAppearance,
++        ).sortedArray()
++        val a = context.obtainStyledAttributes(null, attrs, android.R.attr.editTextStyle, 0)
++        try {
++            themeBackground = a.getDrawable(attrs.indexOf(android.R.attr.background))
++            background = themeBackground
++            a.getColorStateList(attrs.indexOf(android.R.attr.textColor))?.let { textColors = it }
++            a.getColorStateList(attrs.indexOf(android.R.attr.textColorHint))?.let { hintColors = it }
++            highlightPaint.color = a.getColor(attrs.indexOf(android.R.attr.textColorHighlight), 0x6633B5E5)
++            minimumHeight = a.getDimensionPixelSize(attrs.indexOf(android.R.attr.minHeight), 0)
++            val ap = a.getResourceId(attrs.indexOf(android.R.attr.textAppearance), 0)
++            if (ap != 0) {
++                val t = context.obtainStyledAttributes(ap, intArrayOf(
++                    android.R.attr.textColor, android.R.attr.textColorHint).sortedArray())
++                try {
++                    if (!a.hasValue(attrs.indexOf(android.R.attr.textColor))) {
++                        t.getColorStateList(0)?.let { textColors = it }
++                    }
++                } finally {
++                    t.recycle()
++                }
++            }
++        } finally {
++            a.recycle()
++        }
++        if (Build.VERSION.SDK_INT >= 29) {
++            val c = context.obtainStyledAttributes(null, intArrayOf(android.R.attr.textCursorDrawable),
++                android.R.attr.editTextStyle, 0)
++            try {
++                cursor = c.getDrawable(0)
++            } finally {
++                c.recycle()
++            }
++        }
++        // Theme colors: editTextColor wins, as in NilkField before.
++        NilkNav.themeColors(context, android.R.attr.editTextColor)?.let { textColors = it }
++    }
++
++    /** After a switch to or from dark mode: the theme's new colours. */
++    fun themeChanged() {
++        val wasThemed = background === themeBackground
++        readStyle()
++        if (!wasThemed) background = background
++        invalidate()
++    }
++
++    fun listen(node: Long, kind: Int, on: Boolean) {
++        this.node = node
++        when (kind) {
++            NilkEvents.TEXT_CHANGED -> changes = on
++            NilkEvents.TEXT_SUBMITTED -> submits = on
++        }
++    }
++
++    fun setValue(v: String) {
++        if (text.toString() == v) return
++        val end = Selection.getSelectionEnd(text)
++        muted = true
++        text.replace(0, text.length, v)
++        Selection.setSelection(text, min(max(end, 0), v.length))
++        muted = false
++        // As TextView.setText: a value from the app is not "typed", so no
++        // character of it shows.
++        transform()
++        // The keyboard's idea of the text is stale, as after EditText.setText.
++        imm.restartInput(this)
++    }
++
++    fun setObscure(on: Boolean) {
++        if (on == obscure) return
++        obscure = on
++        transform()
++        requestLayout()
++        imm.restartInput(this)
++    }
++
++    fun setKeyboard(k: Int) {
++        keyboard = k
++        imm.restartInput(this)
++    }
++
++    fun setLineCount(n: Int) {
++        lineCount = max(1, n)
++        layout = null
++        requestLayout()
++        imm.restartInput(this)
++    }
++
++    fun setAction(a: Int) {
++        action = when (a) {
++            1 -> EditorInfo.IME_ACTION_GO
++            2 -> EditorInfo.IME_ACTION_NEXT
++            3 -> EditorInfo.IME_ACTION_SEARCH
++            4 -> EditorInfo.IME_ACTION_SEND
++            5 -> EditorInfo.IME_ACTION_NONE
++            else -> EditorInfo.IME_ACTION_DONE
++        }
++        imm.restartInput(this)
++    }
++
++    private val multiLine get() = lineCount > 1 || keyboard == 1
++
++    private fun inputType(): Int {
++        val text = InputType.TYPE_CLASS_TEXT
++        var t = when (keyboard) {
++            2 -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
++            3 -> InputType.TYPE_CLASS_PHONE
++            4 -> text or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
++            5 -> text or InputType.TYPE_TEXT_VARIATION_URI
++            6 -> text or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
++            else -> text
++        }
++        if (obscure) {
++            t = if (keyboard == 2) {
++                InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
++            } else {
++                text or InputType.TYPE_TEXT_VARIATION_PASSWORD
++            }
++        }
++        if (multiLine) t = t or InputType.TYPE_TEXT_FLAG_MULTI_LINE
++        return t
++    }
++
++    // --- Keyboard ---------------------------------------------------------
++
++    override fun onCheckIsTextEditor() = isEnabled
++
++    override fun onCreateInputConnection(out: EditorInfo): InputConnection? {
++        if (!isEnabled) return null
++        out.inputType = inputType()
++        out.imeOptions = action
++        // As TextView: say whether another field comes before or after.
++        if (editorToward(FOCUS_DOWN)) out.imeOptions = out.imeOptions or EditorInfo.IME_FLAG_NAVIGATE_NEXT
++        if (editorToward(FOCUS_UP)) out.imeOptions = out.imeOptions or EditorInfo.IME_FLAG_NAVIGATE_PREVIOUS
++        if (multiLine) out.imeOptions = out.imeOptions or EditorInfo.IME_FLAG_NO_ENTER_ACTION
++        val connection = Connection()
++        out.initialSelStart = Selection.getSelectionStart(text)
++        out.initialSelEnd = Selection.getSelectionEnd(text)
++        out.initialCapsMode = connection.getCursorCapsMode(out.inputType)
++        out.hintText = hint
++        out.packageName = context.packageName
++        out.fieldId = id
++        if (Build.VERSION.SDK_INT >= 30) out.setInitialSurroundingText(text)
++        return connection
++    }
++
++    private fun editorToward(direction: Int): Boolean =
++        focusSearch(direction)?.onCheckIsTextEditor() == true
++
++    private inner class Connection : BaseInputConnection(this@NilkField, true) {
++        override fun getEditable(): Editable = text
++
++        override fun beginBatchEdit(): Boolean {
++            batch++
++            return true
++        }
++
++        override fun endBatchEdit(): Boolean {
++            if (batch > 0 && --batch == 0) updateImeSelection()
++            return batch > 0
++        }
++
++        override fun performEditorAction(actionCode: Int): Boolean {
++            editorAction(actionCode)
++            return true
++        }
++
++        override fun getExtractedText(request: ExtractedTextRequest?, flags: Int): ExtractedText {
++            if (flags and InputConnection.GET_EXTRACTED_TEXT_MONITOR != 0) {
++                extractToken = request?.token ?: 0
++            }
++            return extracted(request?.token ?: 0)
++        }
++
++        override fun performContextMenuAction(id: Int): Boolean {
++            menuAction(id)
++            return true
++        }
++
++        override fun clearMetaKeyStates(states: Int) = true
++    }
++
++    private fun extracted(token: Int) = ExtractedText().apply {
++        text = this@NilkField.text.toString()
++        startOffset = 0
++        partialStartOffset = -1
++        partialEndOffset = -1
++        selectionStart = Selection.getSelectionStart(this@NilkField.text)
++        selectionEnd = Selection.getSelectionEnd(this@NilkField.text)
++        flags = if (multiLine) 0 else ExtractedText.FLAG_SINGLE_LINE
++    }
++
++    private fun sendExtracted() {
++        if (extractToken >= 0) imm.updateExtractedText(this, extractToken, extracted(extractToken))
++    }
++
++    private fun updateImeSelection() {
++        if (!isFocused) return
++        imm.updateSelection(this,
++            Selection.getSelectionStart(text), Selection.getSelectionEnd(text),
++            BaseInputConnection.getComposingSpanStart(text),
++            BaseInputConnection.getComposingSpanEnd(text))
++    }
++
++    private fun editorAction(code: Int) {
++        if (submits) NilkEvents.send(node, NilkEvents.TEXT_SUBMITTED, text = text.toString())
++        when (code) {
++            // As TextView: Next moves focus on, Done hides the keyboard.
++            EditorInfo.IME_ACTION_NEXT -> focusSearch(FOCUS_FORWARD)?.requestFocus(FOCUS_FORWARD)
++            EditorInfo.IME_ACTION_PREVIOUS -> focusSearch(FOCUS_BACKWARD)?.requestFocus(FOCUS_BACKWARD)
++            EditorInfo.IME_ACTION_DONE -> imm.hideSoftInputFromWindow(windowToken, 0)
++        }
++    }
++
++    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
++        if (!isEnabled) return super.onKeyDown(keyCode, event)
++        val start = Selection.getSelectionStart(text)
++        val end = Selection.getSelectionEnd(text)
++        val shift = event.isShiftPressed
++        when (keyCode) {
++            KeyEvent.KEYCODE_DEL -> {
++                if (start != end) replaceSelection("")
++                else if (start > 0) text.delete(previousGrapheme(start), start)
++                return true
++            }
++            KeyEvent.KEYCODE_FORWARD_DEL -> {
++                if (start != end) replaceSelection("")
++                else if (end < text.length) text.delete(end, nextGrapheme(end))
++                return true
++            }
++            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
++                if (multiLine && event.flags and KeyEvent.FLAG_EDITOR_ACTION == 0) replaceSelection("\n")
++                else editorAction(action)
++                return true
++            }
++            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
++                val left = keyCode == KeyEvent.KEYCODE_DPAD_LEFT
++                val to = if (left) previousGrapheme(end) else nextGrapheme(end)
++                if (shift) Selection.setSelection(text, start, to)
++                else if (start != end) Selection.setSelection(text, if (left) min(start, end) else max(start, end))
++                else Selection.setSelection(text, to)
++                return true
++            }
++            KeyEvent.KEYCODE_MOVE_HOME -> { Selection.setSelection(text, if (shift) start else 0, 0); return true }
++            KeyEvent.KEYCODE_MOVE_END -> {
++                Selection.setSelection(text, if (shift) start else text.length, text.length); return true
++            }
++        }
++        if (event.isCtrlPressed) {
++            when (keyCode) {
++                KeyEvent.KEYCODE_A -> { menuAction(android.R.id.selectAll); return true }
++                KeyEvent.KEYCODE_C -> { menuAction(android.R.id.copy); return true }
++                KeyEvent.KEYCODE_X -> { menuAction(android.R.id.cut); return true }
++                KeyEvent.KEYCODE_V -> { menuAction(android.R.id.paste); return true }
++            }
++            return super.onKeyDown(keyCode, event)
++        }
++        val c = event.unicodeChar
++        if (c != 0 && !Character.isISOControl(c)) {
++            replaceSelection(String(Character.toChars(c)))
++            return true
++        }
++        return super.onKeyDown(keyCode, event)
++    }
++
++    private fun previousGrapheme(o: Int): Int {
++        if (o <= 0) return 0
++        val it = android.icu.text.BreakIterator.getCharacterInstance()
++        it.setText(text.toString())
++        return max(0, it.preceding(o))
++    }
++
++    private fun nextGrapheme(o: Int): Int {
++        if (o >= text.length) return text.length
++        val it = android.icu.text.BreakIterator.getCharacterInstance()
++        it.setText(text.toString())
++        val n = it.following(o)
++        return if (n == android.icu.text.BreakIterator.DONE) text.length else n
++    }
++
++    private fun replaceSelection(s: CharSequence) {
++        val a = min(Selection.getSelectionStart(text), Selection.getSelectionEnd(text)).coerceAtLeast(0)
++        val b = max(Selection.getSelectionStart(text), Selection.getSelectionEnd(text)).coerceAtLeast(0)
++        text.replace(a, b, s)
++        Selection.setSelection(text, a + s.length)
++    }
++
++    // --- Copy and paste ---------------------------------------------------
++
++    private fun menuAction(id: Int) {
++        val start = min(Selection.getSelectionStart(text), Selection.getSelectionEnd(text))
++        val end = max(Selection.getSelectionStart(text), Selection.getSelectionEnd(text))
++        val clipboard = context.getSystemService(ClipboardManager::class.java)
++        when (id) {
++            android.R.id.selectAll -> {
++                Selection.setSelection(text, 0, text.length)
++                return
++            }
++            android.R.id.copy, android.R.id.cut -> {
++                if (start < 0 || start == end || obscure) return
++                clipboard.setPrimaryClip(ClipData.newPlainText(null, text.subSequence(start, end).toString()))
++                if (id == android.R.id.cut) replaceSelection("")
++            }
++            android.R.id.paste -> {
++                val clip = clipboard.primaryClip ?: return
++                val s = StringBuilder()
++                for (i in 0 until clip.itemCount) s.append(clip.getItemAt(i).coerceToText(context))
++                replaceSelection(if (multiLine) s else s.toString().replace('\n', ' '))
++            }
++        }
++        stopActionMode()
++    }
++
++    private fun selectWordAt(x: Float, y: Float) {
++        val o = offsetAt(x, y)
++        if (text.isEmpty()) {
++            startActionMode()
++            return
++        }
++        val it = android.icu.text.BreakIterator.getWordInstance()
++        it.setText(text.toString())
++        var start = if (it.isBoundary(o)) o else it.preceding(o)
++        var end = it.following(o)
++        if (start == android.icu.text.BreakIterator.DONE) start = 0
++        if (end == android.icu.text.BreakIterator.DONE) end = text.length
++        if (obscure) {
++            start = 0
++            end = text.length
++        }
++        Selection.setSelection(text, start, end)
++        startActionMode()
++    }
++
++    private fun startActionMode() {
++        stopActionMode()
++        actionMode = startActionMode(object : ActionMode.Callback2() {
++            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
++                val selected = Selection.getSelectionStart(text) != Selection.getSelectionEnd(text)
++                if (selected && !obscure) {
++                    menu.add(Menu.NONE, android.R.id.cut, 0, android.R.string.cut)
++                    menu.add(Menu.NONE, android.R.id.copy, 1, android.R.string.copy)
++                }
++                menu.add(Menu.NONE, android.R.id.paste, 2, android.R.string.paste)
++                menu.add(Menu.NONE, android.R.id.selectAll, 3, android.R.string.selectAll)
++                return true
++            }
++
++            override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
++
++            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
++                menuAction(item.itemId)
++                return true
++            }
++
++            override fun onDestroyActionMode(mode: ActionMode) {
++                actionMode = null
++            }
++
++            override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
++                val l = ensureLayout()
++                val s = Selection.getSelectionStart(text).coerceAtLeast(0)
++                val e = Selection.getSelectionEnd(text).coerceAtLeast(0)
++                val line = l.getLineForOffset(s)
++                val x1 = l.getPrimaryHorizontal(s)
++                val x2 = if (e > s) l.getPrimaryHorizontal(e) else x1 + 1
++                outRect.set(
++                    (min(x1, x2) + paddingLeft - textScrollX).toInt(),
++                    l.getLineTop(line) + paddingTop - textScrollY,
++                    (max(x1, x2) + paddingLeft - textScrollX).toInt(),
++                    l.getLineBottom(l.getLineForOffset(e)) + paddingTop - textScrollY)
++            }
++        }, ActionMode.TYPE_FLOATING)
++    }
++
++    private fun stopActionMode() {
++        actionMode?.finish()
++        actionMode = null
++    }
++
++    // --- Touch and focus --------------------------------------------------
++
++    override fun onTouchEvent(event: MotionEvent): Boolean {
++        if (!isEnabled) return false
++        gestures.onTouchEvent(event)
++        return true
++    }
++
++    override fun onFocusChanged(gained: Boolean, direction: Int, previously: Rect?) {
++        super.onFocusChanged(gained, direction, previously)
++        if (gained) {
++            if (Selection.getSelectionStart(text) < 0) Selection.setSelection(text, text.length)
++            restartBlink()
++            post(blink)
++        } else {
++            removeCallbacks(blink)
++            stopActionMode()
++            BaseInputConnection.removeComposingSpans(text)
++        }
++        invalidate()
++    }
++
++    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
++        super.onWindowFocusChanged(hasWindowFocus)
++        if (hasWindowFocus && isFocused) {
++            restartBlink()
++            post(blink)
++        }
++    }
++
++    private fun restartBlink() {
++        blinkStart = SystemClock.uptimeMillis()
++    }
++
++    /** The text offset under a touch, in view coordinates. */
++    private fun offsetAt(x: Float, y: Float): Int {
++        val l = ensureLayout()
++        val line = l.getLineForVertical((y - paddingTop + textScrollY).toInt())
++        return l.getOffsetForHorizontal(line, x - paddingLeft + textScrollX)
++    }
++
++    // --- Layout and drawing -----------------------------------------------
++
++    /** The text as drawn: dots when obscured. */
++    private var transformed: CharSequence = text
++
++    private fun shown(): CharSequence = transformed
++
++    /**
++     * As TextView.setText and setTransformationMethod: take the transformed
++     * text once. The transformation watches the text, to show the last typed
++     * character for a moment; taking it again would hide that character.
++     */
++    private fun transform() {
++        text.getSpans(0, text.length, PasswordTransformationMethod::class.java)
++            .forEach { text.removeSpan(it) }
++        if (obscure) {
++            transformed = password.getTransformation(text, this)
++            text.setSpan(password, 0, text.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
++        } else {
++            transformed = text
++        }
++        layout = null
++    }
++
++    private fun ensureLayout(): Layout {
++        layout?.let { return it }
++        val l = makeLayout(shown(), paint)
++        layout = l
++        return l
++    }
++
++    private fun makeLayout(s: CharSequence, p: TextPaint): Layout {
++        val inner = max(width - paddingLeft - paddingRight, 0)
++        val w = if (multiLine) inner else VERY_WIDE
++        if (!multiLine) {
++            val boring = BoringLayout.isBoring(s, p)
++            if (boring != null) {
++                return BoringLayout.make(s, p, w, Layout.Alignment.ALIGN_NORMAL, 1f, 0f, boring, true)
++            }
++        }
++        return StaticLayout.Builder.obtain(s, 0, s.length, p, w)
++            .setIncludePad(true)
++            .setUseLineSpacingFromFallbacks(true)
++            .build()
++    }
++
++    /** One line's height, as TextView's `getLineHeight`. */
++    private fun lineHeight() = paint.getFontMetricsInt(null)
++
++    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
++        val padH = paddingLeft + paddingRight
++        val padV = paddingTop + paddingBottom
++        val desired = ceil(max(Layout.getDesiredWidth(shown(), paint),
++            hint?.let { Layout.getDesiredWidth(it, paint) } ?: 0f)).toInt() + padH
++        val width = when (MeasureSpec.getMode(widthMeasureSpec)) {
++            MeasureSpec.EXACTLY -> MeasureSpec.getSize(widthMeasureSpec)
++            MeasureSpec.AT_MOST -> min(MeasureSpec.getSize(widthMeasureSpec), max(desired, suggestedMinimumWidth))
++            else -> max(desired, suggestedMinimumWidth)
++        }
++        // One line's layout, then a line height for each more line, as
++        // TextView with minLines = maxLines.
++        val fm = paint.getFontMetricsInt()
++        val oneLine = fm.bottom - fm.top
++        val textHeight = oneLine + (lineCount - 1) * lineHeight()
++        val height = when (MeasureSpec.getMode(heightMeasureSpec)) {
++            MeasureSpec.EXACTLY -> MeasureSpec.getSize(heightMeasureSpec)
++            else -> max(textHeight + padV, suggestedMinimumHeight)
++        }
++        setMeasuredDimension(width, height)
++    }
++
++    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
++        super.onSizeChanged(w, h, oldw, oldh)
++        layout = null
++        hintLayout = null
++        bringCursorIntoView()
++    }
++
++    /** Scrolls the text so the cursor shows, as TextView's bringPointIntoView. */
++    private fun bringCursorIntoView() {
++        if (width == 0) return
++        val l = ensureLayout()
++        val o = Selection.getSelectionEnd(text).coerceIn(0, text.length)
++        val inner = width - paddingLeft - paddingRight
++        val vInner = height - paddingTop - paddingBottom
++        if (!multiLine) {
++            val x = l.getPrimaryHorizontal(o).toInt()
++            val lineRight = ceil(l.getLineRight(0)).toInt()
++            if (x - textScrollX > inner - 1) textScrollX = x - inner + 1
++            if (x < textScrollX) textScrollX = x
++            textScrollX = textScrollX.coerceIn(0, max(0, lineRight - inner + 1))
++        } else {
++            val line = l.getLineForOffset(o)
++            val top = l.getLineTop(line)
++            val bottom = l.getLineBottom(line)
++            if (bottom - textScrollY > vInner) textScrollY = bottom - vInner
++            if (top < textScrollY) textScrollY = top
++            textScrollY = textScrollY.coerceIn(0, max(0, l.height - vInner))
++        }
++    }
++
++    override fun onDraw(canvas: Canvas) {
++        super.onDraw(canvas)
++        val l = ensureLayout()
++        canvas.save()
++        canvas.clipRect(paddingLeft, paddingTop, width - paddingRight, height - paddingBottom)
++        canvas.translate((paddingLeft - textScrollX).toFloat(), (paddingTop - textScrollY).toFloat())
++        val start = Selection.getSelectionStart(text)
++        val end = Selection.getSelectionEnd(text)
++        if (text.isEmpty() && hint != null) {
++            val hl = hintLayout ?: makeLayout(hint!!, TextPaint(paint)).also { hintLayout = it }
++            hl.paint.color = hintColors.getColorForState(drawableState, hintColors.defaultColor)
++            hl.draw(canvas)
++        } else {
++            if (isFocused && start != end && start >= 0) {
++                path.reset()
++                l.getSelectionPath(min(start, end), max(start, end), path)
++                canvas.drawPath(path, highlightPaint)
++            }
++            paint.color = textColors.getColorForState(drawableState, textColors.defaultColor)
++            l.draw(canvas)
++        }
++        val blinkOn = (SystemClock.uptimeMillis() - blinkStart) % (2 * BLINK_MS) < BLINK_MS
++        if (isFocused && hasWindowFocus() && start == end && start >= 0 && blinkOn && actionMode == null) {
++            drawCursor(canvas, l, start)
++        }
++        canvas.restore()
++    }
++
++    private fun drawCursor(canvas: Canvas, l: Layout, offset: Int) {
++        val line = l.getLineForOffset(offset)
++        val x = l.getPrimaryHorizontal(offset)
++        val top = l.getLineTop(line)
++        val bottom = l.getLineBottom(line)
++        val d = cursor
++        if (d != null) {
++            d.getPadding(rect)
++            val w = d.intrinsicWidth.coerceAtLeast(2)
++            val left = floor(x - 0.5f).toInt() - rect.left
++            d.setBounds(left, top - rect.top, left + w, bottom + rect.bottom)
++            d.state = drawableState
++            d.draw(canvas)
++        } else {
++            highlightPaint.alpha = 255
++            canvas.drawRect(x, top.toFloat(), x + 2 * resources.displayMetrics.density, bottom.toFloat(), paint)
++        }
++    }
++
++    // --- Autofill and accessibility ---------------------------------------
++
++    override fun getAutofillType(): Int = AUTOFILL_TYPE_TEXT
++
++    override fun getAutofillValue(): AutofillValue? =
++        if (Build.VERSION.SDK_INT >= 26) AutofillValue.forText(text) else null
++
++    override fun autofill(value: AutofillValue) {
++        if (Build.VERSION.SDK_INT < 26 || !value.isText) return
++        text.replace(0, text.length, value.textValue)
++        Selection.setSelection(text, text.length)
++    }
++
++    override fun onProvideAutofillStructure(structure: ViewStructure, flags: Int) {
++        super.onProvideAutofillStructure(structure, flags)
++        if (Build.VERSION.SDK_INT < 26) return
++        structure.setClassName("android.widget.EditText")
++        structure.setInputType(inputType())
++        structure.setHint(hint)
++        structure.setText(text, Selection.getSelectionStart(text), Selection.getSelectionEnd(text))
++        structure.setDataIsSensitive(true)
++        structure.setAutofillType(AUTOFILL_TYPE_TEXT)
++        structure.setAutofillValue(AutofillValue.forText(text))
++    }
++
++    override fun getAccessibilityClassName(): CharSequence = "android.widget.EditText"
++
++    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
++        super.onInitializeAccessibilityNodeInfo(info)
++        info.isEditable = isEnabled
++        info.isPassword = obscure
++        // As TextView: an empty field reads its hint.
++        info.text = if (text.isEmpty()) hint else if (obscure) shown().toString() else text.toString()
++        if (Build.VERSION.SDK_INT >= 26) info.hintText = hint
++        info.isMultiLine = multiLine
++        info.inputType = inputType()
++        info.setTextSelection(Selection.getSelectionStart(text), Selection.getSelectionEnd(text))
++        if (isEnabled) {
++            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)
++            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_SELECTION)
++            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_PASTE)
++        }
++    }
++
++    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
++        when (action) {
++            AccessibilityNodeInfo.ACTION_SET_TEXT -> {
++                val s = arguments?.getCharSequence(
++                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE) ?: ""
++                text.replace(0, text.length, s)
++                Selection.setSelection(text, text.length)
++                return true
++            }
++            AccessibilityNodeInfo.ACTION_SET_SELECTION -> {
++                val s = arguments?.getInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, -1) ?: -1
++                val e = arguments?.getInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, -1) ?: -1
++                if (s in 0..text.length && e in 0..text.length) Selection.setSelection(text, s, e)
++                return true
++            }
++            AccessibilityNodeInfo.ACTION_PASTE -> {
++                menuAction(android.R.id.paste)
++                return true
++            }
++        }
++        return super.performAccessibilityAction(action, arguments)
++    }
++
++    private companion object {
++        const val VERY_WIDE = 1024 * 1024
++        const val BLINK_MS = 500L
++    }
++}
+diff --git a/crates/nilk-android/runtime/NilkView.kt b/crates/nilk-android/runtime/NilkView.kt
+index 9609a2c..7caa754 100644
+--- a/crates/nilk-android/runtime/NilkView.kt
++++ b/crates/nilk-android/runtime/NilkView.kt
+@@ -237,7 +237,7 @@ open class NilkView(context: Context) : ViewGroup(context) {
+         when (v) {
+             // Setting the same text rebuilds the layout. Editable text keeps
+             // its layout (re-setting it would move the cursor).
+-            is android.widget.EditText -> v.requestLayout()
++            is NilkField -> v.requestLayout()
+             is TextView -> v.text = v.text
+             is NilkButton -> v.themeChanged()
+             is ViewGroup -> for (i in 0 until v.childCount) relayoutText(v.getChildAt(i))
+diff --git a/crates/nilk-android/runtime/NilkWidgets.kt b/crates/nilk-android/runtime/NilkWidgets.kt
+index b48a176..ea5aac3 100644
+--- a/crates/nilk-android/runtime/NilkWidgets.kt
++++ b/crates/nilk-android/runtime/NilkWidgets.kt
+@@ -4,23 +4,16 @@ import android.content.Context
+ import android.graphics.Bitmap
+ import android.graphics.BitmapFactory
+ import android.graphics.Matrix
+-import android.graphics.Typeface
+ import android.os.Build
+ import android.os.Handler
+ import android.os.Looper
+-import android.text.Editable
+-import android.text.InputType
+-import android.text.TextWatcher
+ import android.util.LruCache
+-import android.util.TypedValue
+ import android.view.GestureDetector
+ import android.view.MotionEvent
+ import android.view.VelocityTracker
+ import android.view.View
+ import android.view.ViewConfiguration
+ import android.view.ViewGroup
+-import android.view.inputmethod.EditorInfo
+-import android.widget.EditText
+ import java.io.File
+ import java.net.HttpURLConnection
+ import java.net.URL
+@@ -386,122 +379,6 @@ class NilkGestures(private val view: View, var node: Long) {
+     }
+ }
+ 
+-/**
+- * A `TextField`: an [EditText] whose text Rust sets (`value`) without the
+- * change being reported back.
+- */
+-class NilkField(ctx: Context) : EditText(ctx) {
+-    private var node = 0L
+-    private var changes = false
+-    private var submits = false
+-    /** Set while Rust changes the text, so it isn't reported. */
+-    private var muted = false
+-    private var keyboard = 0
+-    private var obscure = false
+-    private var lineCount = 1
+-    /** The theme's underline, until the app gives the field a background. */
+-    private var themeBackground = background
+-
+-    init {
+-        setTextSize(TypedValue.COMPLEX_UNIT_SP, NilkView.DEFAULT_TEXT_SP)
+-        applyInputType()
+-        imeOptions = EditorInfo.IME_ACTION_DONE
+-        addTextChangedListener(object : TextWatcher {
+-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+-            override fun afterTextChanged(s: Editable) {
+-                if (changes && !muted) {
+-                    NilkEvents.send(node, NilkEvents.TEXT_CHANGED, text = s.toString())
+-                }
+-            }
+-        })
+-        setOnEditorActionListener { _, _, _ ->
+-            if (submits) NilkEvents.send(node, NilkEvents.TEXT_SUBMITTED, text = text.toString())
+-            false // the default: Done hides the keyboard, Next moves focus
+-        }
+-    }
+-
+-    /** After a switch to or from dark mode: the theme's new colours. */
+-    fun themeChanged() {
+-        NilkNav.themeColors(context, android.R.attr.editTextColor)?.let { setTextColor(it) }
+-        NilkNav.themeColors(context, android.R.attr.textColorHint)?.let { setHintTextColor(it) }
+-        if (background === themeBackground) {
+-            themeBackground = NilkNav.themeDrawable(context, android.R.attr.editTextBackground)
+-            background = themeBackground
+-        }
+-    }
+-
+-    fun listen(node: Long, kind: Int, on: Boolean) {
+-        this.node = node
+-        when (kind) {
+-            NilkEvents.TEXT_CHANGED -> changes = on
+-            NilkEvents.TEXT_SUBMITTED -> submits = on
+-        }
+-    }
+-
+-    fun setValue(v: String) {
+-        if (text.toString() == v) return
+-        val end = selectionEnd
+-        muted = true
+-        setText(v)
+-        setSelection(min(max(end, 0), v.length))
+-        muted = false
+-    }
+-
+-    fun setObscure(on: Boolean) { obscure = on; applyInputType() }
+-    fun setKeyboard(k: Int) { keyboard = k; applyInputType() }
+-
+-    fun setLineCount(n: Int) {
+-        lineCount = max(1, n)
+-        applyInputType()
+-        if (lineCount > 1) {
+-            minLines = lineCount
+-            maxLines = lineCount
+-        }
+-    }
+-
+-    fun setAction(a: Int) {
+-        imeOptions = when (a) {
+-            1 -> EditorInfo.IME_ACTION_GO
+-            2 -> EditorInfo.IME_ACTION_NEXT
+-            3 -> EditorInfo.IME_ACTION_SEARCH
+-            4 -> EditorInfo.IME_ACTION_SEND
+-            5 -> EditorInfo.IME_ACTION_NONE
+-            else -> EditorInfo.IME_ACTION_DONE
+-        }
+-    }
+-
+-    private fun applyInputType() {
+-        val text = InputType.TYPE_CLASS_TEXT
+-        var t = when (keyboard) {
+-            2 -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+-            3 -> InputType.TYPE_CLASS_PHONE
+-            4 -> text or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+-            5 -> text or InputType.TYPE_TEXT_VARIATION_URI
+-            6 -> text or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+-            else -> text
+-        }
+-        if (obscure) {
+-            t = if (keyboard == 2) {
+-                InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+-            } else {
+-                text or InputType.TYPE_TEXT_VARIATION_PASSWORD
+-            }
+-        }
+-        if (lineCount > 1 || keyboard == 1) t = t or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+-        if (t == inputType) return
+-        muted = true
+-        val (start, end) = selectionStart to selectionEnd
+-        // Sets single-line mode and the password transformation from the
+-        // type (and moves the cursor to the start).
+-        inputType = t
+-        // Password types switch to a monospace font.
+-        typeface = Typeface.DEFAULT
+-        if (start >= 0) setSelection(min(start, length()), min(end, length()))
+-        muted = false
+-    }
+-}
+-
+ /**
+  * A scroll view (`SingleChildScrollView`, `ListView`) around [content],
+  * where Rust puts the children (at frames in content coordinates) and sets
