@@ -180,3 +180,162 @@ fn an_app_can_gate_a_screen_on_it() {
     app.settle();
     assert!(app.tree().contains("₦248,500.00"));
 }
+
+// Protected values.
+
+#[derive(Deserialize)]
+struct SetProtected {
+    key: String,
+    value: nilk::plugin::Bytes,
+    prompt: Sent,
+}
+
+#[derive(Deserialize)]
+struct GetProtected {
+    key: String,
+    prompt: Sent,
+}
+
+type Vault =
+    std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, nilk::plugin::Bytes>>>;
+
+/// A mock of the Keystore / Keychain side: the prompt always succeeds,
+/// and values are kept in a map.
+fn mock_vault() -> (MockPlatform, Vault) {
+    let native = MockPlatform::install();
+    let vault: Vault = Default::default();
+    let v = vault.clone();
+    native.on(
+        "nilk.local_auth",
+        "set_protected",
+        move |set: SetProtected| {
+            assert!(!set.prompt.title.is_empty());
+            v.lock().unwrap().insert(set.key, set.value);
+            Ok(())
+        },
+    );
+    let v = vault.clone();
+    native.on(
+        "nilk.local_auth",
+        "get_protected",
+        move |get: GetProtected| {
+            assert!(!get.prompt.title.is_empty());
+            Ok(v.lock().unwrap().get(&get.key).cloned())
+        },
+    );
+    let v = vault.clone();
+    native.on("nilk.local_auth", "remove_protected", move |key: String| {
+        v.lock().unwrap().remove(&key);
+        Ok(())
+    });
+    (native, vault)
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct WalletKey {
+    seed: Vec<u8>,
+    label: String,
+}
+
+#[test]
+fn protected_values_round_trip() {
+    let (_native, vault) = mock_vault();
+    let key = WalletKey {
+        seed: vec![7; 32],
+        label: "main".into(),
+    };
+    let name = String::from("wallet"); // not 'static: the future owns what it needs
+    run(nilk_local_auth::set_protected(
+        &name,
+        &key,
+        Prompt::new("Turn on biometric unlock"),
+    ))
+    .unwrap();
+    // Stored as one byte string, under its name.
+    assert!(vault.lock().unwrap().contains_key("wallet"));
+    let back: Option<WalletKey> = run(nilk_local_auth::get_protected(
+        "wallet",
+        Prompt::new("Unlock your wallet"),
+    ))
+    .unwrap();
+    assert_eq!(back, Some(key));
+
+    run(nilk_local_auth::remove_protected("wallet")).unwrap();
+    let gone: Option<WalletKey> = run(nilk_local_auth::get_protected(
+        "wallet",
+        Prompt::new("Unlock your wallet"),
+    ))
+    .unwrap();
+    assert_eq!(gone, None);
+}
+
+#[test]
+fn set_protected_sends_the_prompt_it_was_given() {
+    let native = MockPlatform::install();
+    native.on("nilk.local_auth", "set_protected", |_: SetProtected| Ok(()));
+    let prompt = Prompt::new("Turn on biometric unlock")
+        .allow_device_credential(true)
+        .cancel_label("Not now");
+    run(nilk_local_auth::set_protected("pin", &1234u32, prompt)).unwrap();
+    let sent = native.args::<SetProtected>("nilk.local_auth", "set_protected");
+    assert_eq!(sent[0].key, "pin");
+    assert!(sent[0].prompt.allow_device_credential);
+    assert_eq!(sent[0].prompt.cancel_label.as_deref(), Some("Not now"));
+}
+
+#[test]
+fn a_value_of_another_type_fails_to_decode() {
+    let (_native, _vault) = mock_vault();
+    run(nilk_local_auth::set_protected(
+        "pin",
+        &"not a number",
+        Prompt::new("Save"),
+    ))
+    .unwrap();
+    let err = run(nilk_local_auth::get_protected::<u32>(
+        "pin",
+        Prompt::new("Read"),
+    ))
+    .unwrap_err();
+    assert!(err.is(PluginError::DECODE), "{err}");
+}
+
+#[test]
+fn a_value_that_does_not_encode_fails_without_calling_the_device() {
+    struct Bad;
+    impl Serialize for Bad {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("no"))
+        }
+    }
+    let native = MockPlatform::install();
+    let err = run(nilk_local_auth::set_protected(
+        "x",
+        &Bad,
+        Prompt::new("Save"),
+    ))
+    .unwrap_err();
+    assert!(err.is(PluginError::ENCODE), "{err}");
+    assert!(native.calls().is_empty());
+}
+
+#[test]
+fn changed_biometrics_come_back_as_invalidated() {
+    let native = MockPlatform::install();
+    native.on(
+        "nilk.local_auth",
+        "get_protected",
+        |_: serde::de::IgnoredAny| {
+            Err::<Option<nilk::plugin::Bytes>, _>(PluginError::new(
+                nilk_local_auth::INVALIDATED,
+                "biometrics changed since the value was stored",
+            ))
+        },
+    );
+    let err = run(nilk_local_auth::get_protected::<String>(
+        "token",
+        Prompt::new("Sign in"),
+    ))
+    .unwrap_err();
+    assert!(err.is(nilk_local_auth::INVALIDATED), "{err}");
+}
