@@ -17,6 +17,7 @@ mod config;
 mod docs;
 mod doctor;
 mod files;
+mod font_add;
 mod fonts;
 mod hot;
 mod ios;
@@ -89,6 +90,26 @@ enum Cmd {
     Plugin {
         #[command(subcommand)]
         command: PluginCmd,
+    },
+    /// Work with fonts.
+    Font {
+        #[command(subcommand)]
+        command: FontCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum FontCmd {
+    /// Download a font family from Google Fonts into assets/fonts/.
+    Add {
+        /// Font family name, as on Google Fonts (e.g. "Inter", "Space Grotesk").
+        family: String,
+        /// Comma-separated weights to download [default: all available].
+        #[arg(long, value_delimiter = ',')]
+        weights: Vec<u16>,
+        /// The app's directory [default: nearest with Nilk.toml].
+        #[arg(long, value_name = "DIR")]
+        app: Option<std::path::PathBuf>,
     },
 }
 
@@ -170,6 +191,18 @@ fn run(cmd: Cmd) -> Result<bool> {
         } => {
             let nilk_path = nilk_path.map(|p| p.canonicalize()).transpose()?;
             new::create_plugin(&path, nilk_path.as_deref())?;
+        }
+        Cmd::Font {
+            command:
+                FontCmd::Add {
+                    family,
+                    weights,
+                    app,
+                },
+        } => {
+            let project = Project::find(app.as_deref())?;
+            let assets = project.dir.join("assets");
+            font_add::add(&assets, &family, &weights)?;
         }
         Cmd::Build {
             platform: Platform::Android,

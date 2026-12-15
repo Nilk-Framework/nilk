@@ -20,6 +20,8 @@ pub struct FontFace {
     pub path: String,
     /// The name iOS finds it by once registered.
     pub postscript_name: String,
+    /// `fvar` weight axis `(min, max)` for variable fonts; `None` for static.
+    pub variable_weight: Option<(u16, u16)>,
 }
 
 /// Where the list is, in the generated assets.
@@ -36,12 +38,20 @@ pub fn parse_manifest(text: &str) -> Vec<FontFace> {
             let italic = f.next()? == "1";
             let path = f.next()?.to_owned();
             let postscript_name = f.next().unwrap_or_default().to_owned();
+            let variable_weight = match (
+                f.next().and_then(|s| s.parse::<u16>().ok()),
+                f.next().and_then(|s| s.parse::<u16>().ok()),
+            ) {
+                (Some(min), Some(max)) if min < max => Some((min, max)),
+                _ => None,
+            };
             Some(FontFace {
                 family,
                 weight,
                 italic,
                 path,
                 postscript_name,
+                variable_weight,
             })
         })
         .collect()

@@ -1093,6 +1093,7 @@ impl<'a> Reader<'a> {
                 blur_radius: self.f32(),
             }),
             max_font_scale: has(12).then(|| self.f32()),
+            font_family_fallback: Vec::new(),
         }
     }
 
@@ -1416,6 +1417,7 @@ mod tests {
             decoration_style: Some(TextDecorationStyle::Wavy),
             shadow: Some(TextShadow::new().offset(Offset::new(1, 2)).blur_radius(4)),
             font_family: Some("serif".into()),
+            font_family_fallback: Vec::new(),
             max_font_scale: Some(1.25),
         };
         let mut layout = TextLayout {
