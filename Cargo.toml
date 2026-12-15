@@ -35,6 +35,7 @@ members = [
     "plugins/image-picker",
     "plugins/notifications",
     "plugins/toast",
+    "plugins/alert",
     "plugins/share",
     "plugins/http",
     "plugins/web3",
