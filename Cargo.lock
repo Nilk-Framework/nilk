@@ -2502,6 +2502,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nilk-alert"
+version = "0.0.14"
+dependencies = [
+ "nilk",
+ "nilk-test",
+ "serde",
+]
+
+[[package]]
 name = "nilk-android"
 version = "0.0.14"
 dependencies = [
