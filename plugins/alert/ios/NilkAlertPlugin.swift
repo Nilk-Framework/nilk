@@ -11,7 +11,7 @@ final class NilkAlertPlugin: NSObject, NilkPlugin {
 
     func onCall(_ call: NilkCall) {
         guard call.method == "show" else {
-            call.reject("unimplemented", "unknown method: \(call.method)")
+            call.error("unimplemented", "unknown method: \(call.method)")
             return
         }
 
@@ -45,7 +45,7 @@ final class NilkAlertPlugin: NSObject, NilkPlugin {
                 guard !resolved else { return }
                 resolved = true
                 let text = textField?.text
-                call.resolve(["index": index, "text": text as Any])
+                call.success(["index": index, "text": text as Any])
             }
 
             for (index, action) in actions.enumerated() {
@@ -62,15 +62,10 @@ final class NilkAlertPlugin: NSObject, NilkPlugin {
                 })
             }
 
-            // Dismiss if the component unmounts before the user responds.
-            call.onCancel {
-                DispatchQueue.main.async { controller.dismiss(animated: true) }
-            }
-
             // Provide a popover anchor for iPad action sheets.
             if preferredStyle == .actionSheet,
                let popover = controller.popoverPresentationController,
-               let window = UIApplication.shared.windows.first(where: \.isKeyWindow) {
+               let window = self?.host?.viewController?.view.window {
                 popover.sourceView = window
                 popover.sourceRect = CGRect(
                     x: window.bounds.midX, y: window.bounds.maxY,
@@ -79,10 +74,7 @@ final class NilkAlertPlugin: NSObject, NilkPlugin {
                 popover.permittedArrowDirections = []
             }
 
-            let presenter = UIApplication.shared.windows
-                .first(where: \.isKeyWindow)?
-                .rootViewController?
-                .topMostPresented()
+            let presenter = self?.host?.viewController?.topMostPresented()
             presenter?.present(controller, animated: true)
         }
     }

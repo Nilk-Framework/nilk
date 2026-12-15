@@ -1,7 +1,6 @@
 package dev.nilk.plugins.alert
 
 import android.content.DialogInterface
-import androidx.appcompat.app.AlertDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dev.nilk.NilkCall
 import dev.nilk.NilkPlugin
@@ -23,12 +22,12 @@ class AlertPlugin : NilkPlugin {
 
     override fun onCall(call: NilkCall) {
         if (call.method != "show") {
-            call.reject("unimplemented", "unknown method: ${call.method}")
+            call.error("unimplemented", "unknown method: ${call.method}")
             return
         }
 
         val args = call.args as? Map<*, *> ?: run {
-            call.resolve(null)
+            call.success()
             return
         }
 
@@ -41,7 +40,7 @@ class AlertPlugin : NilkPlugin {
         } ?: emptyList()
         val textFieldPlaceholder = args["text_field_placeholder"] as? String
 
-        val activity = host?.activity ?: run { call.resolve(null); return }
+        val activity = host?.activity ?: run { call.success(); return }
 
         activity.runOnUiThread {
             val builder = MaterialAlertDialogBuilder(activity)
@@ -72,7 +71,7 @@ class AlertPlugin : NilkPlugin {
             fun resolve(index: Int) {
                 if (resolved) return
                 resolved = true
-                call.resolve(mapOf("index" to index, "text" to enteredText))
+                call.success(mapOf("index" to index, "text" to enteredText))
             }
 
             actions.forEachIndexed { index, (label, style) ->
@@ -83,14 +82,9 @@ class AlertPlugin : NilkPlugin {
                 }
             }
 
-            builder.setOnCancelListener { if (!resolved) { resolved = true; call.resolve(null) } }
+            builder.setOnCancelListener { if (!resolved) { resolved = true; call.success() } }
 
-            val dialog = builder.create()
-
-            // Dismiss the dialog if the call is cancelled (component unmounted).
-            call.onCancel { dialog.dismiss() }
-
-            dialog.show()
+            builder.create().show()
         }
     }
 }
