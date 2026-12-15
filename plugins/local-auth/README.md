@@ -27,3 +27,8 @@ info = { NSFaceIDUsageDescription = "Confirms transfers and shows your balance" 
 ```
 
 On Android it uses strong (class 3) biometrics, on Android 9 and up.
+
+To protect a secret (a wallet key, a token), store it with
+`set_protected`: it can only be read back with `get_protected` after the
+user gets through the prompt, and it's lost if they change their
+biometrics.
