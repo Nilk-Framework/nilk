@@ -10,9 +10,19 @@ import android.hardware.biometrics.BiometricPrompt
 import android.hardware.fingerprint.FingerprintManager
 import android.os.Build
 import android.os.CancellationSignal
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import dev.nilk.NilkCall
 import dev.nilk.NilkPlugin
 import dev.nilk.NilkPluginHost
+import java.security.GeneralSecurityException
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /**
  * nilk-local-auth on Android: the platform's BiometricPrompt (Android 9+),
@@ -22,6 +32,17 @@ import dev.nilk.NilkPluginHost
  *
  * The prompt is the platform's, not AndroidX's: NilkActivity is a plain
  * Activity, and AndroidX's prompt needs a FragmentActivity.
+ *
+ * Protected values are AES-GCM encrypted under a Keystore key of their
+ * own that needs user authentication for every use (strong biometrics,
+ * and the device credential if the app allowed it), and is invalidated
+ * when biometrics are enrolled or removed. The cipher is unlocked by the
+ * prompt through a CryptoObject, so the value can't be read without it.
+ * Stored in SharedPreferences as Base64 of: a flags byte, the key's id
+ * (8 bytes, part of its alias), the IV, the ciphertext and tag; the
+ * entry's name is authenticated with it. A new value gets a new key, and
+ * the old one goes only once the new value is stored, so a cancelled
+ * set_protected leaves the old value readable.
  */
 class LocalAuthPlugin : NilkPlugin {
     override val channel = "nilk.local_auth"
@@ -48,6 +69,12 @@ class LocalAuthPlugin : NilkPlugin {
                 )
             )
             "authenticate" -> authenticate(call)
+            "set_protected" -> setProtected(call)
+            "get_protected" -> getProtected(call)
+            "remove_protected" -> {
+                forget(call.args as String)
+                call.success()
+            }
             else -> call.error("unimplemented", "nilk.local_auth has no ${call.method}")
         }
     }
@@ -132,6 +159,9 @@ class LocalAuthPlugin : NilkPlugin {
         cancelLabel: String,
         credential: Boolean,
         biometric: Boolean,
+        crypto: BiometricPrompt.CryptoObject? = null,
+        onFail: () -> Unit = {},
+        onSuccess: (BiometricPrompt.AuthenticationResult, NilkCall) -> Unit = { _, c -> c.success() },
     ) {
         val executor = activity.mainExecutor
         val builder = BiometricPrompt.Builder(activity).setTitle(title)
@@ -150,25 +180,31 @@ class LocalAuthPlugin : NilkPlugin {
         val ownButton = credential && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         if (!ownButton) {
             builder.setNegativeButton(cancelLabel, executor) { _, _ ->
+                onFail()
                 finish { it.error("cancelled", "the user cancelled") }
             }
         }
         waiting = call
         try {
             // The system cancels the prompt itself when the app leaves the screen.
-            builder.build().authenticate(CancellationSignal(), executor, object : BiometricPrompt.AuthenticationCallback() {
+            val callback = object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    finish { it.success() }
+                    finish { onSuccess(result, it) }
                 }
 
                 override fun onAuthenticationError(code: Int, message: CharSequence) {
+                    onFail()
                     finish { it.error(errorCode(code), message.toString()) }
                 }
                 // onAuthenticationFailed: one wrong finger or face; the
                 // prompt stays up for another try.
-            })
+            }
+            val prompt = builder.build()
+            if (crypto != null) prompt.authenticate(crypto, CancellationSignal(), executor, callback)
+            else prompt.authenticate(CancellationSignal(), executor, callback)
         } catch (e: RuntimeException) {
             // A builder the device rejects (an OEM quirk): nothing showed.
+            onFail()
             finish { it.error("unavailable", e.toString()) }
         }
     }
@@ -197,6 +233,191 @@ class LocalAuthPlugin : NilkPlugin {
         answer(call)
     }
 
+    // Protected values.
+
+    private val prefs
+        get() = host.context.getSharedPreferences("nilk.local_auth", Context.MODE_PRIVATE)
+
+    private fun keystore(): KeyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+
+    private fun alias(name: String, id: Long) = "nilk.local_auth/$name/${java.lang.Long.toHexString(id)}"
+
+    /** The stored record of [name]: flags, key id, IV, ciphertext; null if none or unreadable. */
+    private fun record(name: String): java.nio.ByteBuffer? {
+        val stored = prefs.getString(name, null) ?: return null
+        val bytes = try {
+            Base64.decode(stored, Base64.NO_WRAP)
+        } catch (e: IllegalArgumentException) {
+            return null
+        }
+        return if (bytes.size < HEADER) null else java.nio.ByteBuffer.wrap(bytes)
+    }
+
+    /** Fails [call] (and returns true) if protected values can't be used now. */
+    private fun protectedUnsupported(call: NilkCall, credential: Boolean): Boolean {
+        if (waiting != null) {
+            call.error("busy", "a prompt is already showing")
+            return true
+        }
+        if (host.activity == null) {
+            call.error("unavailable", "no activity to show it from")
+            return true
+        }
+        when (strongStatus()) {
+            Status.READY -> {}
+            Status.NOT_ENROLLED -> {
+                call.error("not_enrolled", "no biometric enrolled")
+                return true
+            }
+            Status.NO_HARDWARE -> {
+                call.error("unavailable", "no strong biometric on this device")
+                return true
+            }
+        }
+        if (credential && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            // Keys that accept the device credential per use need Android 11.
+            call.error("unavailable", "the device credential needs Android 11 for protected values")
+            return true
+        }
+        return false
+    }
+
+    private fun setProtected(call: NilkCall) {
+        val name = call.arg<String>("key")
+        val value = call.arg<ByteArray>("value")
+        @Suppress("UNCHECKED_CAST")
+        val prompt = call.arg<Map<Any?, Any?>>("prompt")
+        val credential = prompt["allow_device_credential"] as Boolean
+        if (protectedUnsupported(call, credential)) return
+        // A new key each time: its rules are this prompt's.
+        val id = java.security.SecureRandom().nextLong()
+        val cipher = try {
+            val key = newKey(alias(name, id), credential)
+            Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, key) }
+        } catch (e: GeneralSecurityException) {
+            dropKey(alias(name, id))
+            return call.error("keystore", e.toString())
+        } catch (e: IllegalStateException) {
+            // "At least one biometric must be enrolled", "Secure lock screen must be enabled"
+            dropKey(alias(name, id))
+            return call.error("not_enrolled", e.toString())
+        }
+        val old = record(name)?.let { alias(name, it.getLong(1)) }
+        showCryptoPrompt(call, prompt, credential, cipher, onFail = { dropKey(alias(name, id)) }) { result, c ->
+            try {
+                val unlocked = result.cryptoObject!!.cipher!!
+                unlocked.updateAAD(name.toByteArray())
+                val sealed = java.nio.ByteBuffer.allocate(1 + 8)
+                    .put(if (credential) FLAG_CREDENTIAL else 0).putLong(id).array() +
+                    unlocked.iv + unlocked.doFinal(value)
+                prefs.edit().putString(name, Base64.encodeToString(sealed, Base64.NO_WRAP)).apply()
+                if (old != null) dropKey(old)
+                c.success()
+            } catch (e: GeneralSecurityException) {
+                dropKey(alias(name, id))
+                c.error("keystore", e.toString())
+            }
+        }
+    }
+
+    private fun getProtected(call: NilkCall) {
+        val name = call.arg<String>("key")
+        @Suppress("UNCHECKED_CAST")
+        val prompt = call.arg<Map<Any?, Any?>>("prompt")
+        if (prefs.getString(name, null) == null) return call.success(null)
+        val record = record(name)
+        if (record == null) {
+            forget(name)
+            return call.success(null)
+        }
+        val sealed = record.array()
+        val credential = sealed[0] == FLAG_CREDENTIAL
+        val keyAlias = alias(name, record.getLong(1))
+        if (protectedUnsupported(call, credential)) return
+        val cipher = try {
+            val key = keystore().getKey(keyAlias, null) as SecretKey?
+            if (key == null) {
+                // Restored from a backup onto another device: the key stayed behind.
+                forget(name)
+                return call.success(null)
+            }
+            Cipher.getInstance(TRANSFORMATION).apply {
+                init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, sealed, 1 + 8, IV_SIZE))
+            }
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            forget(name)
+            return call.error("invalidated", "biometrics changed since the value was stored")
+        } catch (e: GeneralSecurityException) {
+            return call.error("keystore", e.toString())
+        }
+        showCryptoPrompt(call, prompt, credential, cipher) { result, c ->
+            try {
+                val unlocked = result.cryptoObject!!.cipher!!
+                unlocked.updateAAD(name.toByteArray())
+                c.success(unlocked.doFinal(sealed, HEADER, sealed.size - HEADER))
+            } catch (e: GeneralSecurityException) {
+                c.error("keystore", e.toString())
+            }
+        }
+    }
+
+    private fun showCryptoPrompt(
+        call: NilkCall,
+        prompt: Map<Any?, Any?>,
+        credential: Boolean,
+        cipher: Cipher,
+        onFail: () -> Unit = {},
+        onSuccess: (BiometricPrompt.AuthenticationResult, NilkCall) -> Unit,
+    ) {
+        showPrompt(
+            call,
+            host.activity!!,
+            prompt["title"] as String,
+            prompt["subtitle"] as String?,
+            prompt["cancel_label"] as String? ?: "Cancel",
+            credential = credential,
+            biometric = true,
+            crypto = BiometricPrompt.CryptoObject(cipher),
+            onFail = onFail,
+            onSuccess = onSuccess,
+        )
+    }
+
+    private fun newKey(keyAlias: String, credential: Boolean): SecretKey {
+        val spec = KeyGenParameterSpec.Builder(
+            keyAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(true)
+            .setInvalidatedByBiometricEnrollment(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            var types = KeyProperties.AUTH_BIOMETRIC_STRONG
+            if (credential) types = types or KeyProperties.AUTH_DEVICE_CREDENTIAL
+            // 0: every use needs its own authentication.
+            spec.setUserAuthenticationParameters(0, types)
+        }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
+        generator.init(spec.build())
+        return generator.generateKey()
+    }
+
+    /** Removes [name]'s value and its key. */
+    private fun forget(name: String) {
+        val keyAlias = record(name)?.let { alias(name, it.getLong(1)) }
+        prefs.edit().remove(name).apply()
+        if (keyAlias != null) dropKey(keyAlias)
+    }
+
+    private fun dropKey(keyAlias: String) {
+        try {
+            keystore().deleteEntry(keyAlias)
+        } catch (e: GeneralSecurityException) {
+            // Gone either way.
+        }
+    }
+
     private fun errorCode(code: Int): String = when (code) {
         BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED,
         BiometricPrompt.BIOMETRIC_ERROR_CANCELED -> "cancelled"
@@ -212,5 +433,11 @@ class LocalAuthPlugin : NilkPlugin {
 
     private companion object {
         const val REQUEST = 0x4e4c // "NL"
+        const val KEYSTORE = "AndroidKeyStore"
+        const val TRANSFORMATION = "AES/GCM/NoPadding"
+        const val IV_SIZE = 12
+        /** Flags, key id, IV. */
+        const val HEADER = 1 + 8 + IV_SIZE
+        const val FLAG_CREDENTIAL: Byte = 1
     }
 }
