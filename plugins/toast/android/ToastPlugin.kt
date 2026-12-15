@@ -1,11 +1,5 @@
 package dev.nilk.plugins.toast
 
-import android.view.Gravity
-import android.view.LayoutInflater
-import android.view.View
-import android.widget.FrameLayout
-import android.widget.TextView
-import androidx.coordinatorlayout.widget.CoordinatorLayout
 import com.google.android.material.snackbar.Snackbar
 import dev.nilk.NilkCall
 import dev.nilk.NilkPlugin
@@ -31,7 +25,7 @@ class ToastPlugin : NilkPlugin {
     override fun onCall(call: NilkCall) {
         when (call.method) {
             "show" -> {
-                val args = call.args as? Map<*, *> ?: return call.resolve(null)
+                val args = call.args as? Map<*, *> ?: return call.success()
                 val msg = args["message"] as? String ?: ""
                 val durationSecs = (args["duration_secs"] as? Number)?.toInt() ?: 3
                 val actionLabel = args["action_label"] as? String
@@ -44,14 +38,14 @@ class ToastPlugin : NilkPlugin {
                     "action_label" to actionLabel,
                     "action_id" to actionId,
                 ))
-                call.resolve(null)
+                call.success()
                 showNext()
             }
             "dismiss" -> {
                 current?.dismiss()
-                call.resolve(null)
+                call.success()
             }
-            else -> call.reject("unimplemented", "unknown method: ${call.method}")
+            else -> call.error("unimplemented", "unknown method: ${call.method}")
         }
     }
 
@@ -75,7 +69,7 @@ class ToastPlugin : NilkPlugin {
 
         if (actionLabel != null && actionId != null) {
             snackbar.setAction(actionLabel) {
-                host?.sendEvent(channel, "action_tapped", actionId)
+                host?.emit(channel, "action_tapped", actionId)
             }
         }
 

@@ -21,13 +21,13 @@ final class NilkToastPlugin: NSObject, NilkPlugin {
         case "show":
             let args = call.args as? [String: Any?] ?? [:]
             queue.append(args)
-            call.resolve(nil)
+            call.success()
             showNext()
         case "dismiss":
             dismissCurrent()
-            call.resolve(nil)
+            call.success()
         default:
-            call.reject("unimplemented", "unknown method: \(call.method)")
+            call.error("unimplemented", "unknown method: \(call.method)")
         }
     }
 
@@ -40,7 +40,7 @@ final class NilkToastPlugin: NSObject, NilkPlugin {
         let actionLabel = item["action_label"] as? String
         let actionId = item["action_id"] as? Int64
 
-        guard let window = UIApplication.shared.windows.first(where: \.isKeyWindow) else { return }
+        guard let window = host?.viewController?.view.window else { return }
 
         // Container
         let container = UIView()
@@ -72,7 +72,7 @@ final class NilkToastPlugin: NSObject, NilkPlugin {
 
             let capturedId = actionId
             button.addAction(UIAction { [weak self] _ in
-                self?.host?.sendEvent(self?.channel ?? "", "action_tapped", capturedId)
+                self?.host?.emit(self?.channel ?? "", "action_tapped", capturedId)
                 self?.dismissCurrent()
             }, for: .touchUpInside)
 
