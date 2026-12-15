@@ -174,10 +174,9 @@ page. Differences:
   per-side or per-corner fields (`[Style::new().padding_left(10),
   Style::new().padding(20)]` gives left padding `20`, whereas React Native
   keeps `10`). Reverse the order to let the specific side win.
-- No percentages, `position: absolute`, `flexWrap` or shadows. Use the
-  Flutter-style widgets for those: `Stack` and `Positioned`, `Wrap`,
-  `BoxDecoration`. They work in `rsx!` too:
-  `<Stack><Positioned top={8} right={8}>..</Positioned></Stack>`.
+- Percentage sizes use `pct(50)` (or `Dimension::percent(50)`) instead of
+  `"50%"` strings on `width`, `height`, `min_*`, `max_*`, `top`/`left`/
+  `right`/`bottom`, and `flex_basis`.
 
 ## Pressable
 

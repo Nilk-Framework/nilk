@@ -34,6 +34,78 @@ macro_rules! into_dp {
 }
 into_dp!(i32, i64, u32, u64, usize, f32, f64);
 
+/// A layout dimension: logical pixels (`Dp`) or a percentage of the parent
+/// (`Percent`, where `50.0` is `50%`).
+///
+/// Plain numbers (`16`, `16.0`) convert to `Dimension::Dp` via
+/// [`IntoDimension`]; use [`pct`] or [`Dimension::percent`] for percentages.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Dimension {
+    /// Logical pixels (dp on Android, points on iOS).
+    Dp(f32),
+    /// Percentage of the parent's size along that axis (`50.0` is `50%`).
+    Percent(f32),
+}
+
+impl Dimension {
+    /// Logical pixels (`dp`).
+    pub fn dp(v: impl IntoDp) -> Dimension {
+        Dimension::Dp(v.into_dp())
+    }
+
+    /// Percentage of the parent's size (`50` is `50%`).
+    pub fn percent(v: impl IntoDp) -> Dimension {
+        Dimension::Percent(v.into_dp())
+    }
+
+    pub(crate) fn to_taffy(self) -> taffy::Dimension {
+        match self {
+            Dimension::Dp(v) => taffy::Dimension::length(v),
+            Dimension::Percent(p) => taffy::Dimension::percent(p / 100.0),
+        }
+    }
+
+    pub(crate) fn to_taffy_lpa(self) -> taffy::LengthPercentageAuto {
+        match self {
+            Dimension::Dp(v) => taffy::LengthPercentageAuto::length(v),
+            Dimension::Percent(p) => taffy::LengthPercentageAuto::percent(p / 100.0),
+        }
+    }
+
+    pub(crate) fn to_taffy_max_lpa(self) -> taffy::LengthPercentageAuto {
+        match self {
+            Dimension::Dp(v) if v.is_finite() => taffy::LengthPercentageAuto::length(v),
+            Dimension::Percent(p) if p.is_finite() => {
+                taffy::LengthPercentageAuto::percent(p / 100.0)
+            }
+            _ => taffy::LengthPercentageAuto::auto(),
+        }
+    }
+}
+
+/// Shorthand for [`Dimension::percent`]: `pct(50)` is `50%` of the parent.
+pub fn pct(v: impl IntoDp) -> Dimension {
+    Dimension::percent(v)
+}
+
+/// A value accepted where a [`Dimension`] is expected: plain numbers (as
+/// logical pixels) or a [`Dimension`] such as `pct(50)`.
+pub trait IntoDimension {
+    fn into_dimension(self) -> Dimension;
+}
+
+impl IntoDimension for Dimension {
+    fn into_dimension(self) -> Dimension {
+        self
+    }
+}
+
+impl<T: IntoDp> IntoDimension for T {
+    fn into_dimension(self) -> Dimension {
+        Dimension::Dp(self.into_dp())
+    }
+}
+
 /// A width and a height in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Size {
@@ -369,19 +441,23 @@ pub(crate) enum LayoutKind {
 /// Insets of a `Positioned` child of a `Stack`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Insets {
-    pub left: Option<f32>,
-    pub top: Option<f32>,
-    pub right: Option<f32>,
-    pub bottom: Option<f32>,
+    pub left: Option<Dimension>,
+    pub top: Option<Dimension>,
+    pub right: Option<Dimension>,
+    pub bottom: Option<Dimension>,
 }
 
 /// Everything about an element that affects layout.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct LayoutSpec {
     pub kind: LayoutKind,
-    pub width: Option<f32>,
-    pub height: Option<f32>,
+    pub width: Option<Dimension>,
+    pub height: Option<Dimension>,
     pub constraints: BoxConstraints,
+    /// Optional percentage/dp min sizes (overrides `constraints.min_*`).
+    pub min_size: [Option<Dimension>; 2],
+    /// Optional percentage/dp max sizes (overrides `constraints.max_*`).
+    pub max_size: [Option<Dimension>; 2],
     pub padding: EdgeInsets,
     /// Border widths of a decoration: inset the children like padding.
     pub border: EdgeInsets,
@@ -409,7 +485,7 @@ pub(crate) struct FlexFactors {
     pub grow: f32,
     pub shrink: f32,
     /// The size before growing or shrinking; `None` is its natural size.
-    pub basis: Option<f32>,
+    pub basis: Option<Dimension>,
 }
 
 impl LayoutSpec {
@@ -448,7 +524,7 @@ impl LayoutSpec {
             }
     }
 
-    pub(crate) fn size(&self, axis: usize) -> Option<f32> {
+    pub(crate) fn size(&self, axis: usize) -> Option<Dimension> {
         [self.width, self.height][axis]
     }
 
@@ -460,13 +536,12 @@ impl LayoutSpec {
             let h = child.height.is_some() || (p.top.is_some() && p.bottom.is_some());
             return [w, h].map(|tight| if tight { Mode::Tight } else { Mode::Unbounded });
         }
-        // A size of its own makes the constraint on that axis tight.
-        let own = [0, 1].map(|a| {
-            if self.size(a).is_some() {
-                Mode::Tight
-            } else {
-                own[a]
-            }
+        // A size of its own makes the constraint on that axis tight (for a
+        // percentage, only when the parent itself is bounded on that axis).
+        let own = [0, 1].map(|a| match self.size(a) {
+            Some(Dimension::Dp(_)) => Mode::Tight,
+            Some(Dimension::Percent(_)) if own[a] != Mode::Unbounded => Mode::Tight,
+            _ => own[a],
         });
         match &self.kind {
             LayoutKind::Box | LayoutKind::Leaf => {
@@ -643,17 +718,29 @@ impl LayoutSpec {
         }
 
         s.size = Size {
-            width: self.width.map_or(Dimension::auto(), length),
-            height: self.height.map_or(Dimension::auto(), length),
+            width: self
+                .width
+                .map_or(Dimension::auto(), self::Dimension::to_taffy),
+            height: self
+                .height
+                .map_or(Dimension::auto(), self::Dimension::to_taffy),
         };
         let c = &self.constraints;
         s.min_size = Size {
-            width: length(c.min_width),
-            height: length(c.min_height),
+            width: self.min_size[0]
+                .map_or_else(|| length(c.min_width), self::Dimension::to_taffy_lpa),
+            height: self.min_size[1]
+                .map_or_else(|| length(c.min_height), self::Dimension::to_taffy_lpa),
         };
         s.max_size = Size {
-            width: max_length(c.max_width),
-            height: max_length(c.max_height),
+            width: self.max_size[0].map_or_else(
+                || max_length(c.max_width),
+                self::Dimension::to_taffy_max_lpa,
+            ),
+            height: self.max_size[1].map_or_else(
+                || max_length(c.max_height),
+                self::Dimension::to_taffy_max_lpa,
+            ),
         };
         s.padding = Rect {
             left: length(self.padding.left),
@@ -706,7 +793,9 @@ impl LayoutSpec {
             // box (each node is a containing block: Taffy's default
             // position is relative).
             s.position = Position::Absolute;
-            let inset = |v: Option<f32>| v.map_or(LengthPercentageAuto::auto(), length);
+            let inset = |v: Option<self::Dimension>| {
+                v.map_or(LengthPercentageAuto::auto(), self::Dimension::to_taffy_lpa)
+            };
             s.inset = Rect {
                 left: inset(p.left),
                 right: inset(p.right),
@@ -722,7 +811,7 @@ impl LayoutSpec {
                 if let Some(f) = self.flex_factors {
                     s.flex_grow = f.grow;
                     s.flex_shrink = f.shrink;
-                    s.flex_basis = f.basis.map_or(Dimension::auto(), length);
+                    s.flex_basis = f.basis.map_or(Dimension::auto(), self::Dimension::to_taffy);
                     if f.shrink > 0.0 {
                         set_min(&mut s, main, 0.0);
                     }

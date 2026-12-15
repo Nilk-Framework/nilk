@@ -227,7 +227,10 @@ Differences from React Native:
   padding to `20`, whereas React Native / Yoga always prefers the specific side
   regardless of order). Within a single `Style`, the more specific field still
   wins.
-- There are no percentages yet.
+- Percentage sizing uses `pct(50)` (or `Dimension::percent(50)`) on `width`,
+  `height`, `min_*`, `max_*`, `top`/`left`/`right`/`bottom`, and `flex_basis`
+  (and on `Container`, `SizedBox`, `Positioned`, and `Image`). Plain numbers
+  remain logical pixels.
 - `shadow_*` draws on Android too (React Native draws it only on iOS),
   and `elevation` draws on iOS too.
 

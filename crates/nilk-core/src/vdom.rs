@@ -385,8 +385,8 @@ impl VirtualDom {
 
     fn root_spec(&self) -> LayoutSpec {
         LayoutSpec {
-            width: Some(self.window.size.width),
-            height: Some(self.window.size.height),
+            width: Some(crate::layout::Dimension::Dp(self.window.size.width)),
+            height: Some(crate::layout::Dimension::Dp(self.window.size.height)),
             ..LayoutSpec::new(LayoutKind::Box)
         }
     }

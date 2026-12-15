@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use crate::backend::{EventKind, NodeKind, PropValue};
 use crate::hooks::use_signal;
-use crate::layout::{Alignment, IntoDp, LayoutKind, Size, StackFit};
+use crate::layout::{Alignment, Dimension, IntoDimension, LayoutKind, Size, StackFit};
 use crate::layout_widgets::{Stack, child_setter, element_widget};
 use crate::rn::TextStyleSource;
 use crate::style::Color;
@@ -390,8 +390,8 @@ type ErrorBuilder = Rc<dyn Fn(&str) -> Widget>;
 #[derive(Clone)]
 pub struct ImageProps {
     src: String,
-    width: Option<f32>,
-    height: Option<f32>,
+    width: Option<Dimension>,
+    height: Option<Dimension>,
     fit: BoxFit,
     color: Option<Color>,
     placeholder: Option<Widget>,
@@ -436,13 +436,13 @@ impl Image {
         Image::with_src(url.into())
     }
 
-    pub fn width(mut self, width: impl IntoDp) -> Self {
-        self.props.width = Some(width.into_dp());
+    pub fn width(mut self, width: impl IntoDimension) -> Self {
+        self.props.width = Some(width.into_dimension());
         self
     }
 
-    pub fn height(mut self, height: impl IntoDp) -> Self {
-        self.props.height = Some(height.into_dp());
+    pub fn height(mut self, height: impl IntoDimension) -> Self {
+        self.props.height = Some(height.into_dimension());
         self
     }
 

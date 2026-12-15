@@ -1015,3 +1015,172 @@ fn chained_style_calls_combine_on_text_and_fields() {
     assert_eq!(chained_ops, combined_ops);
     assert_eq!(chained_tree, combined_tree);
 }
+
+#[test]
+fn percentage_sizing_works_for_size_limits_insets_and_flex_basis() {
+    // width & height as percentages of a 200x100 parent (builder, ui!, rsx!).
+    let builder_app = TestApp::new(
+        Container::new()
+            .width(200)
+            .height(100)
+            .alignment(Alignment::TOP_LEFT)
+            .child(
+                Container::new()
+                    .width(pct(50))
+                    .height(pct(25))
+                    .color(Colors::RED)
+                    .child(Text::new("a")),
+            ),
+    );
+    let red = builder_app
+        .backend
+        .find_styled(&StyleProp::Background(Colors::RED))
+        .expect("red box");
+    assert_eq!(
+        builder_app.frame(red),
+        Rect::new(0.0, 0.0, 100.0, 25.0),
+        "{}",
+        builder_app.tree()
+    );
+    drop(builder_app);
+
+    StyleSheet! {
+        sheet {
+            parent: { width: 200, height: 100, align_items: AlignItems::Start },
+            half: { width: pct(50), height: pct(25), background_color: Colors::BLUE },
+        }
+    }
+    let rsx_app = TestApp::new(rsx! {
+        <View style={sheet.parent}>
+            <View style={sheet.half}><Text>"a"</Text></View>
+        </View>
+    });
+    let blue = rsx_app
+        .backend
+        .find_styled(&StyleProp::Decoration(
+            BoxDecoration::new().color(Colors::BLUE),
+        ))
+        .expect("blue view");
+    assert_eq!(
+        rsx_app.frame(blue),
+        Rect::new(0.0, 0.0, 100.0, 25.0),
+        "{}",
+        rsx_app.tree()
+    );
+    drop(rsx_app);
+
+    let ui_app = TestApp::new(ui! {
+        Container(
+            width: 200,
+            height: 100,
+            alignment: Alignment::TOP_LEFT,
+            child: SizedBox(width: Dimension::percent(50), height: pct(25), child: Text("a")),
+        )
+    });
+    assert_eq!(
+        frame_of_text(&ui_app, "a"),
+        Rect::new(0.0, 0.0, 100.0, 25.0),
+        "{}",
+        ui_app.tree()
+    );
+    drop(ui_app);
+
+    // min_width / max_width percentages.
+    let limits_app = TestApp::new(
+        View::new()
+            .style(Style::new().width(200).align_items(AlignItems::Start))
+            .children([
+                View::new()
+                    .style(
+                        Style::new()
+                            .min_width(pct(50))
+                            .background_color(Colors::RED),
+                    )
+                    .children([Text::new("a")]),
+                View::new()
+                    .style(
+                        Style::new()
+                            .max_width(pct(50))
+                            .width(180)
+                            .background_color(Colors::BLUE),
+                    )
+                    .children([Text::new("b")]),
+            ]),
+    );
+    let min_box = limits_app
+        .backend
+        .find_styled(&StyleProp::Decoration(
+            BoxDecoration::new().color(Colors::RED),
+        ))
+        .expect("min box");
+    let max_box = limits_app
+        .backend
+        .find_styled(&StyleProp::Decoration(
+            BoxDecoration::new().color(Colors::BLUE),
+        ))
+        .expect("max box");
+    assert_eq!(
+        limits_app.frame(min_box).width,
+        100.0,
+        "{}",
+        limits_app.tree()
+    );
+    assert_eq!(
+        limits_app.frame(max_box).width,
+        100.0,
+        "{}",
+        limits_app.tree()
+    );
+    drop(limits_app);
+
+    // Percentage insets on Positioned and Position::Absolute.
+    let pos_app = TestApp::new(Container::new().width(200).height(100).child(
+        Stack::new().children(widgets![
+                Positioned::new()
+                    .left(pct(10))
+                    .top(pct(25))
+                    .child(Text::new("p")),
+            ]),
+    ));
+    let p = frame_of_text(&pos_app, "p");
+    assert_eq!((p.x, p.y), (20.0, 25.0), "{}", pos_app.tree());
+    drop(pos_app);
+
+    // Percentage flex_basis inside a 200-wide Row.
+    let basis_app = TestApp::new(
+        View::new()
+            .style(Style::new().flex_direction(FlexDirection::Row).width(200))
+            .children([View::new()
+                .style(
+                    Style::new()
+                        .flex_basis(pct(40))
+                        .background_color(Colors::GREEN),
+                )
+                .children([Text::new("a")])]),
+    );
+    let green = basis_app
+        .backend
+        .find_styled(&StyleProp::Decoration(
+            BoxDecoration::new().color(Colors::GREEN),
+        ))
+        .expect("green view");
+    assert_eq!(basis_app.frame(green).width, 80.0, "{}", basis_app.tree());
+    drop(basis_app);
+
+    // Percentage height inside an unbounded SingleChildScrollView falls back
+    // to content height rather than collapsing or producing NaN.
+    let scroll_app = TestApp::new(
+        SingleChildScrollView::new().child(
+            Container::new()
+                .height(pct(50))
+                .color(Colors::RED)
+                .child(Text::new("scroll")),
+        ),
+    );
+    let s = frame_of_text(&scroll_app, "scroll");
+    assert!(
+        s.height >= 20.0 && s.height.is_finite(),
+        "{}",
+        scroll_app.tree()
+    );
+}

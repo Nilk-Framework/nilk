@@ -692,13 +692,13 @@ impl Container {
         self
     }
 
-    pub fn width(mut self, width: impl IntoDp) -> Self {
-        self.0.layout.width = Some(width.into_dp());
+    pub fn width(mut self, width: impl crate::layout::IntoDimension) -> Self {
+        self.0.layout.width = Some(width.into_dimension());
         self
     }
 
-    pub fn height(mut self, height: impl IntoDp) -> Self {
-        self.0.layout.height = Some(height.into_dp());
+    pub fn height(mut self, height: impl crate::layout::IntoDimension) -> Self {
+        self.0.layout.height = Some(height.into_dimension());
         self
     }
 

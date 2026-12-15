@@ -544,8 +544,8 @@ fn render_list(p: ListProps) -> Widget {
     let spacer = |key: &str, extent: f32| {
         let mut e = element("ListSpacer", None, LayoutKind::Box);
         match axis {
-            Axis::Horizontal => e.layout.width = Some(extent),
-            Axis::Vertical => e.layout.height = Some(extent),
+            Axis::Horizontal => e.layout.width = Some(crate::layout::Dimension::Dp(extent)),
+            Axis::Vertical => e.layout.height = Some(crate::layout::Dimension::Dp(extent)),
         }
         e.key = Some(key.into());
         Widget::Element(Box::new(e))
@@ -577,8 +577,8 @@ fn render_list(p: ListProps) -> Widget {
         };
         match p.item_extent {
             Some(extent) => match axis {
-                Axis::Horizontal => row.layout.width = Some(extent),
-                Axis::Vertical => row.layout.height = Some(extent),
+                Axis::Horizontal => row.layout.width = Some(crate::layout::Dimension::Dp(extent)),
+                Axis::Vertical => row.layout.height = Some(crate::layout::Dimension::Dp(extent)),
             },
             None => {
                 let state = state.clone();

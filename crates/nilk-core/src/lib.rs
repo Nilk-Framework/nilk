@@ -60,9 +60,9 @@ pub use interactive::{
 };
 pub use keyboard::use_keyboard_inset;
 pub use layout::{
-    Alignment, Axis, BoxConstraints, CrossAxisAlignment, EdgeInsets, FlexFit, IntoDp,
-    MainAxisAlignment, MainAxisSize, Orientation, Rect, Size, StackFit, WrapAlignment,
-    WrapCrossAlignment,
+    Alignment, Axis, BoxConstraints, CrossAxisAlignment, Dimension, EdgeInsets, FlexFit,
+    IntoDimension, IntoDp, MainAxisAlignment, MainAxisSize, Orientation, Rect, Size, StackFit,
+    WrapAlignment, WrapCrossAlignment, pct,
 };
 pub use layout_widgets::{
     Align, AspectRatio, Center, ClipOval, ClipPath, ClipRRect, ColorFiltered, DecoratedBox,

@@ -1136,9 +1136,8 @@ Property names are snake_case; values are Rust expressions
 - Style arrays (`style={[a, b]}`), `Style::merge`, and conditional styles
   (`(a, cond.then_some(b))` or `[Some(a), cond.then_some(b)]`) merge left to
   right.
-- No percentages, `position: absolute`, `flexWrap`, shadows or
-  `Pressable`; use the Flutter-style widgets (`Stack`, `Wrap`,
-  `BoxDecoration`, `GestureDetector`) for those. They work in `rsx!` too.
+- Percentage sizes use `pct(50)` (or `Dimension::percent(50)`) instead of
+  `"50%"` strings; `Pressable` isn't provided (use `GestureDetector`).
 
 ### Status
 

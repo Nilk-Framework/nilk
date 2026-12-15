@@ -273,6 +273,7 @@ pub const VALUE_TYPES: &[&str] = &[
     "Offset",
     "Style",
     "InputDecoration",
+    "Dimension",
 ];
 
 use LitKind::{Bool, Count, Dp, Str, Value};

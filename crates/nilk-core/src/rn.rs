@@ -22,7 +22,7 @@ use std::rc::Rc;
 use crate::decoration::{Border, BorderSide, BoxDecoration, BoxShadow, Offset};
 use crate::interactive::{InputDecoration, TextField, TextInputAction, TextInputType};
 use crate::layout::{
-    Axis, BoxConstraints, CrossAxisAlignment, EdgeInsets, FlexFactors, Insets, IntoDp,
+    Axis, CrossAxisAlignment, Dimension, EdgeInsets, FlexFactors, Insets, IntoDimension, IntoDp,
     MainAxisAlignment, WrapAlignment,
 };
 use crate::layout_widgets::Transform;
@@ -135,8 +135,8 @@ pub struct Style {
     pub gap: Option<f32>,
     pub padding: Sides,
     pub margin: Sides,
-    pub width: Option<f32>,
-    pub height: Option<f32>,
+    pub width: Option<Dimension>,
+    pub height: Option<Dimension>,
     /// Share of the free space in the parent `View`, `Row` or `Column`
     /// (wraps the view in `Expanded`).
     pub flex: Option<f32>,
@@ -147,19 +147,19 @@ pub struct Style {
     pub opacity: Option<f32>,
     pub position: Option<Position>,
     /// Insets of an absolutely positioned view.
-    pub top: Option<f32>,
-    pub left: Option<f32>,
-    pub right: Option<f32>,
-    pub bottom: Option<f32>,
+    pub top: Option<Dimension>,
+    pub left: Option<Dimension>,
+    pub right: Option<Dimension>,
+    pub bottom: Option<Dimension>,
     pub flex_wrap: Option<FlexWrap>,
     pub align_self: Option<AlignSelf>,
     pub flex_grow: Option<f32>,
     pub flex_shrink: Option<f32>,
-    pub flex_basis: Option<f32>,
-    pub min_width: Option<f32>,
-    pub max_width: Option<f32>,
-    pub min_height: Option<f32>,
-    pub max_height: Option<f32>,
+    pub flex_basis: Option<Dimension>,
+    pub min_width: Option<Dimension>,
+    pub max_width: Option<Dimension>,
+    pub min_height: Option<Dimension>,
+    pub max_height: Option<Dimension>,
     /// Width divided by height.
     pub aspect_ratio: Option<f32>,
     pub overflow: Option<Overflow>,
@@ -621,8 +621,8 @@ style_setters! {
     margin_top: margin.top = impl IntoDp => IntoDp::into_dp;
     margin_right: margin.right = impl IntoDp => IntoDp::into_dp;
     margin_bottom: margin.bottom = impl IntoDp => IntoDp::into_dp;
-    width: width = impl IntoDp => IntoDp::into_dp;
-    height: height = impl IntoDp => IntoDp::into_dp;
+    width: width = impl IntoDimension => IntoDimension::into_dimension;
+    height: height = impl IntoDimension => IntoDimension::into_dimension;
     flex: flex = impl IntoDp => IntoDp::into_dp;
     background_color: background_color = Color => |v| v;
     border_radius: border_radius = impl IntoDp => IntoDp::into_dp;
@@ -637,19 +637,19 @@ style_setters! {
     text_align: text_align = TextAlign => |v| v;
     /// `Position::Absolute` takes the view out of its parent's flow.
     position: position = Position => |v| v;
-    top: top = impl IntoDp => IntoDp::into_dp;
-    left: left = impl IntoDp => IntoDp::into_dp;
-    right: right = impl IntoDp => IntoDp::into_dp;
-    bottom: bottom = impl IntoDp => IntoDp::into_dp;
+    top: top = impl IntoDimension => IntoDimension::into_dimension;
+    left: left = impl IntoDimension => IntoDimension::into_dimension;
+    right: right = impl IntoDimension => IntoDimension::into_dimension;
+    bottom: bottom = impl IntoDimension => IntoDimension::into_dimension;
     flex_wrap: flex_wrap = FlexWrap => |v| v;
     align_self: align_self = AlignSelf => |v| v;
     flex_grow: flex_grow = f32 => |v| v;
     flex_shrink: flex_shrink = f32 => |v| v;
-    flex_basis: flex_basis = impl IntoDp => IntoDp::into_dp;
-    min_width: min_width = impl IntoDp => IntoDp::into_dp;
-    max_width: max_width = impl IntoDp => IntoDp::into_dp;
-    min_height: min_height = impl IntoDp => IntoDp::into_dp;
-    max_height: max_height = impl IntoDp => IntoDp::into_dp;
+    flex_basis: flex_basis = impl IntoDimension => IntoDimension::into_dimension;
+    min_width: min_width = impl IntoDimension => IntoDimension::into_dimension;
+    max_width: max_width = impl IntoDimension => IntoDimension::into_dimension;
+    min_height: min_height = impl IntoDimension => IntoDimension::into_dimension;
+    max_height: max_height = impl IntoDimension => IntoDimension::into_dimension;
     /// Width divided by height.
     aspect_ratio: aspect_ratio = f32 => |v| v;
     overflow: overflow = Overflow => |v| v;
@@ -771,22 +771,11 @@ impl Style {
         }
     }
 
-    fn constraints(&self) -> Option<BoxConstraints> {
-        let set = [
-            self.min_width,
-            self.max_width,
-            self.min_height,
-            self.max_height,
-        ];
-        if set.iter().all(Option::is_none) {
-            return None;
-        }
-        Some(BoxConstraints {
-            min_width: self.min_width.unwrap_or(0.0),
-            max_width: self.max_width.unwrap_or(f32::INFINITY),
-            min_height: self.min_height.unwrap_or(0.0),
-            max_height: self.max_height.unwrap_or(f32::INFINITY),
-        })
+    fn has_size_limits(&self) -> bool {
+        self.min_width.is_some()
+            || self.max_width.is_some()
+            || self.min_height.is_some()
+            || self.max_height.is_some()
     }
 
     fn is_absolute(&self) -> bool {
@@ -1078,12 +1067,12 @@ impl From<View> for Widget {
             || radius.is_some()
             || border.is_some()
             || !shadows.is_empty();
-        let constraints = s.constraints();
+        let has_limits = s.has_size_limits();
         if decorated
             || (s.padding.is_set() && !padding_inside)
             || s.width.is_some()
             || s.height.is_some()
-            || constraints.is_some()
+            || has_limits
             || s.aspect_ratio.is_some()
         {
             let mut c = Container::new();
@@ -1112,14 +1101,15 @@ impl From<View> for Widget {
             if let Some(height) = s.height {
                 c = c.height(height);
             }
-            if let Some(constraints) = constraints {
-                c = c.constraints(constraints);
-            }
             w = c.child(w).into();
-            if let Some(ratio) = s.aspect_ratio
-                && let Some(l) = layout_mut(&mut w)
-            {
-                l.aspect_ratio = Some(ratio);
+            if let Some(l) = layout_mut(&mut w) {
+                if has_limits {
+                    l.min_size = [s.min_width, s.min_height];
+                    l.max_size = [s.max_width, s.max_height];
+                }
+                if let Some(ratio) = s.aspect_ratio {
+                    l.aspect_ratio = Some(ratio);
+                }
             }
         }
         if let Some(opacity) = s.opacity {
