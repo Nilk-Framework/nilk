@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use crate::backend::{EventKind, NodeKind, PropValue};
 use crate::hooks::use_signal;
-use crate::layout::{Alignment, IntoDp, LayoutKind, Size, StackFit};
+use crate::layout::{Alignment, Dimension, IntoDimension, LayoutKind, Size, StackFit};
 use crate::layout_widgets::{Stack, child_setter, element_widget};
 use crate::rn::TextStyleSource;
 use crate::style::Color;
@@ -259,7 +259,12 @@ impl TextField {
 
     /// The text's style: its `font_family`, `font_size`, `font_weight`,
     /// `font_style`, `color` and `letter_spacing`. Unset fields keep the
-    /// platform's. Takes a [`TextStyle`] or a React Native [`Style`](crate::Style).
+    /// platform's. Takes a [`TextStyle`], a React Native [`Style`](crate::Style),
+    /// or an array, slice, `Vec`, `Option` or tuple of up to six styles (use an
+    /// array or `Vec` for more), merged left to right.
+    ///
+    /// Calling `style` more than once merges into the existing style: earlier
+    /// fields stay wherever the later style leaves them unset.
     ///
     /// `TextField::new().style(TextStyle::new().font_size(15).color(Colors::BLACK))`
     pub fn style(mut self, style: impl TextStyleSource) -> Self {
@@ -267,22 +272,27 @@ impl TextField {
         style.apply_to(&mut layout);
         let s = layout.style;
         let e = &mut self.0;
-        e.set_or_remove("font_family", s.font_family.map(PropValue::Str));
-        e.set_or_remove("font_size", s.font_size.map(|v| PropValue::Float(v.into())));
-        e.set_or_remove(
-            "font_weight",
-            s.font_weight.map(|w| PropValue::Int(w.0.into())),
-        );
-        e.set_or_remove(
-            "italic",
-            s.font_style
-                .map(|f| PropValue::Bool(f == crate::text::FontStyle::Italic)),
-        );
-        e.set_or_remove("color", s.color.map(|c| PropValue::Int(i64::from(c.0))));
-        e.set_or_remove(
-            "letter_spacing",
-            s.letter_spacing.map(|v| PropValue::Float(v.into())),
-        );
+        if let Some(family) = s.font_family {
+            e.set_prop("font_family", PropValue::Str(family));
+        }
+        if let Some(size) = s.font_size {
+            e.set_prop("font_size", PropValue::Float(size.into()));
+        }
+        if let Some(weight) = s.font_weight {
+            e.set_prop("font_weight", PropValue::Int(weight.0.into()));
+        }
+        if let Some(font_style) = s.font_style {
+            e.set_prop(
+                "italic",
+                PropValue::Bool(font_style == crate::text::FontStyle::Italic),
+            );
+        }
+        if let Some(color) = s.color {
+            e.set_prop("color", PropValue::Int(i64::from(color.0)));
+        }
+        if let Some(spacing) = s.letter_spacing {
+            e.set_prop("letter_spacing", PropValue::Float(spacing.into()));
+        }
         self
     }
 
@@ -380,8 +390,8 @@ type ErrorBuilder = Rc<dyn Fn(&str) -> Widget>;
 #[derive(Clone)]
 pub struct ImageProps {
     src: String,
-    width: Option<f32>,
-    height: Option<f32>,
+    width: Option<Dimension>,
+    height: Option<Dimension>,
     fit: BoxFit,
     color: Option<Color>,
     placeholder: Option<Widget>,
@@ -426,13 +436,13 @@ impl Image {
         Image::with_src(url.into())
     }
 
-    pub fn width(mut self, width: impl IntoDp) -> Self {
-        self.props.width = Some(width.into_dp());
+    pub fn width(mut self, width: impl IntoDimension) -> Self {
+        self.props.width = Some(width.into_dimension());
         self
     }
 
-    pub fn height(mut self, height: impl IntoDp) -> Self {
-        self.props.height = Some(height.into_dp());
+    pub fn height(mut self, height: impl IntoDimension) -> Self {
+        self.props.height = Some(height.into_dimension());
         self
     }
 

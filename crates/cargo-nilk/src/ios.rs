@@ -308,6 +308,7 @@ mod tests {
             italic: false,
             path: path.into(),
             postscript_name: "Inter-Regular".into(),
+            variable_weight: None,
         };
         assert_eq!(
             app_fonts(&[

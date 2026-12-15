@@ -60,6 +60,11 @@ pub static DOCS: &[DocPage] = &[
         "Plugin: Secure storage",
         "plugins/secure-storage.mdx"
     ),
+    doc!(
+        "plugins/local-auth",
+        "Plugin: Local auth",
+        "plugins/local-auth.mdx"
+    ),
     doc!("plugins/http", "Plugin: HTTP", "plugins/http.mdx"),
     doc!(
         "plugins/permissions",

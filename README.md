@@ -226,6 +226,7 @@ First-party plugins (in `plugins/`; `examples/plugins` uses them all):
 | `nilk-share` | The system share sheet, for text and links |
 | `nilk-permissions` | Check and request the camera, microphone, photos, location, notifications |
 | `nilk-secure-storage` | Secrets: encrypted with an Android Keystore key, or in the iOS Keychain |
+| `nilk-local-auth` | Fingerprint, Face ID or the device PIN: strong biometrics on Android, LocalAuthentication on iOS |
 | `nilk-image-picker` | Pick photos or take one with the camera, as upright, scaled JPEGs |
 | `nilk-notifications` | Local notifications, now or scheduled, and their taps |
 
@@ -1132,10 +1133,11 @@ Property names are snake_case; values are Rust expressions
   supported).
 - `FlatList` re-renders rows from `data`, an `Rc<[T]>` (any `Vec<T>`
   converts); there is no `keyExtractor`: put `key={..}` on the row.
-- Styles are one `Style` per element, not arrays (`style={[a, b]}`).
-- No percentages, `position: absolute`, `flexWrap`, shadows or
-  `Pressable`; use the Flutter-style widgets (`Stack`, `Wrap`,
-  `BoxDecoration`, `GestureDetector`) for those. They work in `rsx!` too.
+- Style arrays (`style={[a, b]}`), `Style::merge`, and conditional styles
+  (`(a, cond.then_some(b))` or `[Some(a), cond.then_some(b)]`) merge left to
+  right.
+- Percentage sizes use `pct(50)` (or `Dimension::percent(50)`) instead of
+  `"50%"` strings; `Pressable` isn't provided (use `GestureDetector`).
 
 ### Status
 

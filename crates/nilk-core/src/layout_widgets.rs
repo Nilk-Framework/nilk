@@ -8,8 +8,8 @@ use crate::backend::NodeKind;
 use crate::decoration::{BoxDecoration, Gradient, Offset};
 use crate::hooks::use_safe_area;
 use crate::layout::{
-    Alignment, Axis, EdgeInsets, FlexFit, Insets, IntoDp, LayoutKind, StackFit, WrapAlignment,
-    WrapCrossAlignment,
+    Alignment, Axis, EdgeInsets, FlexFit, Insets, IntoDimension, IntoDp, LayoutKind, StackFit,
+    WrapAlignment, WrapCrossAlignment,
 };
 use crate::style::{BorderRadius, ClipShape, ColorFilter, ShapePath, StyleProp, ViewTransform};
 use crate::widget::{
@@ -187,13 +187,13 @@ impl SizedBox {
         b
     }
 
-    pub fn width(mut self, width: impl IntoDp) -> Self {
-        self.0.layout.width = Some(width.into_dp());
+    pub fn width(mut self, width: impl IntoDimension) -> Self {
+        self.0.layout.width = Some(width.into_dimension());
         self
     }
 
-    pub fn height(mut self, height: impl IntoDp) -> Self {
-        self.0.layout.height = Some(height.into_dp());
+    pub fn height(mut self, height: impl IntoDimension) -> Self {
+        self.0.layout.height = Some(height.into_dimension());
         self
     }
 }
@@ -357,33 +357,33 @@ impl Positioned {
         self.0.layout.position.get_or_insert_default()
     }
 
-    pub fn left(mut self, v: impl IntoDp) -> Self {
-        self.insets().left = Some(v.into_dp());
+    pub fn left(mut self, v: impl IntoDimension) -> Self {
+        self.insets().left = Some(v.into_dimension());
         self
     }
 
-    pub fn top(mut self, v: impl IntoDp) -> Self {
-        self.insets().top = Some(v.into_dp());
+    pub fn top(mut self, v: impl IntoDimension) -> Self {
+        self.insets().top = Some(v.into_dimension());
         self
     }
 
-    pub fn right(mut self, v: impl IntoDp) -> Self {
-        self.insets().right = Some(v.into_dp());
+    pub fn right(mut self, v: impl IntoDimension) -> Self {
+        self.insets().right = Some(v.into_dimension());
         self
     }
 
-    pub fn bottom(mut self, v: impl IntoDp) -> Self {
-        self.insets().bottom = Some(v.into_dp());
+    pub fn bottom(mut self, v: impl IntoDimension) -> Self {
+        self.insets().bottom = Some(v.into_dimension());
         self
     }
 
-    pub fn width(mut self, v: impl IntoDp) -> Self {
-        self.0.layout.width = Some(v.into_dp());
+    pub fn width(mut self, v: impl IntoDimension) -> Self {
+        self.0.layout.width = Some(v.into_dimension());
         self
     }
 
-    pub fn height(mut self, v: impl IntoDp) -> Self {
-        self.0.layout.height = Some(v.into_dp());
+    pub fn height(mut self, v: impl IntoDimension) -> Self {
+        self.0.layout.height = Some(v.into_dimension());
         self
     }
 }

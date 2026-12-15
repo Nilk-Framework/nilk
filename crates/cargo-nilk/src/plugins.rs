@@ -282,6 +282,10 @@ fn sync_sources(plugins: &[(&Plugin, &str)], root: &Path) -> Result<()> {
 pub struct AndroidParts {
     /// Gradle dependency lines.
     pub dependencies: String,
+    /// Whether Gradle must allow AndroidX: it refuses AndroidX libraries
+    /// unless `android.useAndroidX` is set, and any dependency can be one
+    /// or pull one in (Material does).
+    pub use_androidx: bool,
     /// `<uses-permission>` lines: the plugins' and the app's own.
     pub permissions: String,
     /// The plugins' elements inside `<application>`.
@@ -325,6 +329,7 @@ pub fn android(
         .filter_map(|p| p.android.as_ref())
         .flat_map(|a| a.dependencies.iter().map(String::as_str))
         .collect();
+    let use_androidx = !deps.is_empty();
     let deps = deps
         .iter()
         .map(|d| format!("    implementation(\"{}\")\n", files::kotlin_str(d)))
@@ -361,6 +366,7 @@ pub fn android(
     };
     Ok(AndroidParts {
         dependencies: deps,
+        use_androidx,
         permissions: perms,
         application,
         queries,
@@ -702,6 +708,7 @@ mod tests {
             parts.dependencies,
             "    implementation(\"androidx.core:core-ktx:1.13.1\")\n"
         );
+        assert!(parts.use_androidx);
         assert_eq!(
             parts.permissions,
             "    <uses-permission android:name=\"android.permission.CAMERA\" />\n    \
@@ -752,8 +759,8 @@ mod tests {
         let registry = std::fs::read_to_string(sources.join("NilkGeneratedPlugins.swift")).unwrap();
         assert!(registry.contains("[HapticsPlugin()]"), "{registry}");
 
-        // No plugins: an empty registry.
-        android(&[], &[], &java).unwrap();
+        // No plugins: an empty registry, and no AndroidX.
+        assert!(!android(&[], &[], &java).unwrap().use_androidx);
         let registry =
             std::fs::read_to_string(java.join("nilk_generated/NilkGeneratedPlugins.kt")).unwrap();
         assert!(registry.contains("listOf()"), "{registry}");

@@ -163,11 +163,20 @@ StyleSheet! {
 The full list of properties is on the [Styling](/docs/styling#stylesheet)
 page. Differences:
 
-- One `Style` per element, not arrays (`style={[a, b]}`).
-- No percentages, `position: absolute`, `flexWrap` or shadows. Use the
-  Flutter-style widgets for those: `Stack` and `Positioned`, `Wrap`,
-  `BoxDecoration`. They work in `rsx!` too:
-  `<Stack><Positioned top={8} right={8}>..</Positioned></Stack>`.
+- Style arrays work (`style={[sheet.card, sheet.active]}`), as do
+  `Style::merge` and conditional entries via
+  `[Some(sheet.card), active.then_some(sheet.active)]` or a tuple of up to six
+  styles `(sheet.card, active.then_some(sheet.active))` (use an array or `Vec`
+  for more than six).
+- Merging follows CSS order rather than Yoga's specificity rule: a later
+  shorthand (`padding`, `padding_horizontal`, `padding_vertical`, `margin*`,
+  `border_radius`, `border_width`, `border_color`) overrides earlier
+  per-side or per-corner fields (`[Style::new().padding_left(10),
+  Style::new().padding(20)]` gives left padding `20`, whereas React Native
+  keeps `10`). Reverse the order to let the specific side win.
+- Percentage sizes use `pct(50)` (or `Dimension::percent(50)`) instead of
+  `"50%"` strings on `width`, `height`, `min_*`, `max_*`, `top`/`left`/
+  `right`/`bottom`, and `flex_basis`.
 
 ## Pressable
 

@@ -413,6 +413,8 @@ fn generate(project: &Project, sdk: &Sdk, runtime: &Path, out: &Path) -> Result<
     vars.push(("app_name", app_name.as_str()));
     vars.push(("version", version.as_str()));
     vars.push(("dependencies", parts.dependencies.as_str()));
+    let use_androidx = parts.use_androidx.to_string();
+    vars.push(("use_androidx", use_androidx.as_str()));
     vars.push(("permissions", parts.permissions.as_str()));
     vars.push(("application", parts.application.as_str()));
     vars.push(("queries", parts.queries.as_str()));
@@ -424,7 +426,10 @@ fn generate(project: &Project, sdk: &Sdk, runtime: &Path, out: &Path) -> Result<
         // Only these have placeholders.
         if matches!(
             *path,
-            "app/build.gradle.kts" | "settings.gradle.kts" | "app/src/main/AndroidManifest.xml"
+            "app/build.gradle.kts"
+                | "settings.gradle.kts"
+                | "gradle.properties"
+                | "app/src/main/AndroidManifest.xml"
         ) {
             files::write(&dest, files::render(std::str::from_utf8(bytes)?, &vars))?;
         } else {

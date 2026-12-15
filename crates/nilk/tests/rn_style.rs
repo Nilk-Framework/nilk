@@ -4,7 +4,7 @@
 //! (360x640 window; text is 8 per character and 20 per line).
 
 use nilk::prelude::*;
-use nilk::{Rect, StyleProp};
+use nilk::{Rect, Sides, StyleProp};
 use nilk_test::TestApp;
 
 fn frame_of_text(app: &TestApp, text: &str) -> Rect {
@@ -537,5 +537,650 @@ fn shader_mask_and_color_filtered_send_their_style_and_unset_ones_flatten() {
             <ShaderMask gradient={g}><Text>"a"</Text></ShaderMask>
         }),
         ops(ShaderMask::new().gradient(fade).child(Text::new("a"))),
+    );
+}
+
+#[test]
+fn sides_merge_respects_shorthand_overrides_and_is_associative() {
+    let base = Sides {
+        all: Some(16.0),
+        ..Sides::default()
+    };
+    let top_only = Sides {
+        top: Some(4.0),
+        ..Sides::default()
+    };
+    assert_eq!(
+        base.merge(top_only).insets(),
+        EdgeInsets::only(16, 4, 16, 16)
+    );
+
+    // Later shorthand overrides earlier more-specific sides.
+    let top20 = Sides {
+        top: Some(20.0),
+        ..Sides::default()
+    };
+    let all8 = Sides {
+        all: Some(8.0),
+        ..Sides::default()
+    };
+    assert_eq!(top20.merge(all8).insets(), EdgeInsets::all(8));
+
+    // Later shorthand keeps its own more-specific side overrides.
+    let all8_top2 = Sides {
+        all: Some(8.0),
+        top: Some(2.0),
+        ..Sides::default()
+    };
+    assert_eq!(
+        top20.merge(all8_top2).insets(),
+        EdgeInsets::only(8, 2, 8, 8)
+    );
+
+    // Axis shorthand clears only its own axis from `self`.
+    let top20_left10 = Sides {
+        left: Some(10.0),
+        top: Some(20.0),
+        ..Sides::default()
+    };
+    let vert4 = Sides {
+        vertical: Some(4.0),
+        ..Sides::default()
+    };
+    assert_eq!(
+        top20_left10.merge(vert4).insets(),
+        EdgeInsets::only(10, 4, 0, 4)
+    );
+    let horiz6 = Sides {
+        horizontal: Some(6.0),
+        ..Sides::default()
+    };
+    assert_eq!(
+        base.merge(top20).merge(horiz6).insets(),
+        EdgeInsets::only(6, 20, 6, 16)
+    );
+
+    // Associativity across shorthand / axis / side combinations.
+    let cases = [
+        (base, top20, vert4),
+        (top20_left10, all8, horiz6),
+        (base, top_only, all8),
+        (all8, top_only, vert4),
+    ];
+    for (a, b, c) in cases {
+        assert_eq!(
+            a.merge(b).merge(c).insets(),
+            a.merge(b.merge(c)).insets(),
+            "{a:?} / {b:?} / {c:?}"
+        );
+    }
+}
+
+#[test]
+fn style_merge_overrides_fields_and_border_shorthands() {
+    let base = Style::new()
+        .gap(8)
+        .padding(16)
+        .background_color(Colors::WHITE)
+        .border_top_left_radius(12)
+        .border_top_width(3)
+        .border_top_color(Colors::RED)
+        .font_size(18)
+        .color(Colors::BLACK);
+    let override_s = Style::new()
+        .padding_top(4)
+        .background_color(Colors::BLUE)
+        .border_radius(6)
+        .border_width(1)
+        .border_color(Colors::GREEN)
+        .color(Colors::WHITE);
+
+    let merged = base.merge(override_s);
+    assert_eq!(merged.gap, Some(8.0));
+    assert_eq!(merged.padding.insets(), EdgeInsets::only(16, 4, 16, 16));
+    assert_eq!(merged.background_color, Some(Colors::BLUE));
+    assert_eq!(merged.border_radius, Some(6.0));
+    assert_eq!(merged.border_top_left_radius, None);
+    assert_eq!(merged.border_width, Some(1.0));
+    assert_eq!(merged.border_top_width, None);
+    assert_eq!(merged.border_color, Some(Colors::GREEN));
+    assert_eq!(merged.border_top_color, None);
+    assert_eq!(merged.font_size, Some(18.0));
+    assert_eq!(merged.color, Some(Colors::WHITE));
+
+    // A later specific corner/side keeps the earlier shorthand on other sides.
+    let corner_override = Style::new()
+        .border_radius(8)
+        .merge(Style::new().border_top_left_radius(0));
+    assert_eq!(
+        ops(View::new()
+            .style(corner_override)
+            .children([Text::new("x")])),
+        ops(View::new()
+            .style(Style::new().border_radius(8).border_top_left_radius(0))
+            .children([Text::new("x")])),
+    );
+}
+
+#[test]
+fn view_style_accepts_arrays_slices_vecs_options_and_tuples_in_all_syntaxes() {
+    StyleSheet! {
+        sheet {
+            card: { padding: 12, gap: 6, background_color: Colors::WHITE, border_radius: 8 },
+            active: { padding_top: 4, background_color: Colors::INDIGO, opacity: 0.9 },
+            unused: { background_color: Colors::RED },
+        }
+    }
+
+    let expected = ops(View::new()
+        .style(
+            Style::new()
+                .padding(12)
+                .padding_top(4)
+                .gap(6)
+                .background_color(Colors::INDIGO)
+                .border_radius(8)
+                .opacity(0.9),
+        )
+        .children([Text::new("ok")]));
+
+    // Builder: merge, array, slice, Vec, Option array, tuple, FromIterator.
+    assert_eq!(
+        ops(View::new()
+            .style(sheet.card.merge(sheet.active))
+            .children([Text::new("ok")])),
+        expected,
+    );
+    assert_eq!(
+        ops(View::new()
+            .style([sheet.card, sheet.active])
+            .children([Text::new("ok")])),
+        expected,
+    );
+    let list = vec![sheet.card, sheet.active];
+    assert_eq!(
+        ops(View::new()
+            .style(list.as_slice())
+            .children([Text::new("ok")])),
+        expected,
+    );
+    assert_eq!(
+        ops(View::new().style(list).children([Text::new("ok")])),
+        expected,
+    );
+    let is_active = true;
+    let is_error = false;
+    assert_eq!(
+        ops(View::new()
+            .style([
+                Some(sheet.card),
+                is_active.then_some(sheet.active),
+                is_error.then_some(sheet.unused),
+            ])
+            .children([Text::new("ok")])),
+        expected,
+    );
+    assert_eq!(
+        ops(View::new()
+            .style((
+                sheet.card,
+                is_active.then_some(sheet.active),
+                is_error.then_some(sheet.unused),
+            ))
+            .children([Text::new("ok")])),
+        expected,
+    );
+    let collected: Style = [
+        Some(sheet.card),
+        is_active.then_some(sheet.active),
+        is_error.then_some(sheet.unused),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        ops(View::new().style(collected).children([Text::new("ok")])),
+        expected,
+    );
+
+    // ui! and rsx! emit identical ops.
+    assert_eq!(
+        ops(ui! {
+            View(
+                style: [Some(sheet.card), is_active.then_some(sheet.active)],
+                children: [Text("ok")],
+            )
+        }),
+        expected,
+    );
+    assert_eq!(
+        ops(rsx! {
+            <View style={[sheet.card, sheet.active]}>
+                <Text>"ok"</Text>
+            </View>
+        }),
+        expected,
+    );
+    assert_eq!(
+        ops(rsx! {
+            <View style={(sheet.card, is_active.then_some(sheet.active), is_error.then_some(sheet.unused))}>
+                <Text>"ok"</Text>
+            </View>
+        }),
+        expected,
+    );
+
+    // Option::None leaves the view unstyled.
+    let none: Option<Style> = None;
+    assert_eq!(
+        ops(View::new().style(none).children([Text::new("ok")])),
+        ops(View::new().children([Text::new("ok")])),
+    );
+}
+
+#[test]
+fn text_and_text_input_style_merge_arrays_options_and_edge_cases() {
+    StyleSheet! {
+        sheet {
+            base: {
+                font_size: 18,
+                color: Colors::BLACK,
+                line_height: 28,
+                text_transform: TextTransform::Uppercase,
+            },
+            override_s: {
+                font_size: 20,
+                color: Colors::BLUE,
+                font_weight: FontWeight::BOLD,
+                text_transform: TextTransform::None,
+            },
+            capitalize: {
+                text_transform: TextTransform::Capitalize,
+            },
+        }
+    }
+
+    // Merging resolves `line_height` against the final `font_size` (28 / 20 = 1.4)
+    // and applies only the final `text_transform` (None keeps original casing).
+    let expected = ops(Text::new("hello world").style(
+        TextStyle::new()
+            .font_size(20)
+            .color(Colors::BLUE)
+            .font_weight(FontWeight::BOLD)
+            .height(28.0 / 20.0),
+    ));
+    assert_eq!(
+        ops(Text::new("hello world").style([sheet.base, sheet.override_s])),
+        expected,
+    );
+    assert_eq!(
+        ops(ui! { Text("hello world", style: [sheet.base, sheet.override_s]) }),
+        expected,
+    );
+    assert_eq!(
+        ops(rsx! { <Text style={[sheet.base, sheet.override_s]}>"hello world"</Text> }),
+        expected,
+    );
+    let done = true;
+    assert_eq!(
+        ops(rsx! {
+            <Text style={(sheet.base, done.then_some(sheet.override_s))}>"hello world"</Text>
+        }),
+        expected,
+    );
+
+    // Later `Capitalize` overrides earlier `Uppercase` without uppercasing first.
+    {
+        let cap_app = TestApp::new(rsx! {
+            <Text style={[sheet.base, sheet.capitalize]}>"hello world"</Text>
+        });
+        assert!(
+            cap_app.tree().contains("\"Hello World\""),
+            "{}",
+            cap_app.tree()
+        );
+    }
+
+    // Arrays of `TextStyle` and mixed `(Style, TextStyle)` tuples work too.
+    assert_eq!(
+        ops(Text::new("hi").style([
+            TextStyle::new().font_size(20),
+            TextStyle::new().color(Colors::RED),
+        ])),
+        ops(Text::new("hi").style(TextStyle::new().font_size(20).color(Colors::RED))),
+    );
+    assert_eq!(
+        ops(Text::new("hi").style((
+            Style::new().font_size(20).color(Colors::BLACK),
+            TextStyle::new().color(Colors::RED),
+        ))),
+        ops(Text::new("hi").style(TextStyle::new().font_size(20).color(Colors::RED))),
+    );
+
+    // `TextInput` and `TextField` share `TextStyleSource`.
+    assert_eq!(
+        ops(rsx! {
+            <TextInput
+                value="abc"
+                style={[sheet.base, sheet.override_s]}
+            />
+        }),
+        ops(TextField::new().value("abc").style(
+            TextStyle::new()
+                .font_size(20)
+                .color(Colors::BLUE)
+                .font_weight(FontWeight::BOLD),
+        )),
+    );
+}
+
+#[test]
+fn shorthand_merge_follows_css_order_unlike_react_native() {
+    // Padding: unlike React Native / Yoga (where paddingLeft: 10 beats a
+    // later padding: 20), Nilk follows CSS order so the later shorthand wins.
+    let left10 = Style::new().padding_left(10);
+    let pad20 = Style::new().padding(20);
+    assert_eq!(left10.merge(pad20).padding.insets(), EdgeInsets::all(20));
+    assert_eq!(
+        pad20.merge(left10).padding.insets(),
+        EdgeInsets::only(10, 20, 20, 20)
+    );
+    assert_eq!(
+        ops(View::new()
+            .style([left10, pad20])
+            .children([Text::new("x")])),
+        ops(View::new().style(pad20).children([Text::new("x")])),
+    );
+    assert_eq!(
+        ops(View::new()
+            .style([pad20, left10])
+            .children([Text::new("x")])),
+        ops(View::new()
+            .style(Style::new().padding(20).padding_left(10))
+            .children([Text::new("x")])),
+    );
+
+    // Margin: same CSS order rule.
+    let top5 = Style::new().margin_top(5);
+    let margin12 = Style::new().margin(12);
+    assert_eq!(top5.merge(margin12).margin.insets(), EdgeInsets::all(12));
+    assert_eq!(
+        margin12.merge(top5).margin.insets(),
+        EdgeInsets::only(12, 5, 12, 12)
+    );
+
+    // Border radius: later `border_radius` clears an earlier per-corner radius;
+    // reversing lets the specific corner win.
+    let tl16 = Style::new().border_top_left_radius(16);
+    let rad4 = Style::new().border_radius(4);
+    assert_eq!(
+        ops(View::new().style([tl16, rad4]).children([Text::new("x")])),
+        ops(View::new().style(rad4).children([Text::new("x")])),
+    );
+    assert_eq!(
+        ops(View::new().style([rad4, tl16]).children([Text::new("x")])),
+        ops(View::new()
+            .style(Style::new().border_radius(4).border_top_left_radius(16))
+            .children([Text::new("x")])),
+    );
+
+    // Border width and color: later shorthand overrides earlier per-side
+    // values; reversing keeps the per-side override.
+    let left_bw = Style::new()
+        .border_left_width(6)
+        .border_left_color(Colors::RED);
+    let uniform_b = Style::new().border_width(2).border_color(Colors::BLUE);
+    assert_eq!(
+        ops(View::new()
+            .style([left_bw, uniform_b])
+            .children([Text::new("x")])),
+        ops(View::new().style(uniform_b).children([Text::new("x")])),
+    );
+    assert_eq!(
+        ops(View::new()
+            .style([uniform_b, left_bw])
+            .children([Text::new("x")])),
+        ops(View::new()
+            .style(
+                Style::new()
+                    .border_width(2)
+                    .border_color(Colors::BLUE)
+                    .border_left_width(6)
+                    .border_left_color(Colors::RED),
+            )
+            .children([Text::new("x")])),
+    );
+}
+
+#[test]
+fn chained_style_calls_combine_on_text_and_fields() {
+    // Calling `.style()` twice on `Text` merges instead of replacing: fields
+    // set by the first call stay wherever the second leaves them unset.
+    assert_eq!(
+        ops(Text::new("hi")
+            .style(TextStyle::new().font_size(20).color(Colors::BLUE))
+            .style(
+                TextStyle::new()
+                    .color(Colors::RED)
+                    .font_weight(FontWeight::BOLD)
+            )),
+        ops(Text::new("hi").style(
+            TextStyle::new()
+                .font_size(20)
+                .color(Colors::RED)
+                .font_weight(FontWeight::BOLD)
+        )),
+    );
+    // `line_height` in a second `.style()` resolves against the earlier `font_size`.
+    assert_eq!(
+        ops(Text::new("hi")
+            .style(TextStyle::new().font_size(20))
+            .style(Style::new().line_height(30).color(Colors::GREEN))),
+        ops(Text::new("hi").style(
+            TextStyle::new()
+                .font_size(20)
+                .height(1.5)
+                .color(Colors::GREEN)
+        )),
+    );
+
+    // `TextField` and `TextInput` combine chained `.style()` calls the same way.
+    assert_eq!(
+        ops(TextField::new()
+            .value("abc")
+            .style(TextStyle::new().font_size(18).color(Colors::BLACK))
+            .style(
+                TextStyle::new()
+                    .color(Colors::BLUE)
+                    .font_weight(FontWeight::BOLD)
+            )),
+        ops(TextField::new().value("abc").style(
+            TextStyle::new()
+                .font_size(18)
+                .color(Colors::BLUE)
+                .font_weight(FontWeight::BOLD)
+        )),
+    );
+    let (mut chained_ops, chained_tree) = ops(TextInput::new()
+        .value("abc")
+        .style(Style::new().font_size(18).letter_spacing(1))
+        .style(Style::new().color(Colors::RED)));
+    let (mut combined_ops, combined_tree) = ops(TextInput::new().value("abc").style(
+        Style::new()
+            .font_size(18)
+            .letter_spacing(1)
+            .color(Colors::RED),
+    ));
+    chained_ops.sort();
+    combined_ops.sort();
+    assert_eq!(chained_ops, combined_ops);
+    assert_eq!(chained_tree, combined_tree);
+}
+
+#[test]
+fn percentage_sizing_works_for_size_limits_insets_and_flex_basis() {
+    // width & height as percentages of a 200x100 parent (builder, ui!, rsx!).
+    let builder_app = TestApp::new(
+        Container::new()
+            .width(200)
+            .height(100)
+            .alignment(Alignment::TOP_LEFT)
+            .child(
+                Container::new()
+                    .width(pct(50))
+                    .height(pct(25))
+                    .color(Colors::RED)
+                    .child(Text::new("a")),
+            ),
+    );
+    let red = builder_app
+        .backend
+        .find_styled(&StyleProp::Background(Colors::RED))
+        .expect("red box");
+    assert_eq!(
+        builder_app.frame(red),
+        Rect::new(0.0, 0.0, 100.0, 25.0),
+        "{}",
+        builder_app.tree()
+    );
+    drop(builder_app);
+
+    StyleSheet! {
+        sheet {
+            parent: { width: 200, height: 100, align_items: AlignItems::Start },
+            half: { width: pct(50), height: pct(25), background_color: Colors::BLUE },
+        }
+    }
+    let rsx_app = TestApp::new(rsx! {
+        <View style={sheet.parent}>
+            <View style={sheet.half}><Text>"a"</Text></View>
+        </View>
+    });
+    let blue = rsx_app
+        .backend
+        .find_styled(&StyleProp::Decoration(
+            BoxDecoration::new().color(Colors::BLUE),
+        ))
+        .expect("blue view");
+    assert_eq!(
+        rsx_app.frame(blue),
+        Rect::new(0.0, 0.0, 100.0, 25.0),
+        "{}",
+        rsx_app.tree()
+    );
+    drop(rsx_app);
+
+    let ui_app = TestApp::new(ui! {
+        Container(
+            width: 200,
+            height: 100,
+            alignment: Alignment::TOP_LEFT,
+            child: SizedBox(width: Dimension::percent(50), height: pct(25), child: Text("a")),
+        )
+    });
+    assert_eq!(
+        frame_of_text(&ui_app, "a"),
+        Rect::new(0.0, 0.0, 100.0, 25.0),
+        "{}",
+        ui_app.tree()
+    );
+    drop(ui_app);
+
+    // min_width / max_width percentages.
+    let limits_app = TestApp::new(
+        View::new()
+            .style(Style::new().width(200).align_items(AlignItems::Start))
+            .children([
+                View::new()
+                    .style(
+                        Style::new()
+                            .min_width(pct(50))
+                            .background_color(Colors::RED),
+                    )
+                    .children([Text::new("a")]),
+                View::new()
+                    .style(
+                        Style::new()
+                            .max_width(pct(50))
+                            .width(180)
+                            .background_color(Colors::BLUE),
+                    )
+                    .children([Text::new("b")]),
+            ]),
+    );
+    let min_box = limits_app
+        .backend
+        .find_styled(&StyleProp::Decoration(
+            BoxDecoration::new().color(Colors::RED),
+        ))
+        .expect("min box");
+    let max_box = limits_app
+        .backend
+        .find_styled(&StyleProp::Decoration(
+            BoxDecoration::new().color(Colors::BLUE),
+        ))
+        .expect("max box");
+    assert_eq!(
+        limits_app.frame(min_box).width,
+        100.0,
+        "{}",
+        limits_app.tree()
+    );
+    assert_eq!(
+        limits_app.frame(max_box).width,
+        100.0,
+        "{}",
+        limits_app.tree()
+    );
+    drop(limits_app);
+
+    // Percentage insets on Positioned and Position::Absolute.
+    let pos_app = TestApp::new(Container::new().width(200).height(100).child(
+        Stack::new().children(widgets![
+                Positioned::new()
+                    .left(pct(10))
+                    .top(pct(25))
+                    .child(Text::new("p")),
+            ]),
+    ));
+    let p = frame_of_text(&pos_app, "p");
+    assert_eq!((p.x, p.y), (20.0, 25.0), "{}", pos_app.tree());
+    drop(pos_app);
+
+    // Percentage flex_basis inside a 200-wide Row.
+    let basis_app = TestApp::new(
+        View::new()
+            .style(Style::new().flex_direction(FlexDirection::Row).width(200))
+            .children([View::new()
+                .style(
+                    Style::new()
+                        .flex_basis(pct(40))
+                        .background_color(Colors::GREEN),
+                )
+                .children([Text::new("a")])]),
+    );
+    let green = basis_app
+        .backend
+        .find_styled(&StyleProp::Decoration(
+            BoxDecoration::new().color(Colors::GREEN),
+        ))
+        .expect("green view");
+    assert_eq!(basis_app.frame(green).width, 80.0, "{}", basis_app.tree());
+    drop(basis_app);
+
+    // Percentage height inside an unbounded SingleChildScrollView falls back
+    // to content height rather than collapsing or producing NaN.
+    let scroll_app = TestApp::new(
+        SingleChildScrollView::new().child(
+            Container::new()
+                .height(pct(50))
+                .color(Colors::RED)
+                .child(Text::new("scroll")),
+        ),
+    );
+    let s = frame_of_text(&scroll_app, "scroll");
+    assert!(
+        s.height >= 20.0 && s.height.is_finite(),
+        "{}",
+        scroll_app.tree()
     );
 }

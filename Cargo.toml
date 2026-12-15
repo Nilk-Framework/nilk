@@ -31,9 +31,11 @@ members = [
     "plugins/url-launcher",
     "plugins/permissions",
     "plugins/secure-storage",
+    "plugins/local-auth",
     "plugins/image-picker",
     "plugins/notifications",
     "plugins/toast",
+    "plugins/alert",
     "plugins/share",
     "plugins/http",
     "plugins/web3",
@@ -73,9 +75,9 @@ nilk-haptics = { path = "plugins/haptics", version = "0.0.14" }
 nilk-url-launcher = { path = "plugins/url-launcher", version = "0.0.14" }
 nilk-permissions = { path = "plugins/permissions", version = "0.0.14" }
 nilk-secure-storage = { path = "plugins/secure-storage", version = "0.0.14" }
+nilk-local-auth = { path = "plugins/local-auth", version = "0.0.14" }
 nilk-image-picker = { path = "plugins/image-picker", version = "0.0.14" }
 nilk-notifications = { path = "plugins/notifications", version = "0.0.14" }
-nilk-toast = { path = "plugins/toast", version = "0.0.14" }
 nilk-share = { path = "plugins/share", version = "0.0.14" }
 nilk-web3 = { path = "plugins/web3", version = "0.0.14" }
 

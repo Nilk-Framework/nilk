@@ -22,6 +22,7 @@ nilk-url-launcher.workspace = true
 nilk-share.workspace = true
 nilk-permissions.workspace = true
 nilk-secure-storage.workspace = true
+nilk-local-auth.workspace = true
 nilk-image-picker.workspace = true
 nilk-notifications.workspace = true
 

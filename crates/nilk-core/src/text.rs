@@ -183,6 +183,8 @@ pub struct TextStyle {
     pub decoration: Option<TextDecoration>,
     /// A font family name; the system font when unset or unknown.
     pub font_family: Option<String>,
+    /// Fallback families tried in order after `font_family`.
+    pub font_family_fallback: Vec<String>,
     /// Extra space after each space character, in logical pixels.
     pub word_spacing: Option<f32>,
     /// The decoration's color; the text's color when unset.
@@ -242,6 +244,21 @@ impl TextStyle {
         self
     }
 
+    /// Set fallback font families tried in order when `font_family` is
+    /// unavailable. Accepts any iterable of `Into<String>`.
+    ///
+    /// ```ignore
+    /// TextStyle::new().font_family_fallback(["JetBrains Mono", "monospace"])
+    /// ```
+    pub fn font_family_fallback<I, S>(mut self, families: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.font_family_fallback = families.into_iter().map(Into::into).collect();
+        self
+    }
+
     pub fn word_spacing(mut self, spacing: impl IntoDp) -> Self {
         self.word_spacing = Some(spacing.into_dp());
         self
@@ -294,6 +311,11 @@ impl TextStyle {
                 .font_family
                 .clone()
                 .or_else(|| self.font_family.clone()),
+            font_family_fallback: if other.font_family_fallback.is_empty() {
+                self.font_family_fallback.clone()
+            } else {
+                other.font_family_fallback.clone()
+            },
             word_spacing: other.word_spacing.or(self.word_spacing),
             decoration_color: other.decoration_color.or(self.decoration_color),
             decoration_style: other.decoration_style.or(self.decoration_style),
@@ -323,6 +345,7 @@ impl Hash for TextStyle {
         bits(self.height).hash(h);
         self.decoration.hash(h);
         self.font_family.hash(h);
+        self.font_family_fallback.hash(h);
         bits(self.word_spacing).hash(h);
         self.decoration_color.hash(h);
         self.decoration_style.hash(h);
@@ -376,6 +399,9 @@ impl fmt::Display for TextStyle {
         }
         if let Some(family) = &self.font_family {
             parts.push(format!("family={family:?}"));
+        }
+        if !self.font_family_fallback.is_empty() {
+            parts.push(format!("fallback={:?}", self.font_family_fallback));
         }
         if let Some(s) = self.word_spacing {
             parts.push(format!("word_spacing={s}"));

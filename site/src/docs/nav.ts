@@ -45,6 +45,7 @@ export const SECTIONS: DocSection[] = [
       { slug: "plugins/writing", title: "Writing a plugin", description: "Channels, Kotlin and Swift code, events, the manifest and tests." },
       { slug: "plugins/storage", title: "Storage", description: "nilk-storage: key-value storage of any serde value." },
       { slug: "plugins/secure-storage", title: "Secure storage", description: "nilk-secure-storage: secrets in the Android Keystore and the iOS Keychain." },
+      { slug: "plugins/local-auth", title: "Local auth", description: "nilk-local-auth: fingerprint, Face ID and the device PIN or passcode." },
       { slug: "plugins/http", title: "HTTP", description: "nilk-http: HTTP requests with JSON, in pure Rust." },
       { slug: "nilk-mcp", title: "MCP client", description: "nilk-mcp: connect to any MCP server, list and call tools, read resources and prompts." },
       { slug: "plugins/permissions", title: "Permissions", description: "nilk-permissions: check and request runtime permissions." },

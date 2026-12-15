@@ -657,11 +657,11 @@ fn render_screen_host<R: Clone + 'static>(p: HostProps<R>) -> Widget {
         // platform puts it (the window's, on Android).
         el.set_prop("presented", PropValue::Bool(true));
         let window = hooks::use_window().size;
-        el.layout.width = Some(window.width);
-        el.layout.height = Some(window.height);
+        el.layout.width = Some(crate::layout::Dimension::Dp(window.width));
+        el.layout.height = Some(crate::layout::Dimension::Dp(window.height));
         el.layout.position = Some(crate::layout::Insets {
-            left: Some(0.0),
-            top: Some(0.0),
+            left: Some(crate::layout::Dimension::Dp(0.0)),
+            top: Some(crate::layout::Dimension::Dp(0.0)),
             right: None,
             bottom: None,
         });

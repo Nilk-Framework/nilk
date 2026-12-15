@@ -201,13 +201,36 @@ The properties a `Style` has:
 `MainAxisAlignment` and `CrossAxisAlignment`, so they take the same values.
 A `Style` can also be built with setters: `Style::new().padding(16).gap(12)`.
 
+Styles can be merged with `styles.card.merge(styles.active)` or passed as an
+array, slice, `Vec`, `Option`, or tuple of up to six styles (later entries
+override earlier ones; use an array or `Vec` for more than six):
+
+```rust
+rsx! {
+    <View style={[styles.card, styles.active]}>
+        <Text style={(styles.heading, muted.then_some(styles.muted))}>"Today"</Text>
+    </View>
+}
+```
+
 Hot reload updates a changed `StyleSheet!` in the running app, and every
 component keeps its state (see [Hot reload](/docs/hot-reload)).
 
 Differences from React Native:
 
-- An element takes one `Style`, not an array (`style={[a, b]}`).
-- There are no percentages yet.
+- Rust arrays are homogeneous, so mix a `Style` with an `Option<Style>` using
+  either `[Some(a), cond.then_some(b)]` or a tuple `(a, cond.then_some(b))`.
+- Merging follows CSS order: a later shorthand (`padding`, `padding_horizontal`,
+  `padding_vertical`, `margin*`, `border_radius`, `border_width`,
+  `border_color`) overrides earlier more-specific sides or corners (for example,
+  `[Style::new().padding_left(10), Style::new().padding(20)]` resolves left
+  padding to `20`, whereas React Native / Yoga always prefers the specific side
+  regardless of order). Within a single `Style`, the more specific field still
+  wins.
+- Percentage sizing uses `pct(50)` (or `Dimension::percent(50)`) on `width`,
+  `height`, `min_*`, `max_*`, `top`/`left`/`right`/`bottom`, and `flex_basis`
+  (and on `Container`, `SizedBox`, `Positioned`, and `Image`). Plain numbers
+  remain logical pixels.
 - `shadow_*` draws on Android too (React Native draws it only on iOS),
   and `elevation` draws on iOS too.
 

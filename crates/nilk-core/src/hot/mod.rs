@@ -1004,8 +1004,8 @@ mod builtins {
     hot_builder!(Fragment {} widgets: children many);
     hot_builder!(View { style: Style } widgets: children many);
     hot_builder!(Container {
-        width: f32,
-        height: f32,
+        width: Dimension,
+        height: Dimension,
         color: Color,
         padding: EdgeInsets,
         margin: EdgeInsets,
@@ -1031,8 +1031,8 @@ mod builtins {
         margin_top: f32,
         margin_right: f32,
         margin_bottom: f32,
-        width: f32,
-        height: f32,
+        width: Dimension,
+        height: Dimension,
         flex: f32,
         background_color: Color,
         border_radius: f32,
@@ -1044,19 +1044,19 @@ mod builtins {
         font_weight: FontWeight,
         text_align: TextAlign,
         position: Position,
-        top: f32,
-        left: f32,
-        right: f32,
-        bottom: f32,
+        top: Dimension,
+        left: Dimension,
+        right: Dimension,
+        bottom: Dimension,
         flex_wrap: FlexWrap,
         align_self: AlignSelf,
         flex_grow: f32,
         flex_shrink: f32,
-        flex_basis: f32,
-        min_width: f32,
-        max_width: f32,
-        min_height: f32,
-        max_height: f32,
+        flex_basis: Dimension,
+        min_width: Dimension,
+        max_width: Dimension,
+        min_height: Dimension,
+        max_height: Dimension,
         aspect_ratio: f32,
         overflow: Overflow,
         border_top_left_radius: f32,
@@ -1091,12 +1091,12 @@ mod builtins {
         text_shadow_radius: f32,
         max_font_size_multiplier: f32,
     });
-    hot_builder!(SizedBox { width: f32, height: f32 } widgets: child single);
+    hot_builder!(SizedBox { width: Dimension, height: Dimension } widgets: child single);
     hot_builder!(Center {} widgets: child single);
     hot_builder!(Expanded { flex: f32 } widgets: child single);
     hot_builder!(Flexible { flex: f32 } widgets: child single);
     hot_builder!(Spacer { flex: f32 });
-    hot_builder!(Positioned { left: f32, top: f32, right: f32, bottom: f32, width: f32, height: f32 } widgets: child single);
+    hot_builder!(Positioned { left: Dimension, top: Dimension, right: Dimension, bottom: Dimension, width: Dimension, height: Dimension } widgets: child single);
     hot_builder!(ClipRRect {} widgets: child single);
     hot_builder!(ClipOval {} widgets: child single);
     hot_builder!(ClipPath { path: ShapePath } widgets: child single);
@@ -1125,8 +1125,8 @@ mod builtins {
         number_of_lines: u32
     });
     hot_builder!(Image {
-        width: f32,
-        height: f32,
+        width: Dimension,
+        height: Dimension,
         fit: BoxFit,
         resize_mode: ResizeMode,
         color: Color,

@@ -1,0 +1,36 @@
+[package]
+name = "nilk-local-auth"
+description = "Local authentication for Nilk apps: fingerprint, Face ID and the device PIN or passcode."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords = ["mobile", "biometrics", "face-id", "nilk", "plugin"]
+categories = ["gui", "authentication"]
+readme = "README.md"
+
+[dependencies]
+nilk.workspace = true
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+nilk-test.workspace = true
+
+[package.metadata.nilk.plugin.android]
+class = "dev.nilk.plugins.localauth.LocalAuthPlugin"
+# Normal permissions: granted at install, never asked for.
+permissions = [
+    "android.permission.USE_BIOMETRIC",
+    # Android 9's FingerprintManager, to tell whether a finger is enrolled.
+    "android.permission.USE_FINGERPRINT",
+]
+
+[package.metadata.nilk.plugin.ios]
+class = "NilkLocalAuthPlugin"
+frameworks = ["LocalAuthentication"]
+
+# The app's own NSFaceIDUsageDescription (`[ios] info` in Nilk.toml) wins.
+[package.metadata.nilk.plugin.ios.info]
+NSFaceIDUsageDescription = "Confirms it's you"

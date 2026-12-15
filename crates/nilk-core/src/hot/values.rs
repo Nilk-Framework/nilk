@@ -137,9 +137,36 @@ value_types!(
     ColorFilter,
     TextInputType,
     TextInputAction,
-    Style,
     InputDecoration,
 );
+
+/// A [`Style`], or an array of them merged left to right.
+impl HotArg for Style {
+    fn from_arg(lit: &Lit) -> Result<Self, EvalError> {
+        if let Lit::Expr(Expr::Array(items)) = lit {
+            return items.iter().try_fold(Style::new(), |acc, item| {
+                Ok(acc.merge(Style::from_arg(item)?))
+            });
+        }
+        eval(lit)?
+            .downcast::<Style>()
+            .map(|b| *b)
+            .map_err(|_| EvalError::Invalid("expected a Style".into()))
+    }
+}
+
+/// A [`Dimension`], or a plain number literal (as logical pixels).
+impl HotArg for Dimension {
+    fn from_arg(lit: &Lit) -> Result<Self, EvalError> {
+        if let Some(dp) = f32::from_lit(lit) {
+            return Ok(Dimension::Dp(dp));
+        }
+        eval(lit)?
+            .downcast::<Dimension>()
+            .map(|b| *b)
+            .map_err(|_| EvalError::Invalid("expected a Dimension or number".into()))
+    }
+}
 
 /// Any of the three gradients.
 impl HotArg for Gradient {
@@ -227,6 +254,18 @@ fn registry() -> &'static Registry {
     REGISTRY.get_or_init(|| {
         let mut r = Registry::default();
         register_types(&mut r);
+        r.types.insert(
+            TypeId::of::<Style>(),
+            ("Style", |a, b| {
+                a.downcast_ref::<Style>() == b.downcast_ref::<Style>()
+            }),
+        );
+        r.types.insert(
+            TypeId::of::<Dimension>(),
+            ("Dimension", |a, b| {
+                a.downcast_ref::<Dimension>() == b.downcast_ref::<Dimension>()
+            }),
+        );
         consts! { r;
             Colors: TRANSPARENT, BLACK, WHITE, RED, PINK, PURPLE, INDIGO, BLUE, CYAN, TEAL,
                 GREEN, LIME, YELLOW, AMBER, ORANGE, BROWN, GREY;
@@ -299,6 +338,8 @@ fn registry() -> &'static Registry {
             "Alignment::new"(x: f32, y: f32) => Alignment::new(x, y);
             "Offset::new"(dx: f32, dy: f32) => Offset::new(dx, dy);
             "Style::new"() => Style::new();
+            "Dimension::dp"(v: f32) => Dimension::dp(v);
+            "Dimension::percent"(v: f32) => Dimension::percent(v);
             "ViewTransform::new"() => ViewTransform::new();
             "ShapePath::new"() => ShapePath::new();
             "ColorFilter::grayscale"() => ColorFilter::grayscale();
@@ -384,8 +425,8 @@ fn registry() -> &'static Registry {
                 margin_top(v: f32);
                 margin_right(v: f32);
                 margin_bottom(v: f32);
-                width(v: f32);
-                height(v: f32);
+                width(v: Dimension);
+                height(v: Dimension);
                 flex(v: f32);
                 background_color(v: Color);
                 border_radius(v: f32);
@@ -397,19 +438,19 @@ fn registry() -> &'static Registry {
                 font_weight(v: FontWeight);
                 text_align(v: TextAlign);
                 position(v: Position);
-                top(v: f32);
-                left(v: f32);
-                right(v: f32);
-                bottom(v: f32);
+                top(v: Dimension);
+                left(v: Dimension);
+                right(v: Dimension);
+                bottom(v: Dimension);
                 flex_wrap(v: FlexWrap);
                 align_self(v: AlignSelf);
                 flex_grow(v: f32);
                 flex_shrink(v: f32);
-                flex_basis(v: f32);
-                min_width(v: f32);
-                max_width(v: f32);
-                min_height(v: f32);
-                max_height(v: f32);
+                flex_basis(v: Dimension);
+                min_width(v: Dimension);
+                max_width(v: Dimension);
+                min_height(v: Dimension);
+                max_height(v: Dimension);
                 aspect_ratio(v: f32);
                 overflow(v: Overflow);
                 border_top_left_radius(v: f32);
@@ -443,6 +484,7 @@ fn registry() -> &'static Registry {
                 text_shadow_offset(v: Offset);
                 text_shadow_radius(v: f32);
                 max_font_size_multiplier(v: f32);
+                merge(v: Style);
             }
             TextShadow {
                 color(c: Color);
@@ -603,6 +645,39 @@ mod tests {
         assert_eq!(
             get::<Style>("Style::new().gap(4).font_weight(FontWeight::BOLD)"),
             Style::new().gap(4).font_weight(FontWeight::BOLD)
+        );
+        let merged = Lit::Expr(Expr::Method {
+            receiver: Box::new(v("Style::new().gap(4).padding(8)")),
+            name: "merge".into(),
+            args: vec![v("Style::new().padding_top(2).opacity(0.5)")],
+        });
+        assert_eq!(
+            *eval(&merged).unwrap().downcast::<Style>().unwrap(),
+            Style::new()
+                .gap(4)
+                .padding(8)
+                .merge(Style::new().padding_top(2).opacity(0.5))
+        );
+        let style_array = Lit::Expr(Expr::Array(vec![
+            v("Style::new().gap(4).padding(8)"),
+            v("Style::new().padding_top(2).opacity(0.5)"),
+        ]));
+        assert_eq!(
+            Style::from_arg(&style_array).unwrap(),
+            Style::new().gap(4).padding(8).padding_top(2).opacity(0.5)
+        );
+        assert_eq!(get::<Dimension>("Dimension::dp(16)"), Dimension::Dp(16.0));
+        assert_eq!(
+            get::<Dimension>("Dimension::percent(50)"),
+            Dimension::Percent(50.0)
+        );
+        assert_eq!(
+            Dimension::from_arg(&Lit::Int(12)).unwrap(),
+            Dimension::Dp(12.0)
+        );
+        assert_eq!(
+            Dimension::from_arg(&v("Dimension::percent(25)")).unwrap(),
+            Dimension::Percent(25.0)
         );
         let hex = Lit::Expr(Expr::Call {
             path: "Color::hex".into(),

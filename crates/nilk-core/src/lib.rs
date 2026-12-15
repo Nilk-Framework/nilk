@@ -60,9 +60,9 @@ pub use interactive::{
 };
 pub use keyboard::use_keyboard_inset;
 pub use layout::{
-    Alignment, Axis, BoxConstraints, CrossAxisAlignment, EdgeInsets, FlexFit, IntoDp,
-    MainAxisAlignment, MainAxisSize, Orientation, Rect, Size, StackFit, WrapAlignment,
-    WrapCrossAlignment,
+    Alignment, Axis, BoxConstraints, CrossAxisAlignment, Dimension, EdgeInsets, FlexFit,
+    IntoDimension, IntoDp, MainAxisAlignment, MainAxisSize, Orientation, Rect, Size, StackFit,
+    WrapAlignment, WrapCrossAlignment, pct,
 };
 pub use layout_widgets::{
     Align, AspectRatio, Center, ClipOval, ClipPath, ClipRRect, ColorFiltered, DecoratedBox,
@@ -79,8 +79,8 @@ pub use navigation::{
 };
 pub use reactive::{Memo, ScopeId, Signal, create_effect, on_cleanup, untrack};
 pub use rn::{
-    AlignItems, AlignSelf, FlatList, FlexDirection, FlexWrap, JustifyContent, Overflow, Position,
-    Sides, Style, TextInput, TextStyleSource, TextTransform, View,
+    AlignItems, AlignSelf, FlatList, FlexDirection, FlexWrap, IntoStyle, JustifyContent, Overflow,
+    Position, Sides, Style, TextInput, TextStyleSource, TextTransform, View,
 };
 pub use routing::{TabLayout, TabPage, TabRegistry, tab_screen};
 pub use scroll::{ListView, ScrollController, SingleChildScrollView, use_scroll_controller};

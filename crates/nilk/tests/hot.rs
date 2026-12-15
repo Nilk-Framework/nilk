@@ -74,6 +74,24 @@ fn Styled() -> Widget {
     }
 }
 
+StyleSheet! {
+    merged_sheet {
+        base_card: { padding: 8, background_color: Colors::WHITE },
+        accent_card: { padding_top: 4, background_color: Colors::BLUE },
+        base_text: { font_size: 16, color: Colors::BLACK },
+        accent_text: { color: Colors::WHITE },
+    }
+}
+
+#[component]
+fn MergedStyled() -> Widget {
+    rsx! {
+        <View style={[merged_sheet.base_card, merged_sheet.accent_card]}>
+            <Text style={[merged_sheet.base_text, merged_sheet.accent_text]}>"Merged"</Text>
+        </View>
+    }
+}
+
 /// Applies the patches that turn this file into `edited` (as `cargo nilk`
 /// would); `Err` if the edit needs a rebuild.
 fn edit(edited: &str) -> Result<(), String> {
@@ -369,4 +387,35 @@ fn inserting_a_widget_keeps_its_siblings() {
     );
     app.press_button("+1");
     assert!(app.tree().contains("Count: 2"), "{}", app.tree());
+}
+
+#[test]
+fn style_sheet_edits_update_merged_style_arrays() {
+    let mut app = TestApp::new(MergedStyled::new());
+    app.log();
+    apply(
+        &mut app,
+        &[
+            (
+                "accent_card: { padding_top: 4, background_color: Colors::BLUE }",
+                "accent_card: { padding_top: 12, background_color: Colors::GREEN }",
+            ),
+            (
+                "accent_text: { color: Colors::WHITE }",
+                "accent_text: { color: Colors::RED, font_weight: FontWeight::BOLD }",
+            ),
+        ],
+    );
+    let log = app.log();
+    assert!(
+        log.iter()
+            .any(|op| op.contains(&format!("decoration=color {}", Colors::GREEN))),
+        "{log:?}"
+    );
+    assert!(
+        log.iter().any(|op| op.contains("size=16")
+            && op.contains(&format!("color={}", Colors::RED))
+            && op.contains("w700")),
+        "{log:?}"
+    );
 }
