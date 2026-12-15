@@ -95,3 +95,58 @@ fn use_toast_hook_sends_message() {
         "expected toast in {sent:?}"
     );
 }
+
+#[component]
+fn UndoView() -> Widget {
+    let toast = nilk_toast::use_toast();
+    let undone = use_signal(|| 0);
+    ui! {
+        Column(children: [
+            Text(format!("undone {}", undone.get())),
+            Button(label: "Delete", on_pressed: move |_| {
+                toast.show(
+                    nilk_toast::Toast::new("Deleted")
+                        .action("Undo", move || undone.set(undone.get() + 1)),
+                );
+            }),
+        ])
+    }
+}
+
+#[test]
+fn tapped_action_runs_once_on_the_ui_thread() {
+    let native = MockPlatform::install();
+    native.on("nilk.toast", "show", |_: NativeToast| Ok(()));
+    let mut app = TestApp::with(|| ui! { UndoView() });
+    app.settle();
+    assert!(native.listening("nilk.toast", "action_tapped"));
+    app.press_button("Delete");
+    app.settle();
+    let id = native.args::<NativeToast>("nilk.toast", "show")[0]
+        .action_id
+        .unwrap();
+    native.emit("nilk.toast", "action_tapped", &id);
+    app.settle();
+    app.text_node("undone 1");
+    // A second tap on the same toast does nothing.
+    native.emit("nilk.toast", "action_tapped", &id);
+    app.settle();
+    app.text_node("undone 1");
+}
+
+#[test]
+fn dropped_action_never_runs() {
+    let native = MockPlatform::install();
+    native.on("nilk.toast", "show", |_: NativeToast| Ok(()));
+    let mut app = TestApp::with(|| ui! { UndoView() });
+    app.settle();
+    app.press_button("Delete");
+    app.settle();
+    let id = native.args::<NativeToast>("nilk.toast", "show")[0]
+        .action_id
+        .unwrap();
+    native.emit("nilk.toast", "action_dropped", &id);
+    native.emit("nilk.toast", "action_tapped", &id);
+    app.settle();
+    app.text_node("undone 0");
+}

@@ -26,18 +26,22 @@
 //!     .text_field("New name")
 //!     .action("Cancel", AlertStyle::Cancel)
 //!     .action("Rename", AlertStyle::Default)
-//!     .show()
+//!     .show_with_text()
 //!     .await;
 //! if let Some(r) = result {
 //!     if r.index == 1 { rename(r.text.unwrap_or_default()); }
 //! }
 //! ```
 //!
-//! Tapping outside the dialog, pressing Back (Android) or the system cancel
-//! gesture resolves to `None`. If the component that showed the alert
-//! unmounts before the user responds, the dialog is closed.
+//! Tapping outside the dialog or pressing Back (Android) resolves to `None`.
+//! An action sheet with no [`AlertStyle::Cancel`] action gets a Cancel
+//! button on iOS, which also resolves to `None`. On iOS an alert with a text
+//! field always shows as an alert, never a sheet.
 //!
-//! **Android**: `AlertDialog` (Material 3).
+//! **Android**: the platform `AlertDialog`, in the app's Material theme. An
+//! alert whose actions fit its three buttons (at most one Cancel and two
+//! others) uses them; any other alert, and every sheet, lists its actions.
+//! A sheet sits at the bottom of the screen.
 //! **iOS**: `UIAlertController` with `.alert` / `.actionSheet`.
 
 use nilk::plugin::{Channel, PluginError};

@@ -1,140 +1,163 @@
 import UIKit
 
-/// nilk-toast on iOS: a Nilk-drawn overlay that slides in above the safe area.
+/// nilk-toast on iOS: a pill drawn with UIKit that slides in above the safe
+/// area of the app's window.
 ///
-/// iOS has no system snackbar, so this draws a rounded pill that animates in
-/// from the bottom, stays for the requested duration, then slides out.
-/// One toast is visible at a time; new ones queue behind it.
+/// iOS has no system snackbar. One toast shows at a time; the rest wait in a
+/// queue. A toast leaves when its time is up, when its action is tapped,
+/// when it is swiped down or when `dismiss` is called. A toast whose action
+/// was not tapped reports `action_dropped`, so Rust can let the action go.
 final class NilkToastPlugin: NSObject, NilkPlugin {
     let channel = "nilk.toast"
     private var host: NilkPluginHost?
-    private var queue: [[String: Any?]] = []
+
+    private struct Item {
+        let message: String
+        let durationSecs: Int64
+        let actionLabel: String?
+        let actionId: Int64?
+    }
+
+    private var queue: [Item] = []
+    private var current: Item?
     private var toastView: UIView?
+    private var tapped = false
     private var dismissWork: DispatchWorkItem?
 
     func attach(_ host: NilkPluginHost) {
         self.host = host
     }
 
+    // Calls arrive on the main thread, where views are touched.
     func onCall(_ call: NilkCall) {
         switch call.method {
         case "show":
-            let args = call.args as? [String: Any?] ?? [:]
-            queue.append(args)
-            call.resolve(nil)
+            guard let args = call.args as? [String: Any?] else {
+                call.error("decode", "show takes a toast")
+                return
+            }
+            // CBOR integers arrive as Int64.
+            queue.append(Item(
+                message: args["message"] as? String ?? "",
+                durationSecs: args["duration_secs"] as? Int64 ?? 3,
+                actionLabel: args["action_label"] as? String,
+                actionId: args["action_id"] as? Int64
+            ))
+            call.success()
             showNext()
         case "dismiss":
-            dismissCurrent()
-            call.resolve(nil)
+            hide()
+            call.success()
         default:
-            call.reject("unimplemented", "unknown method: \(call.method)")
+            call.error("unimplemented", "nilk.toast has no method \(call.method)")
         }
     }
 
     private func showNext() {
-        guard toastView == nil, !queue.isEmpty else { return }
+        guard current == nil, !queue.isEmpty,
+              let window = host?.viewController?.view.window else { return }
         let item = queue.removeFirst()
+        current = item
+        tapped = false
 
-        let message = item["message"] as? String ?? ""
-        let durationSecs = item["duration_secs"] as? Int ?? 3
-        let actionLabel = item["action_label"] as? String
-        let actionId = item["action_id"] as? Int64
-
-        guard let window = UIApplication.shared.windows.first(where: \.isKeyWindow) else { return }
-
-        // Container
         let container = UIView()
         container.backgroundColor = UIColor(white: 0.15, alpha: 0.95)
         container.layer.cornerRadius = 12
         container.translatesAutoresizingMaskIntoConstraints = false
-        container.accessibilityLabel = message
-        container.isAccessibilityElement = true
 
-        // Message label
         let label = UILabel()
-        label.text = message
+        label.text = item.message
         label.textColor = .white
-        label.font = .systemFont(ofSize: 14)
-        label.numberOfLines = 0
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.adjustsFontForContentSizeCategory = true
+        label.numberOfLines = 3
         label.translatesAutoresizingMaskIntoConstraints = false
-
         container.addSubview(label)
-        var trailingAnchor = container.trailingAnchor
+        var labelTrailing = container.trailingAnchor
 
-        // Action button
-        if let actionLabel, let actionId {
+        if let actionLabel = item.actionLabel, let id = item.actionId {
             let button = UIButton(type: .system)
             button.setTitle(actionLabel, for: .normal)
             button.setTitleColor(UIColor(red: 0.4, green: 0.8, blue: 1.0, alpha: 1), for: .normal)
-            button.titleLabel?.font = .boldSystemFont(ofSize: 14)
+            button.titleLabel?.font = .boldSystemFont(ofSize: 15)
             button.translatesAutoresizingMaskIntoConstraints = false
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
             container.addSubview(button)
-
-            let capturedId = actionId
             button.addAction(UIAction { [weak self] _ in
-                self?.host?.sendEvent(self?.channel ?? "", "action_tapped", capturedId)
-                self?.dismissCurrent()
+                guard let self, !self.tapped, self.toastView === container else { return }
+                self.tapped = true
+                self.host?.emit(self.channel, "action_tapped", id)
+                self.hide()
             }, for: .touchUpInside)
-
             NSLayoutConstraint.activate([
                 button.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-                button.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
+                button.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+                button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             ])
-            trailingAnchor = button.leadingAnchor
+            labelTrailing = button.leadingAnchor
         }
 
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            label.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
-            label.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12),
+            label.trailingAnchor.constraint(equalTo: labelTrailing, constant: -8),
+            label.topAnchor.constraint(equalTo: container.topAnchor, constant: 14),
+            label.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14),
         ])
 
         window.addSubview(container)
-        let safeBottom = window.safeAreaInsets.bottom
+        let guide = window.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            container.leadingAnchor.constraint(equalTo: window.leadingAnchor, constant: 16),
-            container.trailingAnchor.constraint(equalTo: window.trailingAnchor, constant: -16),
-            container.bottomAnchor.constraint(equalTo: window.bottomAnchor, constant: -(safeBottom + 16)),
+            container.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
+            container.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
+            container.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -16),
         ])
 
-        // Swipe to dismiss
-        let swipe = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipe))
+        let swipe = UISwipeGestureRecognizer(target: self, action: #selector(swiped))
         swipe.direction = .down
         container.addGestureRecognizer(swipe)
 
-        // Animate in
         container.transform = CGAffineTransform(translationX: 0, y: 80)
         container.alpha = 0
         UIView.animate(withDuration: 0.25) {
             container.transform = .identity
             container.alpha = 1
         }
-
         toastView = container
+        // VoiceOver reads the message; the action button stays reachable.
+        UIAccessibility.post(notification: .announcement, argument: item.message)
 
-        if durationSecs > 0 {
-            let work = DispatchWorkItem { [weak self] in self?.dismissCurrent() }
+        if item.durationSecs > 0 {
+            let work = DispatchWorkItem { [weak self] in self?.hide() }
             dismissWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(durationSecs), execute: work)
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + .seconds(Int(item.durationSecs)), execute: work)
         }
     }
 
-    private func dismissCurrent() {
+    /// Takes the current toast off screen, then shows the next one.
+    private func hide() {
         dismissWork?.cancel()
         dismissWork = nil
-        guard let view = toastView else { return }
+        guard let item = current else { return }
+        current = nil
+        if !tapped, let id = item.actionId {
+            host?.emit(channel, "action_dropped", id)
+        }
+        guard let view = toastView else {
+            showNext()
+            return
+        }
         toastView = nil
         UIView.animate(withDuration: 0.2, animations: {
             view.transform = CGAffineTransform(translationX: 0, y: 80)
             view.alpha = 0
-        }, completion: { _ in
+        }, completion: { [weak self] _ in
             view.removeFromSuperview()
-            self.showNext()
+            self?.showNext()
         })
     }
 
-    @objc private func handleSwipe() {
-        dismissCurrent()
+    @objc private func swiped() {
+        hide()
     }
 }

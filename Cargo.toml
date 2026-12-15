@@ -76,6 +76,8 @@ nilk-url-launcher = { path = "plugins/url-launcher", version = "0.0.14" }
 nilk-permissions = { path = "plugins/permissions", version = "0.0.14" }
 nilk-secure-storage = { path = "plugins/secure-storage", version = "0.0.14" }
 nilk-local-auth = { path = "plugins/local-auth", version = "0.0.14" }
+nilk-toast = { path = "plugins/toast", version = "0.0.14" }
+nilk-alert = { path = "plugins/alert", version = "0.0.14" }
 nilk-image-picker = { path = "plugins/image-picker", version = "0.0.14" }
 nilk-notifications = { path = "plugins/notifications", version = "0.0.14" }
 nilk-share = { path = "plugins/share", version = "0.0.14" }

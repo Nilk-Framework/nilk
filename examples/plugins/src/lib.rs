@@ -47,6 +47,16 @@ pub fn App() -> Widget {
     };
     let options = nilk_image_picker::Options::new().max_size(1600, 1600);
     let notified = use_signal(|| None::<Result<String, String>>);
+    let toast = nilk_toast::use_toast();
+    let toasted = use_signal(|| "…".to_string());
+    let alerted = use_signal(|| "…".to_string());
+    // Shows which action an alert or a sheet answered with.
+    let show_choice = move |choice: Option<usize>| {
+        alerted.set(match choice {
+            Some(i) => format!("action {i}"),
+            None => "dismissed".into(),
+        })
+    };
     // Taps on the notifications below, including the one that opened the app.
     use_hook(move || {
         nilk_notifications::on_tap(move |tap| {
@@ -233,6 +243,48 @@ pub fn App() -> Widget {
             Row(spacing: 8, children: [
                 Button(label: "Notify now", on_pressed: move |_| notify(false)),
                 Button(label: "In 10 s", on_pressed: move |_| notify(true)),
+            ]),
+            Text(format!("Toast: {}", toasted.get())),
+            Row(spacing: 8, children: [
+                Button(label: "Toast", on_pressed: move |_| toast.show("Hello from Nilk")),
+                Button(label: "Toast + Undo", on_pressed: move |_| {
+                    toasted.set("deleted".into());
+                    toast.show(
+                        nilk_toast::Toast::new("Message deleted")
+                            .duration_secs(5)
+                            .action("Undo", move || toasted.set("undone".into())),
+                    );
+                }),
+            ]),
+            Text(format!("Alert: {}", alerted.get())),
+            Row(spacing: 8, children: [
+                Button(label: "Alert", on_pressed: move |_| {
+                    let alert = nilk_alert::Alert::new("Delete message?")
+                        .message("This can't be undone.")
+                        .action("Cancel", nilk_alert::AlertStyle::Cancel)
+                        .action("Delete", nilk_alert::AlertStyle::Destructive);
+                    spawn_then(alert.show(), show_choice);
+                }),
+                Button(label: "Sheet", on_pressed: move |_| {
+                    let sheet = nilk_alert::Alert::new("Add a photo")
+                        .action("Camera", nilk_alert::AlertStyle::Default)
+                        .action("Library", nilk_alert::AlertStyle::Default)
+                        .action("Remove photo", nilk_alert::AlertStyle::Destructive)
+                        .action("Cancel", nilk_alert::AlertStyle::Cancel);
+                    spawn_then(sheet.sheet(), show_choice);
+                }),
+                Button(label: "Prompt", on_pressed: move |_| {
+                    let prompt = nilk_alert::Alert::new("Rename card")
+                        .text_field("New name")
+                        .action("Cancel", nilk_alert::AlertStyle::Cancel)
+                        .action("Rename", nilk_alert::AlertStyle::Default);
+                    spawn_then(prompt.show_with_text(), move |r| {
+                        alerted.set(match r {
+                            Some(r) => format!("action {} with {:?}", r.index, r.text.unwrap_or_default()),
+                            None => "dismissed".into(),
+                        })
+                    });
+                }),
             ]),
             Button(label: "App settings", on_pressed: |_| {
                 spawn(async {
