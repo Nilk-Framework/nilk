@@ -728,6 +728,7 @@ version = "0.0.14"
 dependencies = [
  "anyhow",
  "clap",
+ "dunce",
  "nilk-hot",
  "nilk-syntax",
  "rmcp",

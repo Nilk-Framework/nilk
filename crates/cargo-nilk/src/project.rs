@@ -113,8 +113,10 @@ impl Project {
     pub fn find(dir: Option<&Path>) -> Result<Project> {
         let dir = match dir {
             Some(d) => {
-                let d = d
-                    .canonicalize()
+                // Not `Path::canonicalize`: on Windows it returns a verbatim
+                // path (`\\?\D:\...`), which then reaches the Gradle build
+                // through `cargo metadata`, and Gradle can't read it.
+                let d = dunce::canonicalize(d)
                     .with_context(|| format!("no directory {}", d.display()))?;
                 if !d.join(config::FILE).is_file() {
                     bail!("no {} in {}", config::FILE, d.display());
@@ -425,6 +427,19 @@ mod tests {
             ios_runtime: None,
             nilk_dep: None,
             plugins: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn app_paths_are_not_verbatim() {
+        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/counter");
+        let project = Project::find(Some(&app)).unwrap();
+        for path in [&project.dir, &project.manifest, &project.target_dir] {
+            assert!(
+                !path.to_string_lossy().starts_with(r"\\?\"),
+                "{}",
+                path.display()
+            );
         }
     }
 
