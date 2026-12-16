@@ -1,0 +1,24 @@
+[package]
+name = "nilk-icons-lucide"
+description = "Lucide icon pack for Nilk apps: 480+ open-source icons, ISC licence."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords = ["mobile", "icons", "lucide", "android", "ios"]
+categories = ["gui"]
+readme = "README.md"
+
+[dependencies]
+nilk-core.workspace = true
+
+[dev-dependencies]
+nilk-test.workspace = true
+
+[package.metadata.nilk.plugin.android]
+class = "dev.nilk.plugins.icons.LucidePlugin"
+
+[package.metadata.nilk.plugin.ios]
+class = "NilkLucidePlugin"

@@ -21,6 +21,7 @@ mod hooks;
 #[cfg(feature = "hot-reload")]
 #[doc(hidden)]
 pub mod hot;
+pub mod icons;
 mod interactive;
 mod keyboard;
 mod layout;
@@ -54,6 +55,7 @@ pub use hooks::{
     provide_context, use_context, use_effect, use_hook, use_memo, use_safe_area, use_signal,
     use_window,
 };
+pub use icons::{Icon, IconPack, register_icon_pack};
 pub use interactive::{
     BoxFit, GestureDetector, Image, InputDecoration, ResizeMode, TextField, TextInputAction,
     TextInputType,
