@@ -24,11 +24,10 @@
 //! to dismiss. The default duration is 3 seconds; `0` keeps the toast until
 //! the user dismisses it. Screen readers announce the message.
 //!
-//! **Android**: a Nilk-drawn Snackbar-style overlay (not the system `Toast`,
-//! so it supports actions and custom styling).
+//! **Android**: a Snackbar-style overlay drawn with platform views (not the
+//! system `Toast`, so it supports an action), with no AndroidX or Material
+//! dependency.
 //! **iOS**: a Nilk-drawn overlay that slides in above the safe area.
-
-use std::sync::Arc;
 
 use nilk::plugin::{Channel, PluginError};
 use nilk::prelude::*;
@@ -76,15 +75,15 @@ impl Toast {
 
     /// Add an action button with `label`. `f` is called on the UI thread when
     /// the user taps it.
-    pub fn action(
-        mut self,
-        label: impl Into<String>,
-        f: impl Fn() + Send + Sync + 'static,
-    ) -> Self {
+    ///
+    /// The action may capture signals. Build the toast on the UI thread (in
+    /// an event handler or a component), and call [`use_toast`] in a mounted
+    /// component so the tap reaches it.
+    pub fn action(mut self, label: impl Into<String>, f: impl Fn() + 'static) -> Self {
         let id = next_action_id();
         self.action_label = Some(label.into());
         self.action_id = Some(id);
-        store_action(id, Arc::new(f));
+        store_action(id, Rc::new(f));
         self
     }
 }
@@ -105,32 +104,32 @@ impl From<String> for Toast {
 // Action registry
 // ---------------------------------------------------------------------------
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::rc::Rc;
 
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+// Actions are stored on the thread that built the toast and run on the UI
+// thread, where `use_toast`'s listener runs: build toasts with actions there.
+thread_local! {
+    static NEXT_ID: Cell<u64> = const { Cell::new(1) };
+    static ACTIONS: RefCell<HashMap<u64, Rc<dyn Fn()>>> = RefCell::new(HashMap::new());
+}
 
 fn next_action_id() -> u64 {
-    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    NEXT_ID.with(|n| {
+        let id = n.get();
+        n.set(id + 1);
+        id
+    })
 }
 
-type ActionFn = Arc<dyn Fn() + Send + Sync + 'static>;
-
-fn actions() -> &'static Mutex<HashMap<u64, ActionFn>> {
-    static REGISTRY: std::sync::OnceLock<Mutex<HashMap<u64, ActionFn>>> =
-        std::sync::OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+fn store_action(id: u64, f: Rc<dyn Fn()>) {
+    ACTIONS.with(|a| a.borrow_mut().insert(id, f));
 }
 
-fn store_action(id: u64, f: ActionFn) {
-    actions().lock().unwrap().insert(id, f);
-}
-
-fn fire_action(id: u64) {
-    if let Some(f) = actions().lock().unwrap().remove(&id) {
-        f();
-    }
+/// Takes the action out of the registry: each toast's action runs at most once.
+fn take_action(id: u64) -> Option<Rc<dyn Fn()>> {
+    ACTIONS.with(|a| a.borrow_mut().remove(&id))
 }
 
 // ---------------------------------------------------------------------------
@@ -138,7 +137,7 @@ fn fire_action(id: u64) {
 // ---------------------------------------------------------------------------
 
 /// A handle returned by [`use_toast`] that queues toasts from any handler.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct ToastHandle {
     _private: (),
 }
@@ -167,8 +166,20 @@ impl ToastHandle {
 /// The handle is stable across re-renders — it's safe to capture in closures.
 /// Sets up a listener for action taps from the native side.
 pub fn use_toast() -> ToastHandle {
-    // Listen for action_tapped events from native (Android Snackbar / iOS overlay).
-    use_hook(|| CHANNEL.listen("action_tapped", |id: u64| fire_action(id)));
+    // The native side reports a tapped action, and drops one that timed out
+    // or was dismissed, by the id the toast carried.
+    use_hook(|| {
+        (
+            CHANNEL.listen("action_tapped", |id: u64| {
+                if let Some(f) = take_action(id) {
+                    f();
+                }
+            }),
+            CHANNEL.listen("action_dropped", |id: u64| {
+                take_action(id);
+            }),
+        )
+    });
     ToastHandle { _private: () }
 }
 

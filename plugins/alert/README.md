@@ -30,9 +30,11 @@ let result = Alert::new("Rename")
     .await;
 ```
 
-Returns `None` when the user dismisses without tapping an action (back,
-outside tap) or when the component unmounts. Returns `Some(index)` for the
-index of the tapped action (in the order passed to `.action()`).
+Returns `Some(index)` for the index of the tapped action (in the order
+passed to `.action()`), or `None` when the user dismisses it without one
+(Back, or a tap outside).
 
-Renders `AlertDialog` on Android and `UIAlertController` on iOS (action
-sheet style on iPad uses a popover).
+Renders the platform `AlertDialog` on Android, with no AndroidX or Material
+dependency, and `UIAlertController` on iOS (an action sheet on iPad is a
+popover). On Android an alert with more actions than the dialog's three
+buttons lists them, and a sheet sits at the bottom of the screen.

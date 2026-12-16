@@ -2853,6 +2853,7 @@ name = "nilk-plugins-demo"
 version = "0.0.14"
 dependencies = [
  "nilk",
+ "nilk-alert",
  "nilk-android",
  "nilk-clipboard",
  "nilk-device-info",
@@ -2867,6 +2868,7 @@ dependencies = [
  "nilk-share",
  "nilk-storage",
  "nilk-test",
+ "nilk-toast",
  "nilk-url-launcher",
  "serde",
 ]
