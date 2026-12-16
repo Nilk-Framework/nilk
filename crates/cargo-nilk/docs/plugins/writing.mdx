@@ -23,6 +23,10 @@ nilk-battery/
 To try it in an app, add it as a path dependency:
 `nilk-battery = { path = "../nilk-battery" }`.
 
+[`examples/battery`](https://github.com/Nilk-Framework/nilk/tree/main/examples/battery)
+is this plugin finished, with an app that uses it: the level and the
+charging state, as calls and as a `use_battery()` hook.
+
 ## The Rust side
 
 ```rust
@@ -93,7 +97,10 @@ class NilkBatteryPlugin : NilkPlugin {
   activity showing the app (`null` while there is none). `host.emit(channel,
   event, value)` sends an event, from any thread.
 - `onListen(event)` and `onCancel(event)` say when Rust starts and stops
-  listening to an event: start and stop the work behind it there.
+  listening to an event: start and stop the work behind it there. They
+  come for the first listener and after the last, so a listener that
+  starts later only gets later events. If it needs the current value,
+  have it ask with a call too.
 - `onActivityResult`, `onRequestPermissionsResult` and `onNewIntent`
   deliver the activity's results and intents (the launch intent first,
   then notification taps and links). Return `true` from those you handle.
@@ -150,7 +157,7 @@ it:
 [package.metadata.nilk.plugin.android]
 class = "com.example.nilk_battery.NilkBatteryPlugin"  # sources in android/
 dependencies = ["androidx.core:core-ktx:1.13.1"]      # Gradle
-permissions = ["android.permission.BATTERY_STATS"]    # the manifest
+permissions = ["android.permission.POST_NOTIFICATIONS"]  # the manifest
 application = ['<receiver android:name="com.example.nilk_battery.Low" />']  # inside <application>
 queries = ['<package android:name="com.example.charger" />']  # inside <queries>: apps to look for
 
@@ -196,7 +203,7 @@ fn reads_the_level() {
     native.on("nilk_battery", "level", |()| Ok(0.8));
     let level = Signal::new(None);
     let mut app = TestApp::with(move || {
-        use_hook(|| spawn_then(CHANNEL.call::<(), f64>("level", &()), move |l| level.set(Some(l))));
+        use_hook(|| spawn_then(nilk_battery::level(), move |l| level.set(Some(l))));
         ui! { Text("x") }
     });
     app.settle();

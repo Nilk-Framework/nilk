@@ -1,0 +1,23 @@
+[package]
+name = "battery-app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+# cdylib: the Android app loads it; staticlib: linked into the iOS app;
+# rlib: for `cargo test`.
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+nilk = { path = "../../../crates/nilk" }
+nilk-battery = { path = "../nilk-battery" }
+
+[dev-dependencies]
+nilk-test = { path = "../../../crates/nilk-test" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+nilk-android = { path = "../../../crates/nilk-android" }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+nilk-ios = { path = "../../../crates/nilk-ios" }

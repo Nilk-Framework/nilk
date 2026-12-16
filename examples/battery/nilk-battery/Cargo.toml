@@ -1,0 +1,24 @@
+[package]
+name = "nilk-battery"
+version = "0.1.0"
+edition = "2024"
+description = "Battery level and charging state: an example Nilk plugin, made with `cargo nilk plugin new`."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+nilk = { path = "../../../crates/nilk" }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+nilk-test = { path = "../../../crates/nilk-test" }
+
+# How `cargo nilk` builds the native code into apps that use this crate.
+# Reading the battery needs no permission on either platform.
+[package.metadata.nilk.plugin.android]
+# Implements dev.nilk.NilkPlugin; its sources are in android/.
+class = "com.example.nilk_battery.NilkBatteryPlugin"
+
+[package.metadata.nilk.plugin.ios]
+# Conforms to NilkPlugin; its sources are in ios/.
+class = "NilkBatteryPlugin"
