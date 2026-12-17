@@ -488,8 +488,17 @@ define_class!(
     unsafe impl UITabBarControllerDelegate for TabsController {
         #[unsafe(method(tabBarController:didSelectViewController:))]
         fn did_select(&self, tabs: &UITabBarController, _controller: &UIViewController) {
-            self.ivars().selected.set(tabs.selectedIndex());
-            send(self.ivars().node, Event::TabSelected(tabs.selectedIndex()));
+            let index = tabs.selectedIndex();
+            // With more than five tabs, tapping **More** selects UIKit's own
+            // list, whose index is NSNotFound: not one of our tabs.
+            if !self
+                .viewControllers()
+                .is_some_and(|list| index < list.count())
+            {
+                return;
+            }
+            self.ivars().selected.set(index);
+            send(self.ivars().node, Event::TabSelected(index));
         }
     }
 );
