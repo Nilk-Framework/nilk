@@ -47,6 +47,8 @@ members = [
     "plugins/solana-mwa",
     "plugins/nilk-icons-lucide",
     "examples/icons",
+    "examples/battery/app",
+    "examples/battery/nilk-battery",
 ]
 
 [workspace.package]

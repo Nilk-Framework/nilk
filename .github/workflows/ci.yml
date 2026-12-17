@@ -146,6 +146,9 @@ jobs:
       # The first-party plugins: their Kotlin, and ring built with the NDK.
       - name: Build the plugins example APK
         run: cargo run -q -p cargo-nilk -- nilk build android --app examples/plugins --abi x86_64
+      # A plugin from cargo nilk plugin new, outside plugins/: its Kotlin.
+      - name: Build the battery example APK
+        run: cargo run -q -p cargo-nilk -- nilk build android --app examples/battery/app --abi x86_64
       - name: New app, from scratch
         run: |
           cargo run -q -p cargo-nilk -- nilk new "$RUNNER_TEMP/ci_app" --nilk-path .
@@ -188,6 +191,13 @@ jobs:
           cargo run -q -p cargo-nilk -- nilk build ios --app examples/plugins
           cd target/nilk/nilk-plugins-demo/ios
           xcodebuild -project NilkPlugins.xcodeproj -scheme NilkPlugins -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO -quiet build
+      - name: The battery example (a plugin from cargo nilk plugin new, outside plugins/)
+        run: |
+          cargo run -q -p cargo-nilk -- nilk build ios --app examples/battery/app
+          cd target/nilk/battery-app/ios
+          xcodebuild -project Battery.xcodeproj -scheme Battery -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO -quiet build
 
