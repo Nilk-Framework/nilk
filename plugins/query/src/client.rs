@@ -14,18 +14,31 @@ use crate::key::QueryKey;
 use crate::mutation::{MutationDefaults, MutationEntry};
 use crate::options::{BoxFuture, Config, QueryDefaults, QueryOptions};
 
+/// What a fetch is for: an infinite query fetches a page before or after
+/// those it has, or refetches them all; a plain query always fetches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Direction {
+    Refetch,
+    Next,
+    Previous,
+}
+
+pub(crate) type FetchFuture = BoxFuture<Result<Box<dyn Any + Send>, Box<dyn Any + Send>>>;
+
 /// Starts one attempt of a query's fetch, and compares its data. Typed by
 /// the query that last set it; the cache only sees `dyn Any`.
 pub(crate) trait Fetcher {
-    fn start(&self) -> BoxFuture<Result<Box<dyn Any + Send>, Box<dyn Any + Send>>>;
+    /// The attempt, given the data cached now; `None` if there's nothing
+    /// to fetch (no next page).
+    fn start(&self, current: Option<&dyn Any>, direction: Direction) -> Option<FetchFuture>;
     /// Whether two values of the data are equal (false if either isn't of
     /// this query's data type).
     fn same(&self, old: &dyn Any, new: &dyn Any) -> bool;
 }
 
-struct TypedFetcher<K, T, E> {
-    key: K,
-    fetch: Rc<dyn Fn(K) -> BoxFuture<Result<T, E>>>,
+pub(crate) struct TypedFetcher<K, T, E> {
+    pub(crate) key: K,
+    pub(crate) fetch: Rc<dyn Fn(K) -> BoxFuture<Result<T, E>>>,
 }
 
 impl<K, T, E> Fetcher for TypedFetcher<K, T, E>
@@ -34,14 +47,14 @@ where
     T: PartialEq + Send + 'static,
     E: Send + 'static,
 {
-    fn start(&self) -> BoxFuture<Result<Box<dyn Any + Send>, Box<dyn Any + Send>>> {
+    fn start(&self, _: Option<&dyn Any>, _: Direction) -> Option<FetchFuture> {
         let future = (self.fetch)(self.key.clone());
-        Box::pin(async move {
+        Some(Box::pin(async move {
             match future.await {
                 Ok(data) => Ok(Box::new(data) as Box<dyn Any + Send>),
                 Err(error) => Err(Box::new(error) as Box<dyn Any + Send>),
             }
-        })
+        }))
     }
 
     fn same(&self, old: &dyn Any, new: &dyn Any) -> bool {
@@ -63,6 +76,7 @@ pub(crate) trait Observer {
 
 struct Fetch {
     id: u64,
+    direction: Direction,
     /// The running attempt, or the wait before the next one.
     task: Option<TaskHandle>,
 }
@@ -108,6 +122,11 @@ impl Entry {
 
     pub fn is_fetching(&self) -> bool {
         self.fetch.is_some()
+    }
+
+    /// What the running fetch is for.
+    pub fn fetch_direction(&self) -> Option<Direction> {
+        self.fetch.as_ref().map(|f| f.direction)
     }
 
     /// Stale for a component that keeps data fresh for `stale_time`.
@@ -438,10 +457,7 @@ impl QueryClient {
     {
         self.sweep();
         let config = self.config_for(&options.key, &options.defaults);
-        let fetcher: Rc<dyn Fetcher> = Rc::new(TypedFetcher {
-            key: options.key_value.clone(),
-            fetch: options.fetch.clone(),
-        });
+        let fetcher = (options.fetcher)(&options.key_value);
         let now = self.now();
         let added = {
             let mut cache = self.0.cache.borrow_mut();
@@ -492,6 +508,19 @@ impl QueryClient {
     /// fetch (`restart` false: requests are shared) or cancels it and
     /// starts again. Returns whether a fetch is running now.
     pub(crate) fn fetch(&self, key: &QueryKey, restart: bool) -> bool {
+        self.fetch_in(key, restart, Direction::Refetch)
+    }
+
+    /// Fetches the page after (or before) those an infinite query has,
+    /// unless a fetch is already running. Returns whether it started one.
+    pub(crate) fn fetch_page(&self, key: &QueryKey, direction: Direction) -> bool {
+        if self.with_entry(key, Entry::is_fetching).unwrap_or(true) {
+            return false;
+        }
+        self.fetch_in(key, false, direction)
+    }
+
+    fn fetch_in(&self, key: &QueryKey, restart: bool, direction: Direction) -> bool {
         let id = self.next_id();
         let cancelled = {
             let mut cache = self.0.cache.borrow_mut();
@@ -504,7 +533,11 @@ impl QueryClient {
             if e.fetch.is_some() && !restart {
                 return true;
             }
-            let old = e.fetch.replace(Fetch { id, task: None });
+            let old = e.fetch.replace(Fetch {
+                id,
+                direction,
+                task: None,
+            });
             e.failure_count = 0;
             e.failure_reason = None;
             old.and_then(|f| f.task)
@@ -519,16 +552,30 @@ impl QueryClient {
 
     /// Runs one attempt of fetch `id` of `key`.
     fn attempt(&self, key: &QueryKey, id: u64) {
-        let fetcher = self.with_entry(key, |e| {
-            e.fetch
-                .as_ref()
-                .filter(|f| f.id == id)
-                .and(e.fetcher.clone())
+        let found = self.with_entry(key, |e| {
+            let fetch = e.fetch.as_ref().filter(|f| f.id == id)?;
+            Some((e.fetcher.clone()?, fetch.direction, e.data.clone()))
         });
-        let Some(Some(fetcher)) = fetcher else {
+        let Some(Some((fetcher, direction, data))) = found else {
             return;
         };
-        let future = fetcher.start();
+        let Some(future) = fetcher.start(data.as_deref(), direction) else {
+            // Nothing to fetch (no next page): the fetch is over.
+            let ended = {
+                let mut cache = self.0.cache.borrow_mut();
+                match cache.get_mut(key) {
+                    Some(e) if e.fetch.as_ref().map(|f| f.id) == Some(id) => {
+                        e.fetch = None;
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            if ended {
+                self.notify(key);
+            }
+            return;
+        };
         let client = self.clone();
         let k = key.clone();
         let task = nilk::detached(|| {
