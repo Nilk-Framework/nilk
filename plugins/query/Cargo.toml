@@ -1,0 +1,21 @@
+[package]
+name = "nilk-query"
+description = "Data fetching for Nilk apps: cached, shared, retried and invalidated queries, in the style of TanStack Query."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords = ["mobile", "cache", "query", "fetch", "nilk"]
+categories = ["gui", "caching", "asynchronous"]
+readme = "README.md"
+
+[dependencies]
+nilk.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+nilk-test.workspace = true
+serde = { workspace = true, features = ["derive"] }

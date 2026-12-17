@@ -2740,6 +2740,7 @@ name = "nilk-http"
 version = "0.0.14"
 dependencies = [
  "nilk",
+ "nilk-query",
  "nilk-test",
  "reqwest",
  "rustls",
@@ -2897,6 +2898,7 @@ dependencies = [
  "nilk-local-auth",
  "nilk-notifications",
  "nilk-permissions",
+ "nilk-query",
  "nilk-secure-storage",
  "nilk-share",
  "nilk-storage",
@@ -2904,6 +2906,16 @@ dependencies = [
  "nilk-toast",
  "nilk-url-launcher",
  "serde",
+]
+
+[[package]]
+name = "nilk-query"
+version = "0.0.14"
+dependencies = [
+ "nilk",
+ "nilk-test",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

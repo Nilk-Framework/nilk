@@ -229,6 +229,29 @@ pub(crate) fn on_dispose(scope: ScopeId, f: impl FnOnce() + 'static) {
     });
 }
 
+/// Runs `f` with no owner: the tasks it spawns are not cancelled when the
+/// component that is rendering (or whose handler is running) unmounts, and
+/// the signals, memos and effects it creates live until the app exits.
+///
+/// For state shared across components, such as a cache that outlives the
+/// screen that first filled it. Cancel such tasks yourself.
+pub fn detached<R>(f: impl FnOnce() -> R) -> R {
+    let saved = rt(|rt| std::mem::take(&mut *rt.owners.borrow_mut()));
+    struct Restore(Vec<ScopeId>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let saved = std::mem::take(&mut self.0);
+            let _ = RT.try_with(|rt| {
+                let mut owners = rt.owners.borrow_mut();
+                // Anything `f` pushed and left is popped with it.
+                *owners = saved;
+            });
+        }
+    }
+    let _restore = Restore(saved);
+    f()
+}
+
 /// Runs `f` with `scope` as the owner of any signal/memo/effect it creates.
 pub(crate) fn with_owner<R>(scope: ScopeId, f: impl FnOnce() -> R) -> R {
     rt(|rt| rt.owners.borrow_mut().push(scope));
@@ -858,6 +881,23 @@ mod tests {
         s.set(5);
         assert_eq!(doubled(), 10);
         reset();
+    }
+
+    #[test]
+    fn detached_values_outlive_the_owner() {
+        let owner = ScopeId(crate::arena::Arena::<()>::default().insert(()));
+        let (owned, free) = with_owner(owner, || {
+            let free = detached(|| {
+                assert_eq!(current_owner(), None);
+                Signal::new(2u8)
+            });
+            assert_eq!(current_owner(), Some(owner));
+            (Signal::new(1u8), free)
+        });
+        let observer = create_scope_observer(owner);
+        dispose_scope(owner, observer);
+        assert!(!owned.is_alive());
+        assert_eq!(free.get(), 2);
     }
 
     #[test]

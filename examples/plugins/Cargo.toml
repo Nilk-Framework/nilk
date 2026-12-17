@@ -15,6 +15,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 nilk.workspace = true
 nilk-storage.workspace = true
 nilk-http.workspace = true
+nilk-query.workspace = true
 nilk-device-info.workspace = true
 nilk-clipboard.workspace = true
 nilk-haptics.workspace = true

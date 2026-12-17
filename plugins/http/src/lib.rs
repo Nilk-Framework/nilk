@@ -18,6 +18,11 @@
 //! nilk_http::post("https://example.com/notes").json(&new_note).send().await?;
 //! ```
 
+/// Cached, shared and retried queries, in the style of TanStack Query: see
+/// [`nilk_query`]. With the `query` feature.
+#[cfg(feature = "query")]
+pub use nilk_query as query;
+
 use std::fmt;
 use std::sync::OnceLock;
 use std::time::Duration;

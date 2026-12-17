@@ -1,0 +1,170 @@
+# Queries
+
+`nilk-query` fetches data, caches it and keeps it fresh, in the style of
+TanStack Query. A query is identified by a key. Every component using the
+same key shares its data and a single request. A screen you return to shows
+its data at once, refetched in the background if stale. Failed fetches are
+retried, and after a change you invalidate the queries it affected.
+
+The cache doesn't care where data comes from. A query's fetch is any
+future: a `nilk-http` request, a plugin call, a web3 RPC. It is pure Rust,
+with no native code. `nilk-http` re-exports it as `nilk_http::query` with
+its `query` feature.
+
+```toml
+[dependencies]
+nilk-query = "0.0.14"
+```
+
+```rust
+use nilk_query::*;
+
+#[component]
+fn App() -> Widget {
+    // Made once: a new client on every render would start an empty cache.
+    provide_query_client(use_hook(QueryClient::new));
+    ui! { Notes() }
+}
+
+#[component]
+fn Notes() -> Widget {
+    let notes = use_query("notes", |_| async {
+        nilk_http::get("https://example.com/notes")
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Vec<Note>>()
+    });
+    let client = use_query_client();
+    match notes.status() {
+        QueryStatus::Pending => ui! { Text("Loading…") },
+        QueryStatus::Error(e) => ui! { Text("Couldn't load: {e}") },
+        QueryStatus::Success(list) => ui! {
+            Column(children: [
+                Button(label: "Refresh", on_pressed: move |_| client.invalidate("notes")),
+                for n in list { Text("{n.title}") },
+            ])
+        },
+    }
+}
+```
+
+## Keys
+
+A key is any `Serialize` value: a string, a tuple, a struct. A tuple's
+parts are the key's parts, so `("note", 7)` and `("note", 8)` are different
+queries, and `"notes"` is the same key as `["notes"]`.
+
+When a component's key changes, as with `("notes", filter.get())`, it
+switches to the new query. Filters match keys by prefix: `"notes"` matches
+`("notes", 1)` and `("notes", "archived")`. A part that is an object
+matches when the fields the filter names match.
+
+## Using a query
+
+`use_query(key, fetch)` uses the client's default options.
+`use_query_with(options)` takes options built from
+`query_options(key, fetch)`. Write those once and use them everywhere: in
+components, to prefetch, to read the cache.
+
+```rust
+fn note(id: u32) -> QueryOptions<(&'static str, u32), Note, nilk_http::Error> {
+    query_options(("note", id), |(_, id)| async move {
+        nilk_http::get(&format!("{API}/notes/{id}")).send().await?
+            .error_for_status()?.json()
+    })
+    .stale_time(Duration::from_secs(60))
+}
+
+let n = use_query_with(note(id));
+```
+
+The data type must be `PartialEq`. A refetch that returns equal data keeps
+the old value, and components don't re-render.
+
+| Option | |
+|---|---|
+| `stale_time(d)` | How long data stays fresh. Default 0: stale at once. `INFINITY`: fresh until invalidated. |
+| `gc_time(d)` | How long data no component uses stays cached. Default 5 minutes. |
+| `retry(r)` | `Retry::Count(3)` by default, `Retry::Never`, or `Retry::when(\|failures, e: &E\| ..)`. |
+| `retry_delay(d)` | Exponential by default (1 s, 2 s, 4 s, up to 30 s), `RetryDelay::Fixed(d)` or `RetryDelay::Fn(..)`. |
+| `refetch_on_mount(r)` | `IfStale` by default, `Always` or `Never`. |
+| `enabled(b)` | A disabled query doesn't fetch by itself. Use it for a query that needs another one's data first. |
+| `initial_data(v)` | Put in the cache if it has nothing for the key. `initial_data_updated_at(t)` says how old it is. |
+| `placeholder_data(v)` | Shown while there's no data, without being cached. |
+| `keep_previous_data()` | While a new key loads, keeps showing the previous key's data. Use it for pagination. |
+| `select(f)` | Components see `f(&data)`, and re-render only when it changes. |
+
+## The `Query` handle
+
+`Query` is `Copy`. Reading it subscribes the component, which re-renders
+when what it read changes.
+
+| | |
+|---|---|
+| `status()` | `QueryStatus::Pending`, `Error(e)` or `Success(data)`. |
+| `data()`, `data_rc()`, `with_data(f)` | The data, kept while refetching and after a refetch fails. |
+| `error()`, `failure_count()`, `failure_reason()` | The error after retries; failures so far; the last failure, even while retrying. |
+| `is_pending()`, `is_loading()` | No data yet; no data yet and fetching (show a spinner). |
+| `is_fetching()`, `is_refetching()` | A fetch is running; one is running with data already shown. |
+| `is_success()`, `is_error()`, `is_stale()`, `is_placeholder_data()` | |
+| `is_fetched()`, `is_fetched_after_mount()` | |
+| `data_updated_at()`, `error_updated_at()` | |
+| `refetch()` | Fetches now, even if disabled or fresh. |
+
+## The client
+
+Provide one `QueryClient` at the root with `provide_query_client`, made
+once with `use_hook`. Components get it with `use_query_client()`.
+
+```rust
+provide_query_client(use_hook(|| {
+    QueryClient::new().default_options(
+        QueryDefaults::new().stale_time(Duration::from_secs(30)).retry(Retry::Count(1)),
+    )
+}));
+```
+
+| | |
+|---|---|
+| `invalidate(prefix)` | Marks matching queries stale and refetches those in use. Call it after a change. |
+| `invalidate_queries_with(filters, refetch)` | The same, with `RefetchType::Active`, `Inactive`, `All` or `None`. |
+| `refetch_queries(filters)`, `cancel_queries(filters)` | Refetch, or stop fetching. |
+| `reset_queries(filters)`, `remove_queries(filters)` | Clear back to pending (refetching those in use), or drop. |
+| `get_query_data::<T>(key)` | The cached data. |
+| `set_query_data(key, data)`, `update_query_data(key, f)` | Puts data in the cache and shows it at once: a mutation's response, or an optimistic update. |
+| `prefetch_query(options)` | Fetches into the cache unless fresh: on a press, before navigating. |
+| `get_query_state(key)`, `queries(filters)` | Status, fetch status, staleness and number of users. |
+| `is_fetching(filters)` | How many are fetching. `use_is_fetching(filters)` is the hook. |
+| `set_query_defaults(prefix, defaults)` | Options for keys under a prefix, between the defaults and a query's own. |
+| `clear()` | Empties the cache: on logout. |
+
+Filters are a key prefix (`"notes"`), or a `QueryFilters`:
+`QueryFilters::key(..)`, `exact(..)` or `all()`, then `.kind(QueryType::Active)`,
+`.stale(true)`, `.fetch_status(..)` or `.predicate(|state| ..)`.
+
+Unused data is dropped by the first cache operation after its `gc_time`
+(a component mounting, a fetch finishing, an invalidation), not by a timer.
+
+## Testing
+
+`nilk_query::testing::TestClock` is a clock that moves only when told.
+`clock.client()` makes a client on it, with retries off and nothing
+collected:
+
+```rust
+let clock = TestClock::new();
+let client = clock.client();
+let mut app = TestApp::with(move || {
+    provide_query_client(client.clone());
+    ui! { Notes() }
+});
+app.settle();
+clock.advance(Duration::from_secs(61)); // past the stale time
+```
+
+## Coming next
+
+Mutations (`use_mutation`, optimistic updates, offline queues), infinite
+queries, refetching on focus and reconnect, persistence and devtools are
+planned in [#243](https://github.com/Nilk-Framework/nilk/issues/243).

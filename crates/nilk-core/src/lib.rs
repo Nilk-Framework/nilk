@@ -81,7 +81,7 @@ pub use navigation::{
     TabsHandle, use_back_handler, use_deep_link, use_navigation, use_navigator, use_route_params,
     use_screen_options, use_tabs,
 };
-pub use reactive::{Memo, ScopeId, Signal, create_effect, on_cleanup, untrack};
+pub use reactive::{Memo, ScopeId, Signal, create_effect, detached, on_cleanup, untrack};
 pub use rn::{
     AlignItems, AlignSelf, FlatList, FlexDirection, FlexWrap, IntoStyle, JustifyContent, Overflow,
     Position, Sides, Style, TextInput, TextStyleSource, TextTransform, View,
