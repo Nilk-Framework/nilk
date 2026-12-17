@@ -22,6 +22,9 @@ log.workspace = true
 hot-reload = ["nilk-core/hot-reload"]
 # Performance counters (`nilk::stats`) for benchmarks.
 bench = ["nilk-core/bench"]
+# Conversions between `Date`/`Time` and the chrono or time crates.
+chrono = ["nilk-core/chrono"]
+time = ["nilk-core/time"]
 
 [dev-dependencies]
 nilk-syntax.workspace = true

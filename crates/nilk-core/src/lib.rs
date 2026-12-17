@@ -12,6 +12,7 @@ mod arena;
 mod backend;
 mod color_scheme;
 pub mod commands;
+mod datetime;
 pub mod debug;
 mod decoration;
 #[doc(hidden)]
@@ -46,6 +47,7 @@ mod widget;
 
 pub use backend::{Backend, EventKind, NodeId, NodeKind, PropValue, Transition};
 pub use color_scheme::{ColorScheme, use_color_scheme};
+pub use datetime::{Date, DateOutOfRange, Time, Weekday, days_in_month};
 pub use decoration::{
     Border, BorderSide, BoxDecoration, BoxShadow, BoxShape, Gradient, LinearGradient, Offset,
     RadialGradient, SweepGradient,

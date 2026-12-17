@@ -15,10 +15,12 @@ readme = "README.md"
 log.workspace = true
 taffy.workspace = true
 tokio.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["derive"] }
 ciborium.workspace = true
 nilk-hot = { workspace = true, optional = true }
 serde_json = { version = "1", optional = true }
+chrono = { version = "0.4", optional = true, default-features = false }
+time = { version = "0.3", optional = true, default-features = false }
 
 [features]
 # Development builds made by `cargo nilk run`: ui!/rsx! blocks can be
@@ -26,3 +28,6 @@ serde_json = { version = "1", optional = true }
 hot-reload = ["dep:nilk-hot", "dep:serde_json"]
 # Performance counters (`nilk_core::stats`) for benchmarks.
 bench = []
+# Conversions between `Date`/`Time` and the chrono or time crates.
+chrono = ["dep:chrono"]
+time = ["dep:time"]

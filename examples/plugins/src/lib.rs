@@ -51,6 +51,7 @@ pub fn App() -> Widget {
     let toast = nilk_toast::use_toast();
     let toasted = use_signal(|| "…".to_string());
     let alerted = use_signal(|| "…".to_string());
+    let picked = use_signal(|| None::<Result<String, String>>);
     // Shows which action an alert or a sheet answered with.
     let show_choice = move |choice: Option<usize>| {
         alerted.set(match choice {
@@ -314,6 +315,40 @@ pub fn App() -> Widget {
                             Some(r) => format!("action {} with {:?}", r.index, r.text.unwrap_or_default()),
                             None => "dismissed".into(),
                         })
+                    });
+                }),
+            ]),
+            Text(format!("Date and time: {}", show(picked.get(), |s| s))),
+            Row(spacing: 8, children: [
+                Button(label: "Pick date", on_pressed: move |_| {
+                    // The next 90 days, from today on the device.
+                    spawn_then(
+                        async {
+                            let today = nilk_date_picker::today().await?;
+                            nilk_date_picker::pick_date(
+                                nilk_date_picker::DatePickerOptions::new()
+                                    .min(today)
+                                    .max(today.add_days(90)),
+                            )
+                            .await
+                        },
+                        move |r| {
+                            picked.set(Some(
+                                r.map(|d| d.map_or("cancelled".into(), |d| format!("{d} ({:?})", d.weekday())))
+                                    .map_err(|e| e.to_string()),
+                            ))
+                        },
+                    );
+                }),
+                Button(label: "Pick time", on_pressed: move |_| {
+                    let options = nilk_date_picker::TimePickerOptions::new()
+                        .initial(Time::new(9, 30))
+                        .minute_interval(15);
+                    spawn_then(nilk_date_picker::pick_time(options), move |r| {
+                        picked.set(Some(
+                            r.map(|t| t.map_or("cancelled".into(), |t| t.to_string()))
+                                .map_err(|e| e.to_string()),
+                        ))
                     });
                 }),
             ]),
