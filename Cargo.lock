@@ -2597,12 +2597,14 @@ dependencies = [
 name = "nilk-core"
 version = "0.0.14"
 dependencies = [
+ "chrono",
  "ciborium",
  "log",
  "nilk-hot",
  "serde",
  "serde_json",
  "taffy",
+ "time",
  "tokio",
 ]
 
@@ -2614,6 +2616,15 @@ dependencies = [
  "nilk-android",
  "nilk-ios",
  "nilk-test",
+]
+
+[[package]]
+name = "nilk-date-picker"
+version = "0.0.14"
+dependencies = [
+ "nilk",
+ "nilk-test",
+ "serde",
 ]
 
 [[package]]
@@ -2856,6 +2867,7 @@ dependencies = [
  "nilk-alert",
  "nilk-android",
  "nilk-clipboard",
+ "nilk-date-picker",
  "nilk-device-info",
  "nilk-haptics",
  "nilk-http",

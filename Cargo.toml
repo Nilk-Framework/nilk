@@ -36,6 +36,7 @@ members = [
     "plugins/notifications",
     "plugins/toast",
     "plugins/alert",
+    "plugins/date-picker",
     "plugins/share",
     "plugins/http",
     "plugins/web3",
@@ -80,6 +81,7 @@ nilk-secure-storage = { path = "plugins/secure-storage", version = "0.0.14" }
 nilk-local-auth = { path = "plugins/local-auth", version = "0.0.14" }
 nilk-toast = { path = "plugins/toast", version = "0.0.14" }
 nilk-alert = { path = "plugins/alert", version = "0.0.14" }
+nilk-date-picker = { path = "plugins/date-picker", version = "0.0.14" }
 nilk-image-picker = { path = "plugins/image-picker", version = "0.0.14" }
 nilk-notifications = { path = "plugins/notifications", version = "0.0.14" }
 nilk-share = { path = "plugins/share", version = "0.0.14" }

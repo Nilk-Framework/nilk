@@ -1,0 +1,107 @@
+# Date picker
+
+`nilk-date-picker` shows the platform's date and time pickers: a date of
+birth, a delivery day, a reminder time.
+
+```toml
+[dependencies]
+nilk-date-picker = "0.0.14"
+```
+
+```rust
+use nilk_date_picker::DatePickerOptions;
+
+fn choose_delivery_day(day: Signal<Option<Date>>) {
+    spawn_then(
+        async {
+            // Today on the device, then a day in the next two weeks.
+            let today = nilk_date_picker::today().await?;
+            nilk_date_picker::pick_date(
+                DatePickerOptions::new().min(today).max(today.add_days(14)),
+            )
+            .await
+        },
+        move |r| match r {
+            Ok(Some(d)) => day.set(Some(d)),
+            Ok(None) => {} // cancelled
+            Err(e) => nilk::log::warn!("no date picker: {e}"),
+        },
+    );
+}
+```
+
+`pick_date` and `pick_time` answer `None` when the user cancels: Cancel,
+Back, a tap outside the dialog, or a swipe down on the iOS sheet.
+
+## Dates and times
+
+[`Date`] and [`Time`] come with `nilk` (and its prelude). They are plain
+values: a day on the calendar and a time on the clock, in whatever zone
+the app means. The pickers work in the device's time zone; time zones are
+otherwise left to the app.
+
+```rust
+let d = Date::new(2026, 12, 31);         // panics if there's no such day
+let d = Date::try_new(2026, 2, 30);      // None
+d.add_days(1);                           // 2027-01-01
+d.weekday();                             // Weekday::Thursday
+d.to_string();                           // "2026-12-31"
+Time::new(9, 30).to_string();            // "09:30"
+```
+
+A `Date` holds years 1 to 9999. Turn on the `chrono` or `time` feature of
+`nilk` to convert to and from `chrono::NaiveDate` / `NaiveTime` and
+`time::Date` / `Time`.
+
+`today()` and `now()` ask the device for its date and time, so the
+pickers' bounds match what the user sees.
+
+## Date options
+
+```rust
+DatePickerOptions::new()
+    .initial(Date::new(1990, 1, 1)) // opens here; default: today
+    .min(Date::new(1900, 1, 1))     // the earliest day that can be picked
+    .max(today)                     // the latest
+```
+
+An `initial` day outside the bounds opens on the nearer bound, and a `min`
+after `max` is swapped with it. The first day of the week and the names of
+months follow the device's locale.
+
+## Time options
+
+```rust
+TimePickerOptions::new()
+    .initial(Time::new(9, 30)) // opens here; default: now
+    .hour24(true)              // default: the device's setting
+    .minute_interval(15)       // 1, 2, 3, 4, 5, 6, 10, 12, 15, 20 or 30
+```
+
+iOS shows only the minutes in the interval. Android's dialog shows every
+minute and rounds the answer to the nearest step, within the same hour.
+On iOS, `hour24` sets the picker's locale, which also decides how AM and
+PM are written.
+
+## On each platform
+
+- **Android**: the platform's `DatePickerDialog` (a calendar) and
+  `TimePickerDialog` (a clock face), in the app's light or dark theme.
+  Material's pickers need AndroidX and a `FragmentActivity`, which Nilk
+  doesn't use.
+- **iOS**: a `UIDatePicker` in a half-height sheet with Cancel and Done:
+  a calendar for dates and wheels for times.
+
+## Testing
+
+The mock platform answers like the device would:
+
+```rust
+let native = MockPlatform::install();
+native.on("nilk.date_picker", "pick_date", |_: serde::de::IgnoredAny| {
+    Ok(Some(Date::new(2027, 1, 15)))
+});
+native.on("nilk.date_picker", "today", |()| Ok(Date::new(2026, 12, 16)));
+```
+
+Answer `Ok(None::<Date>)` to test a cancelled picker.

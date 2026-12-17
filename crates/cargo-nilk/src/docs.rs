@@ -65,6 +65,11 @@ pub static DOCS: &[DocPage] = &[
         "Plugin: Local auth",
         "plugins/local-auth.mdx"
     ),
+    doc!(
+        "plugins/date-picker",
+        "Plugin: Date picker",
+        "plugins/date-picker.mdx"
+    ),
     doc!("plugins/http", "Plugin: HTTP", "plugins/http.mdx"),
     doc!(
         "plugins/permissions",
