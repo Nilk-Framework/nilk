@@ -48,6 +48,7 @@ export const SECTIONS: DocSection[] = [
       { slug: "plugins/local-auth", title: "Local auth", description: "nilk-local-auth: fingerprint, Face ID and the device PIN or passcode." },
       { slug: "plugins/date-picker", title: "Date picker", description: "nilk-date-picker: the native date and time pickers, and the Date and Time types." },
       { slug: "plugins/http", title: "HTTP", description: "nilk-http: HTTP requests with JSON, in pure Rust." },
+      { slug: "plugins/query", title: "Queries", description: "nilk-query: cached, shared and retried data fetching, like TanStack Query." },
       { slug: "nilk-mcp", title: "MCP client", description: "nilk-mcp: connect to any MCP server, list and call tools, read resources and prompts." },
       { slug: "plugins/permissions", title: "Permissions", description: "nilk-permissions: check and request runtime permissions." },
       { slug: "plugins/image-picker", title: "Image picker", description: "nilk-image-picker: pick photos or take one with the camera." },

@@ -39,6 +39,7 @@ members = [
     "plugins/date-picker",
     "plugins/share",
     "plugins/http",
+    "plugins/query",
     "plugins/web3",
     "plugins/walletconnect",
     "plugins/evm",
@@ -74,6 +75,7 @@ nilk = { path = "crates/nilk", version = "0.0.14" }
 nilk-mcp = { path = "crates/nilk-mcp", version = "0.0.14" }
 nilk-storage = { path = "plugins/storage", version = "0.0.14" }
 nilk-http = { path = "plugins/http", version = "0.0.14" }
+nilk-query = { path = "plugins/query", version = "0.0.14" }
 nilk-device-info = { path = "plugins/device-info", version = "0.0.14" }
 nilk-clipboard = { path = "plugins/clipboard", version = "0.0.14" }
 nilk-haptics = { path = "plugins/haptics", version = "0.0.14" }

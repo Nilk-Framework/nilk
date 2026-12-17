@@ -16,6 +16,8 @@ fn show<T, E: std::fmt::Display>(r: Option<Result<T, E>>, ok: impl FnOnce(T) -> 
 
 #[component]
 pub fn App() -> Widget {
+    // Created once: a new client every render would empty the cache.
+    nilk_query::provide_query_client(use_hook(nilk_query::QueryClient::new));
     let device = use_resource((), |()| nilk_device_info::get());
     // Counts launches in storage: read, add one, write back.
     let launches = use_future(|| async {
@@ -176,6 +178,7 @@ pub fn App() -> Widget {
                     ))
                 });
             }),
+            QueryDemo(),
             Text("Haptics"),
             Row(spacing: 8, children: [
                 Button(label: "Light", on_pressed: |_| nilk_haptics::impact(Impact::Light)),
@@ -366,3 +369,58 @@ nilk_android::export_app!(App);
 
 #[cfg(target_os = "ios")]
 nilk_ios::export_app!(App);
+
+/// nilk-query: hide the row and show it again within 30 s to see the cached
+/// page at once; after that it shows, then refetches.
+#[component]
+fn QueryDemo() -> Widget {
+    let shown = use_signal(|| true);
+    let client = nilk_query::use_query_client();
+    let busy = nilk_query::use_is_fetching("example");
+    let toggle = if shown.get() { "Hide" } else { "Show" };
+    let row = if shown.get() {
+        ui! { QueryRow() }
+    } else {
+        ui! { Text("Query: hidden") }
+    };
+    ui! {
+        Column(spacing: 8, children: [
+            { row },
+            Row(spacing: 8, children: [
+                Button(label: toggle, on_pressed: move |_| shown.set(!shown.get())),
+                Button(label: "Invalidate", on_pressed: move |_| client.invalidate("example")),
+                Text("fetching: {busy}"),
+            ]),
+        ])
+    }
+}
+
+#[component]
+fn QueryRow() -> Widget {
+    let page = nilk_query::use_query_with(
+        nilk_query::query_options(("example", "home"), |_| async {
+            nilk_http::get("https://example.com/")
+                .send()
+                .await?
+                .error_for_status()?
+                .text()
+        })
+        .stale_time(std::time::Duration::from_secs(30))
+        .select(|html: &String| html.len()),
+    );
+    let age = page
+        .data_updated_at()
+        .map(|at| format!(", {} s old", at.elapsed().as_secs()))
+        .unwrap_or_default();
+    let refetching = if page.is_refetching() {
+        ", refetching"
+    } else {
+        ""
+    };
+    let text = match page.status() {
+        nilk_query::QueryStatus::Pending => "Query: loading…".to_string(),
+        nilk_query::QueryStatus::Error(e) => format!("Query: error: {e}{refetching}"),
+        nilk_query::QueryStatus::Success(n) => format!("Query: {n} bytes{age}{refetching}"),
+    };
+    ui! { Text(text) }
+}

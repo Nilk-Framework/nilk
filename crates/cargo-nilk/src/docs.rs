@@ -71,6 +71,7 @@ pub static DOCS: &[DocPage] = &[
         "plugins/date-picker.mdx"
     ),
     doc!("plugins/http", "Plugin: HTTP", "plugins/http.mdx"),
+    doc!("plugins/query", "Plugin: Queries", "plugins/query.mdx"),
     doc!(
         "plugins/permissions",
         "Plugin: Permissions",

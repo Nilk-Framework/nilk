@@ -17,6 +17,11 @@ serde_json.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 webpki-roots.workspace = true
+nilk-query = { workspace = true, optional = true }
+
+[features]
+# `nilk_http::query`: cached, shared and retried queries (nilk-query).
+query = ["dep:nilk-query"]
 
 [dev-dependencies]
 nilk.workspace = true
