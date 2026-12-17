@@ -128,6 +128,11 @@ struct Scope {
     parent_node: NodeId,
 }
 
+/// The props native views change themselves and report: a text field's
+/// `value` (`TextChanged`), a date picker's `date` (`DateChanged`) and
+/// `time` (`TimeChanged`).
+const REPORTED: [&str; 3] = ["value", "date", "time"];
+
 /// Owns an app's component tree and keeps the native tree in sync with it.
 ///
 /// One `VirtualDom` per thread at a time (the reactive runtime is
@@ -161,11 +166,12 @@ pub struct VirtualDom {
     flush_requested: bool,
     /// Scopes already re-rendered in the current flush round.
     rendered_this_round: HashSet<ScopeId>,
-    /// The text native text fields last reported, so the value they already
-    /// show is not sent back to them.
-    native_text: HashMap<NodeId, String>,
-    /// The `value` each controlled text field was last rendered with.
-    field_values: HashMap<NodeId, String>,
+    /// What native views last reported showing, per [`REPORTED`] prop (a
+    /// text field's `value`, a date picker's `date` and `time`), so what
+    /// they already show is not sent back to them.
+    native_shown: HashMap<(NodeId, &'static str), PropValue>,
+    /// The value each controlled [`REPORTED`] prop was last rendered with.
+    controlled: HashMap<(NodeId, &'static str), PropValue>,
     /// Frames last reported to `Layout` handlers.
     reported_layout: HashMap<NodeId, Rect>,
     /// Nodes whose `Layout` handler was (re)set since the last report.
@@ -251,8 +257,8 @@ impl VirtualDom {
             layout_dirty: false,
             flush_requested: false,
             rendered_this_round: HashSet::new(),
-            native_text: HashMap::new(),
-            field_values: HashMap::new(),
+            native_shown: HashMap::new(),
+            controlled: HashMap::new(),
             reported_layout: HashMap::new(),
             fresh_layout: HashSet::new(),
             pending_layout: Vec::new(),
@@ -407,9 +413,15 @@ impl VirtualDom {
     /// was found.
     pub fn handle_event(&mut self, b: &mut dyn Backend, node: NodeId, event: Event) -> bool {
         crate::stats::count!(EVENTS);
-        if let Event::TextChanged(text) = &event {
-            // The field already shows this text: don't send it back.
-            self.native_text.insert(node, text.clone());
+        // The view already shows what it reports: don't send it back.
+        let shown = match &event {
+            Event::TextChanged(text) => Some(("value", PropValue::Str(text.clone()))),
+            Event::DateChanged(d) => Some(("date", PropValue::Int(crate::encode_date(*d)))),
+            Event::TimeChanged(t) => Some(("time", PropValue::Int(crate::encode_time(*t)))),
+            _ => None,
+        };
+        if let Some((name, value)) = shown {
+            self.native_shown.insert((node, name), value);
         }
         let Some((scope, handler)) = self.handlers.get(&(node, event.kind())).cloned() else {
             log::warn!("{:?} on {node} has no handler", event.kind());
@@ -589,7 +601,7 @@ impl VirtualDom {
             let pending =
                 !self.pending_layout.is_empty() || COMMANDS.with_borrow(|c| !c.is_empty());
             if !reactive::has_pending_work() && !pending {
-                self.restore_rejected_text(b);
+                self.restore_rejected(b);
                 let target = crate::navigation::back_target();
                 if target != self.back_target {
                     self.back_target = target;
@@ -895,16 +907,15 @@ impl VirtualDom {
         }
     }
 
-    /// Text fields whose edit was not followed by a render (the app kept
-    /// its value: it rejected the edit) get their value back.
-    fn restore_rejected_text(&mut self, b: &mut dyn Backend) {
-        for (node, shown) in std::mem::take(&mut self.native_text) {
-            match self.field_values.get(&node) {
-                Some(value) if *value != shown => {
-                    b.set_prop(node, "value", &PropValue::Str(value.clone()));
-                }
+    /// Views whose change was not followed by a render (the app kept its
+    /// value: it rejected the change) get their value back: a text field's
+    /// text, a date picker's day or time.
+    fn restore_rejected(&mut self, b: &mut dyn Backend) {
+        for ((node, name), shown) in std::mem::take(&mut self.native_shown) {
+            match self.controlled.get(&(node, name)) {
+                Some(value) if *value != shown => b.set_prop(node, name, value),
                 Some(_) => {}
-                // Uncontrolled: the field keeps its own text.
+                // Uncontrolled: the view keeps what the user picked.
                 None => {}
             }
         }
@@ -1229,8 +1240,8 @@ impl VirtualDom {
             }
             for (name, value) in &e.props {
                 b.set_prop(id, name, value);
-                if let ("value", PropValue::Str(v)) = (*name, value) {
-                    self.field_values.insert(id, v.clone());
+                if REPORTED.contains(name) {
+                    self.controlled.insert((id, name), value.clone());
                 }
             }
             for prop in &e.styles {
@@ -1354,8 +1365,10 @@ impl VirtualDom {
                         }
                         None => false,
                     };
-                    self.native_text.remove(&id);
-                    self.field_values.remove(&id);
+                    for name in REPORTED {
+                        self.native_shown.remove(&(id, name));
+                        self.controlled.remove(&(id, name));
+                    }
                     self.reported_layout.remove(&id);
                     self.fresh_layout.remove(&id);
                     self.content_sizes.remove(&id);
@@ -1451,14 +1464,18 @@ impl VirtualDom {
         let needs = needs_view(n);
         let patch = had_view && needs;
         let mut remeasure = false;
-        let native_text = self.native_text.remove(&id);
+        let shown: Vec<(&str, PropValue)> = REPORTED
+            .iter()
+            .filter_map(|&name| Some((name, self.native_shown.remove(&(id, name))?)))
+            .collect();
         for (name, value) in &n.props {
-            let unchanged = match (&native_text, *name, value) {
-                // A text field's value: compare with what it shows (its
-                // last report), so typing is never echoed back, and a value
-                // the app rejected or changed is sent.
-                (Some(shown), "value", PropValue::Str(v)) => shown == v,
-                _ => o.props.iter().any(|(k, v)| k == name && v == value),
+            let unchanged = match shown.iter().find(|(k, _)| k == name) {
+                // What the view reports (a field's text, a picker's day):
+                // compare with what it shows, so the user's change is never
+                // echoed back, and a value the app rejected or changed is
+                // sent.
+                Some((_, shown)) => shown == value,
+                None => o.props.iter().any(|(k, v)| k == name && v == value),
             };
             if !unchanged {
                 if patch {
@@ -1466,12 +1483,14 @@ impl VirtualDom {
                 }
                 remeasure = true;
             }
-            if let ("value", PropValue::Str(v)) = (*name, value) {
-                self.field_values.insert(id, v.clone());
+            if REPORTED.contains(name) {
+                self.controlled.insert((id, name), value.clone());
             }
         }
-        if !n.props.iter().any(|(k, _)| *k == "value") {
-            self.field_values.remove(&id);
+        for name in REPORTED {
+            if !n.props.iter().any(|(k, _)| *k == name) {
+                self.controlled.remove(&(id, name));
+            }
         }
         for (name, _) in &o.props {
             if !n.props.iter().any(|(k, _)| k == name) {

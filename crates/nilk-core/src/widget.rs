@@ -69,6 +69,10 @@ pub enum Event {
     NavigatorPopped(usize),
     /// The user picked the tab at this index.
     TabSelected(usize),
+    /// The user picked this day in a [`DatePicker`](crate::DatePicker).
+    DateChanged(crate::Date),
+    /// The user picked this time in a [`DatePicker`](crate::DatePicker).
+    TimeChanged(crate::Time),
 }
 
 impl Event {
@@ -88,6 +92,8 @@ impl Event {
             Event::Layout(_) => EventKind::Layout,
             Event::NavigatorPopped(_) => EventKind::NavigatorPop,
             Event::TabSelected(_) => EventKind::TabSelect,
+            Event::DateChanged(_) => EventKind::DateChange,
+            Event::TimeChanged(_) => EventKind::TimeChange,
         }
     }
 }

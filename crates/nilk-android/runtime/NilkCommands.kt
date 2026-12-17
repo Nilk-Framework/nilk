@@ -43,6 +43,7 @@ object NilkCommands {
         NilkEvents.PAN_START, NilkEvents.PAN_UPDATE, NilkEvents.PAN_END,
         NilkEvents.TEXT_CHANGED, NilkEvents.TEXT_SUBMITTED, NilkEvents.SCROLL,
         NilkEvents.IMAGE_LOADED, -1, NilkEvents.NAVIGATOR_POPPED, NilkEvents.TAB_SELECTED,
+        NilkEvents.DATE_CHANGED, NilkEvents.TIME_CHANGED,
     )
 
     private val views = HashMap<Long, View>()

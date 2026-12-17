@@ -52,6 +52,21 @@ pub fn App() -> Widget {
     let toasted = use_signal(|| "…".to_string());
     let alerted = use_signal(|| "…".to_string());
     let picked = use_signal(|| None::<Result<String, String>>);
+    // The inline picker: its value, and which mode and display it shows.
+    let day = use_signal(|| Date::new(2026, 12, 24));
+    let at = use_signal(|| Time::new(9, 30));
+    let picker_mode = use_signal(|| 0usize);
+    let picker_display = use_signal(|| 0usize);
+    let modes = [
+        DatePickerMode::Date,
+        DatePickerMode::Time,
+        DatePickerMode::DateAndTime,
+    ];
+    let displays = [
+        DatePickerDisplay::Compact,
+        DatePickerDisplay::Inline,
+        DatePickerDisplay::Wheels,
+    ];
     // Shows which action an alert or a sheet answered with.
     let show_choice = move |choice: Option<usize>| {
         alerted.set(match choice {
@@ -352,6 +367,28 @@ pub fn App() -> Widget {
                     });
                 }),
             ]),
+            Text(format!(
+                "Picker: {:?}, {:?}: {} {}",
+                modes[picker_mode.get()],
+                displays[picker_display.get()],
+                day.get(),
+                at.get()
+            )),
+            Row(spacing: 8, children: [
+                Button(label: "Mode", on_pressed: move |_| picker_mode.set((picker_mode.get() + 1) % 3)),
+                Button(label: "Display", on_pressed: move |_| picker_display.set((picker_display.get() + 1) % 3)),
+            ]),
+            DatePicker(
+                mode: modes[picker_mode.get()],
+                display: displays[picker_display.get()],
+                date: day.get(),
+                time: at.get(),
+                min: Date::new(2026, 12, 1),
+                max: Date::new(2027, 6, 30),
+                minute_interval: 5,
+                on_date_changed: move |d| day.set(d),
+                on_time_changed: move |t| at.set(t),
+            ),
             Button(label: "App settings", on_pressed: |_| {
                 spawn(async {
                     let _ = nilk_permissions::open_settings().await;

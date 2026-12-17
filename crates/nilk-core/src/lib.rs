@@ -12,6 +12,7 @@ mod arena;
 mod backend;
 mod color_scheme;
 pub mod commands;
+mod date_picker;
 mod datetime;
 pub mod debug;
 mod decoration;
@@ -47,6 +48,10 @@ mod widget;
 
 pub use backend::{Backend, EventKind, NodeId, NodeKind, PropValue, Transition};
 pub use color_scheme::{ColorScheme, use_color_scheme};
+pub use date_picker::{
+    DatePicker, DatePickerDisplay, DatePickerMode, decode_date, decode_time, encode_date,
+    encode_time,
+};
 pub use datetime::{Date, DateOutOfRange, Time, Weekday, days_in_month};
 pub use decoration::{
     Border, BorderSide, BoxDecoration, BoxShadow, BoxShape, Gradient, LinearGradient, Offset,

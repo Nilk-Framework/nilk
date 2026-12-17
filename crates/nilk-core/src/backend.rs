@@ -69,6 +69,13 @@ pub enum NodeKind {
     /// inserted, so keep it until that tab exists). Reports
     /// [`EventKind::TabSelect`] when the user picks a tab.
     Tabs,
+    /// A date and time picker. Props: `mode` (Int, a
+    /// [`DatePickerMode`](crate::DatePickerMode)), `display` (Int, a
+    /// [`DatePickerDisplay`](crate::DatePickerDisplay)), `date`, `min` and
+    /// `max` (Int, `yyyymmdd`), `time` (Int, minutes since midnight),
+    /// `hour24` (Bool), `minute_interval` (Int), `enabled` (Bool). Reports
+    /// `DateChange` and `TimeChange`.
+    DatePicker,
 }
 
 /// How a navigator's stack changed, for [`Backend::set_stack`].
@@ -115,6 +122,10 @@ pub enum EventKind {
     NavigatorPop,
     /// The user picked a tab: [`Event::TabSelected`](crate::Event::TabSelected).
     TabSelect,
+    /// The user picked a day: [`Event::DateChanged`](crate::Event::DateChanged).
+    DateChange,
+    /// The user picked a time: [`Event::TimeChanged`](crate::Event::TimeChanged).
+    TimeChange,
 }
 
 /// Renderer interface. All methods are called on the UI thread, in the

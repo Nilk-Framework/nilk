@@ -45,6 +45,7 @@
 
 use std::cell::{Cell, RefCell};
 
+mod date_picker;
 mod navigation;
 mod widgets;
 
@@ -89,6 +90,7 @@ use objc2_ui_kit::{
     UIFontWeightRegular, UIFontWeightSemibold, UIFontWeightThin, UIFontWeightUltraLight, UILabel,
     UIView, UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene,
 };
+use objc2_ui_kit::{UIDatePicker, UIDatePickerStyle};
 use objc2_ui_kit::{
     UIFontMetrics, UIGestureRecognizer, UIImageView, UIKeyboardFrameEndUserInfoKey, UIKeyboardType,
     UIKeyboardWillChangeFrameNotification, UILongPressGestureRecognizer, UIPanGestureRecognizer,
@@ -478,6 +480,7 @@ enum NativeView {
     Image(ImageNode),
     /// A text field and the style its text and hint are drawn in.
     Field(Retained<UITextField>, Box<FieldStyle>),
+    DatePicker(Retained<UIDatePicker>),
     /// Children go in `content`, which is as large as the content size.
     Scroll {
         scroll: Retained<UIScrollView>,
@@ -572,6 +575,7 @@ impl NativeView {
             NativeView::Button { button, .. } => button,
             NativeView::Image(i) => &i.view,
             NativeView::Field(f, _) => f,
+            NativeView::DatePicker(p) => p,
             NativeView::Scroll { scroll, .. } => scroll,
             NativeView::Navigator { view, .. }
             | NativeView::Screen { view, .. }
@@ -1080,6 +1084,8 @@ fn event_bit(kind: EventKind) -> Option<u32> {
         EventKind::TextSubmitted => bits::TEXT_SUBMITTED,
         EventKind::Scroll => bits::SCROLL,
         EventKind::ImageLoad => bits::IMAGE,
+        EventKind::DateChange => bits::DATE_CHANGED,
+        EventKind::TimeChange => bits::TIME_CHANGED,
         _ => return None,
     })
 }
@@ -1097,7 +1103,12 @@ fn new_label(mtm: MainThreadMarker) -> Retained<UILabel> {
 /// as UIKit lays out).
 fn fit(view: &UIView, max_width: Option<f32>) -> Size {
     let limit = CGSize::new(max_width.map_or(UNBOUNDED, f64::from), UNBOUNDED);
-    let size = view.sizeThatFits(limit);
+    let mut size = view.sizeThatFits(limit);
+    // Some controls (a date picker) answer zero: they size themselves with
+    // Auto Layout.
+    if size.width == 0.0 || size.height == 0.0 {
+        size = view.intrinsicContentSize();
+    }
     let width = max_width.map_or(size.width, |m| size.width.min(f64::from(m)));
     Size {
         width: width.ceil() as f32,
@@ -1691,6 +1702,21 @@ impl Backend for IosBackend<'_> {
                 field.setDelegate(Some(ProtocolObject::from_ref(&*target)));
                 NativeView::Field(field, Box::default())
             }
+            NodeKind::DatePicker => {
+                let picker = UIDatePicker::new(self.mtm);
+                picker.setPreferredDatePickerStyle(UIDatePickerStyle::Compact);
+                let target = self.target(id);
+                // SAFETY: `onDateChanged:` is an action of `EventTarget`
+                // taking the picker; `targets` keeps the target alive.
+                unsafe {
+                    picker.addTarget_action_forControlEvents(
+                        Some(&target),
+                        sel!(onDateChanged:),
+                        UIControlEvents::ValueChanged,
+                    )
+                };
+                NativeView::DatePicker(picker)
+            }
             NodeKind::ScrollView => {
                 let scroll = UIScrollView::new(self.mtm);
                 // SafeArea widgets handle insets, as on Android.
@@ -1764,6 +1790,12 @@ impl Backend for IosBackend<'_> {
             // Hidden views keep their frame and get no touches.
             self.view(node)
                 .setHidden(matches!(value, PropValue::Bool(true)));
+            return;
+        }
+        if let Some(NativeView::DatePicker(picker)) = self.nodes.get(&node) {
+            if !date_picker::set_prop(picker, name, value) {
+                log::warn!("unsupported prop {name} on date picker {node}");
+            }
             return;
         }
         match self.nodes.get_mut(&node) {

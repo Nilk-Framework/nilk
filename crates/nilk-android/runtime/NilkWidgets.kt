@@ -61,6 +61,8 @@ object NilkEvents {
     const val IMAGE_FAILED = 11
     const val TAB_SELECTED = 12
     const val NAVIGATOR_POPPED = 13
+    const val DATE_CHANGED = 14
+    const val TIME_CHANGED = 15
 
     private var busy = 0
     private val main = Handler(Looper.getMainLooper())
@@ -180,6 +182,7 @@ object NilkWidgets {
     private const val NAVIGATOR = 6
     private const val SCREEN = 7
     private const val TABS = 8
+    private const val DATE_PICKER = 9
 
     // PropValue types.
     private const val UNSET = 0
@@ -197,6 +200,7 @@ object NilkWidgets {
         NAVIGATOR -> NilkNavigator(ctx)
         SCREEN -> NilkScreen(ctx)
         TABS -> NilkTabs(ctx)
+        DATE_PICKER -> NilkDatePicker(ctx)
         else -> NilkView(ctx)
     }
 
@@ -234,6 +238,7 @@ object NilkWidgets {
                 "modal" -> view.modal = !unset && b
                 "presented" -> view.presented = !unset && b
             }
+            is NilkDatePicker -> view.setProp(name, unset, i, b)
             is NilkTabs -> if (name == "selected") view.selected = if (unset) 0 else i.toInt()
             is NilkScroll -> if (name == "axis") view.setVertical(unset || i != 0L)
             is NilkButton -> when (name) {
@@ -260,6 +265,11 @@ object NilkWidgets {
             view is NilkField -> view.listen(node, kind, on)
             view is NilkScroll -> { view.node = node; view.listening = on }
             view is NilkImage -> { view.node = node; view.listening = on }
+            view is NilkDatePicker -> {
+                view.node = node
+                if (kind == NilkEvents.DATE_CHANGED) view.listenDate = on
+                if (kind == NilkEvents.TIME_CHANGED) view.listenTime = on
+            }
         }
     }
 

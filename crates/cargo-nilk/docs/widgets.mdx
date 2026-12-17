@@ -166,6 +166,60 @@ Not supported yet: a `TextEditingController`, a focus API, and
 ignored (a `UITextField` has one line) and `TextInputAction::Next` doesn't
 move the focus.
 
+## DatePicker
+
+`DatePicker` puts the platform's date and time picker in the layout. Like
+`TextField` it is **controlled**: it shows `date` and `time`, and what the
+user picks arrives in `on_date_changed` and `on_time_changed`.
+
+```rust
+#[component]
+fn Booking() -> Widget {
+    let day = use_signal(|| Date::new(2026, 12, 24));
+    let at = use_signal(|| Time::new(9, 30));
+    ui! {
+        Column(spacing: 12, children: [
+            DatePicker(
+                display: DatePickerDisplay::Inline,
+                date: day.get(),
+                min: Date::new(2026, 12, 1),
+                max: Date::new(2027, 6, 30),
+                on_date_changed: move |d| day.set(d),
+            ),
+            DatePicker(
+                mode: DatePickerMode::Time,
+                time: at.get(),
+                minute_interval: 15,
+                on_time_changed: move |t| at.set(t),
+            ),
+        ])
+    }
+}
+```
+
+- `mode`: `DatePickerMode::Date` (the default), `Time` or `DateAndTime`.
+- `display`: how it shows itself.
+  - `DatePickerDisplay::Compact` (the default) is a small field showing the
+    value, which opens the picker when tapped: iOS's compact style, and on
+    Android a field that opens the platform's date or time dialog.
+  - `Inline` is the whole picker in the layout: a calendar for dates, and
+    iOS's inline style or Android's clock face for times. An inline
+    picker takes all the width it may.
+  - `Wheels` is spinning wheels.
+- `min` and `max` bound the days that can be picked.
+- `minute_interval`: minutes in steps that divide 60. iOS, and Android's
+  wheels, show only those minutes; Android's clock face and time dialog
+  round what the user picks to the nearest step.
+- `hour24`: `true` or `false` for a 24- or 12-hour clock; without it, the
+  device's setting.
+
+A day or time the app doesn't take (a handler that doesn't set the signal,
+say, to refuse weekends) puts the picker back on the app's value. Without
+`date` or `time`, the picker opens on today or now and keeps what the user
+picks. [`Date` and `Time`](/docs/plugins/date-picker#dates-and-times) are
+plain values, without time zones. For a picker in a dialog instead, see
+[`nilk-date-picker`](/docs/plugins/date-picker).
+
 ## Image
 
 ```rust

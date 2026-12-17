@@ -33,6 +33,9 @@ fn choose_delivery_day(day: Signal<Option<Date>>) {
 `pick_date` and `pick_time` answer `None` when the user cancels: Cancel,
 Back, a tap outside the dialog, or a swipe down on the iOS sheet.
 
+For a picker in the layout instead of a dialog, use the
+[`DatePicker`](/docs/widgets#datepicker) widget, which comes with `nilk`.
+
 ## Dates and times
 
 [`Date`] and [`Time`] come with `nilk` (and its prelude). They are plain

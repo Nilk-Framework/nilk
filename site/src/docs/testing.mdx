@@ -53,7 +53,9 @@ making the next in the same test.
   layout.
 - `app.shape()` is the same without frames, for tests about content.
 - `app.button("+1")`, `app.text_node("Count: 0")`, `app.field(n)`,
-  `app.scroll_view(n)` and `app.nth(kind, n)` find a node.
+  `app.date_picker(n)`, `app.scroll_view(n)` and `app.nth(kind, n)` find a
+  node. `app.picker_date(picker)` and `app.picker_time(picker)` are what a
+  date picker shows.
 - `app.frame(node)` is its frame; `app.backend` has the rest: `text`,
   `prop`, `styles`, `parent`, `content_size`, `scroll_offset`, and
   `find(|kind, text, props| ..)` for any search.
@@ -70,6 +72,7 @@ making the next in the same test.
 | `drag(node, &[(dx, dy), ..])` | A pan: start, one update per delta, end. |
 | `type_text(field, text)` | Types into a text field, as the keyboard would. |
 | `submit(field)` | Presses the keyboard's action key. |
+| `pick_date(picker, date)` / `pick_time(picker, time)` | Picks in a `DatePicker`, as the user would. |
 | `scroll(view, offset)` | Scrolls a scroll view or list. |
 | `back()` | Android's back button. Returns `false` if the app would close. |
 | `update(\|\| ..)` | Runs code outside the app (writing a shared signal, say), then flushes. |
