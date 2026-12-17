@@ -13,9 +13,9 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_core_foundation::CGPoint;
 use objc2_foundation::{NSData, NSObjectProtocol, NSString, NSURL};
 use objc2_ui_kit::{
-    UIGestureRecognizer, UIGestureRecognizerState, UIImage, UIImageRenderingMode, UIImageView,
-    UIPanGestureRecognizer, UIScrollView, UIScrollViewDelegate, UITextField, UITextFieldDelegate,
-    UIView, UIViewContentMode,
+    UIDatePicker, UIGestureRecognizer, UIGestureRecognizerState, UIImage, UIImageRenderingMode,
+    UIImageView, UIPanGestureRecognizer, UIScrollView, UIScrollViewDelegate, UITextField,
+    UITextFieldDelegate, UIView, UIViewContentMode,
 };
 
 use crate::STATE;
@@ -32,6 +32,8 @@ pub(crate) mod bits {
     pub const TEXT_SUBMITTED: u32 = 1 << 7;
     pub const SCROLL: u32 = 1 << 8;
     pub const IMAGE: u32 = 1 << 9;
+    pub const DATE_CHANGED: u32 = 1 << 10;
+    pub const TIME_CHANGED: u32 = 1 << 11;
     pub const PANS: u32 = PAN_START | PAN_UPDATE | PAN_END;
 }
 
@@ -120,6 +122,17 @@ define_class!(
                 _ => return,
             };
             self.emit(kind, event);
+        }
+
+        #[unsafe(method(onDateChanged:))]
+        fn on_date_changed(&self, picker: &UIDatePicker) {
+            let (date, time) = crate::date_picker::read(picker);
+            if let Some(d) = date {
+                self.emit(bits::DATE_CHANGED, Event::DateChanged(d));
+            }
+            if let Some(t) = time {
+                self.emit(bits::TIME_CHANGED, Event::TimeChanged(t));
+            }
         }
 
         #[unsafe(method(onEditingChanged:))]

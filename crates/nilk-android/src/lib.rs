@@ -1066,6 +1066,8 @@ const EVENT_IMAGE_LOADED: jint = 10;
 const EVENT_IMAGE_FAILED: jint = 11;
 const EVENT_TAB_SELECTED: jint = 12;
 const EVENT_NAVIGATOR_POPPED: jint = 13;
+const EVENT_DATE_CHANGED: jint = 14;
+const EVENT_TIME_CHANGED: jint = 15;
 
 /// Decodes an event of a `nativeEvents` batch. Lengths are in dp.
 ///
@@ -1082,6 +1084,8 @@ const EVENT_NAVIGATOR_POPPED: jint = 13;
 /// | 11 | image failed | | | the error |
 /// | 12 | tab selected | index | | |
 /// | 13 | navigator popped | screens left | | |
+/// | 14 | date changed | year, month | day | |
+/// | 15 | time changed | hour, minute | | |
 fn decode_event(kind: jint, [a, b, c, d]: [f32; 4], text: Option<String>) -> Option<Event> {
     let at = Offset { dx: a, dy: b };
     let cd = Offset { dx: c, dy: d };
@@ -1109,6 +1113,10 @@ fn decode_event(kind: jint, [a, b, c, d]: [f32; 4], text: Option<String>) -> Opt
         EVENT_IMAGE_FAILED => Event::ImageFailed(text.unwrap_or_default()),
         EVENT_TAB_SELECTED => Event::TabSelected(a as usize),
         EVENT_NAVIGATOR_POPPED => Event::NavigatorPopped(a as usize),
+        EVENT_DATE_CHANGED => {
+            Event::DateChanged(nilk_core::Date::try_new(a as i32, b as u8, c as u8)?)
+        }
+        EVENT_TIME_CHANGED => Event::TimeChanged(nilk_core::Time::try_new(a as u8, b as u8)?),
         _ => return None,
     })
 }

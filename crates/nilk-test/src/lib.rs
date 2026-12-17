@@ -22,6 +22,22 @@ pub const CHAR_WIDTH: f32 = 8.0;
 pub const LINE_HEIGHT: f32 = 20.0;
 /// Height of a text field in the mock (one line).
 pub const FIELD_HEIGHT: f32 = 48.0;
+/// The mock size of a compact date `DatePicker` (a time one is half as
+/// wide, a date-and-time one twice).
+pub const DATE_PICKER_COMPACT: Size = Size {
+    width: 120.0,
+    height: 36.0,
+};
+/// The mock size of an inline `DatePicker`.
+pub const DATE_PICKER_INLINE: Size = Size {
+    width: 320.0,
+    height: 330.0,
+};
+/// The mock size of a wheels `DatePicker`.
+pub const DATE_PICKER_WHEELS: Size = Size {
+    width: 320.0,
+    height: 216.0,
+};
 /// The height of a header or a tab bar on the mock backend.
 pub const BAR_HEIGHT: f32 = 56.0;
 /// The window `TestApp` lays out into.
@@ -435,6 +451,13 @@ impl MockBackend {
                     Some(PropValue::Str(v)) => out.push_str(&format!("Image {v:?}")),
                     _ => out.push_str("Image"),
                 },
+                NodeKind::DatePicker => {
+                    out.push_str("DatePicker");
+                    if let Some(v) = picker_value(&n.props) {
+                        out.push(' ');
+                        out.push_str(&v);
+                    }
+                }
                 NodeKind::Screen => {
                     out.push_str("Screen");
                     for key in ["title", "tab_title"] {
@@ -532,6 +555,24 @@ impl MockBackend {
                     _ => 1.0,
                 };
                 Size::new(max_width.unwrap_or(200.0).min(200.0), FIELD_HEIGHT * lines)
+            }
+            (NodeKind::DatePicker, _) => {
+                let int = |name| match n.props.get(name) {
+                    Some(PropValue::Int(i)) => *i,
+                    _ => 0,
+                };
+                match (int("display"), int("mode")) {
+                    // Compact: a field as wide as its value.
+                    (0, 1) => {
+                        Size::new(DATE_PICKER_COMPACT.width / 2.0, DATE_PICKER_COMPACT.height)
+                    }
+                    (0, 2) => {
+                        Size::new(DATE_PICKER_COMPACT.width * 2.0, DATE_PICKER_COMPACT.height)
+                    }
+                    (0, _) => DATE_PICKER_COMPACT,
+                    (1, _) => DATE_PICKER_INLINE,
+                    _ => DATE_PICKER_WHEELS,
+                }
             }
             (kind, _) => panic!("measure_node on {kind:?} {node}"),
         }
@@ -854,6 +895,7 @@ impl Backend for MockBackend {
                         None
                     }
                 }),
+                NodeKind::DatePicker => picker_value(&n.props),
                 _ => None,
             };
             let frame = n.frame.map(|r| DebugFrame {
@@ -1450,6 +1492,46 @@ impl TestApp {
         self.nth(NodeKind::TextField, n)
     }
 
+    /// The date picker (`n`th, depth-first).
+    pub fn date_picker(&self, n: usize) -> NodeId {
+        self.nth(NodeKind::DatePicker, n)
+    }
+
+    /// The user picks day `date` in date picker `node`; then flushes.
+    pub fn pick_date(&mut self, node: NodeId, date: nilk_core::Date) {
+        // The native picker changes before it reports.
+        self.backend
+            .node(node)
+            .props
+            .insert("date".into(), PropValue::Int(nilk_core::encode_date(date)));
+        self.send(node, Event::DateChanged(date));
+    }
+
+    /// The user picks time `time` in date picker `node`; then flushes.
+    pub fn pick_time(&mut self, node: NodeId, time: nilk_core::Time) {
+        self.backend
+            .node(node)
+            .props
+            .insert("time".into(), PropValue::Int(nilk_core::encode_time(time)));
+        self.send(node, Event::TimeChanged(time));
+    }
+
+    /// The day date picker `node` shows, if it has one.
+    pub fn picker_date(&self, node: NodeId) -> Option<nilk_core::Date> {
+        match self.backend.prop(node, "date") {
+            Some(PropValue::Int(v)) => nilk_core::decode_date(*v),
+            _ => None,
+        }
+    }
+
+    /// The time date picker `node` shows, if it has one.
+    pub fn picker_time(&self, node: NodeId) -> Option<nilk_core::Time> {
+        match self.backend.prop(node, "time") {
+            Some(PropValue::Int(v)) => nilk_core::decode_time(*v),
+            _ => None,
+        }
+    }
+
     /// The scroll view (`n`th, depth-first).
     pub fn scroll_view(&self, n: usize) -> NodeId {
         self.nth(NodeKind::ScrollView, n)
@@ -1615,5 +1697,23 @@ mod debug_tree_tests {
             nodes.iter().any(|n| n.frame.is_some()),
             "expected at least one node with a frame"
         );
+    }
+}
+
+/// A date picker's value for the tree: `2026-12-24`, `09:30`, or both.
+fn picker_value(props: &BTreeMap<String, PropValue>) -> Option<String> {
+    let date = match props.get("date") {
+        Some(PropValue::Int(v)) => nilk_core::decode_date(*v),
+        _ => None,
+    };
+    let time = match props.get("time") {
+        Some(PropValue::Int(v)) => nilk_core::decode_time(*v),
+        _ => None,
+    };
+    match (date, time) {
+        (Some(d), Some(t)) => Some(format!("{d} {t}")),
+        (Some(d), None) => Some(d.to_string()),
+        (None, Some(t)) => Some(t.to_string()),
+        (None, None) => None,
     }
 }

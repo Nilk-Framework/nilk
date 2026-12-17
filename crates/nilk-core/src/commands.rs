@@ -45,7 +45,7 @@
 //! `reset`.
 //!
 //! - Node kinds: 0 View, 1 Text, 2 Button, 3 Image, 4 TextField,
-//!   5 ScrollView, 6 Navigator, 7 Screen, 8 Tabs.
+//!   5 ScrollView, 6 Navigator, 7 Screen, 8 Tabs, 9 DatePicker.
 //! - Prop tags: 0 unset, 1 `str`, 2 `i64`, 3 `f64`, 4 `bool`.
 //! - Style slots: 0 background (`u32` ARGB), 1 opacity (`f32`), 2 clip
 //!   (`bool` present, then `f32` top-left, top-right, bottom-right,
@@ -57,8 +57,8 @@
 //!   present, then a decoration with only its gradient), 8 color filter
 //!   (`u8` 0 none, 1 mode: `u32` ARGB and `u8` blend mode in `BlendMode`'s
 //!   order; 2 matrix: 20 `f32`).
-//! - Event kinds: in [`EventKind`]'s order, from 0 (Press) to 13
-//!   (TabSelect).
+//! - Event kinds: in [`EventKind`]'s order, from 0 (Press) to 15
+//!   (TimeChange).
 //! - Transitions: 0 none, 1 push, 2 pop.
 //!
 //! A text style is a `u16` mask of the fields present (bit 0 color, 1 size,
@@ -794,10 +794,11 @@ fn kind_code(kind: NodeKind) -> u8 {
         NodeKind::Navigator => 6,
         NodeKind::Screen => 7,
         NodeKind::Tabs => 8,
+        NodeKind::DatePicker => 9,
     }
 }
 
-const KINDS: [NodeKind; 9] = [
+const KINDS: [NodeKind; 10] = [
     NodeKind::View,
     NodeKind::Text,
     NodeKind::Button,
@@ -807,9 +808,10 @@ const KINDS: [NodeKind; 9] = [
     NodeKind::Navigator,
     NodeKind::Screen,
     NodeKind::Tabs,
+    NodeKind::DatePicker,
 ];
 
-const EVENTS: [EventKind; 14] = [
+const EVENTS: [EventKind; 16] = [
     EventKind::Press,
     EventKind::Tap,
     EventKind::DoubleTap,
@@ -824,6 +826,8 @@ const EVENTS: [EventKind; 14] = [
     EventKind::Layout,
     EventKind::NavigatorPop,
     EventKind::TabSelect,
+    EventKind::DateChange,
+    EventKind::TimeChange,
 ];
 
 fn event_code(event: EventKind) -> u8 {
