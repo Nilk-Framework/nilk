@@ -569,7 +569,7 @@ pub fn use_is_fetching(filters: impl Into<QueryFilters>) -> usize {
         let count = Signal::new(client.is_fetching(filters.clone()));
         let id = client.next_id();
         let c = client.clone();
-        client.add_fetch_listener(
+        client.add_listener(
             id,
             Rc::new(move || {
                 let n = c.is_fetching(filters.clone());
@@ -580,7 +580,7 @@ pub fn use_is_fetching(filters: impl Into<QueryFilters>) -> usize {
         );
         create_effect(move || {
             let client = client.clone();
-            on_cleanup(move || client.remove_fetch_listener(id));
+            on_cleanup(move || client.remove_listener(id));
         });
         count
     });
