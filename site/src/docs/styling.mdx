@@ -191,11 +191,31 @@ The properties a `Style` has:
 | Position | `position` (`Position::Absolute` takes the view out of the flow), `top`, `left`, `right`, `bottom` (from the parent's padding box) |
 | Spacing | `padding`, `padding_horizontal`, `padding_vertical`, `padding_left`, `padding_top`, `padding_right`, `padding_bottom`, and the same for `margin` |
 | Size | `width`, `height`, `min_width`, `max_width`, `min_height`, `max_height`, `aspect_ratio` |
-| Box | `background_color`, `opacity`, `overflow` (`Overflow::Hidden` clips the children) |
+| Box | `background_color`, `background_gradient` (a `StyleGradient`: see below), `opacity`, `overflow` (`Overflow::Hidden` clips the children) |
 | Borders | `border_width`, `border_color`, `border_radius`, and per side or corner: `border_top_width` (`_right`, `_bottom`, `_left`), `border_top_color`, `border_top_left_radius` (`_top_right`, `_bottom_right`, `_bottom_left`) |
 | Shadow | `shadow_color`, `shadow_offset` (an `Offset`), `shadow_opacity` (drawn while above 0, as on iOS), `shadow_radius`, `elevation` (a Material-style shadow, on every platform) |
 | Transform | `transform` (a `ViewTransform`: `ViewTransform::new().rotate(45).scale(1.2)`), `z_index` |
 | Text | `color`, `font_size`, `font_weight`, `font_style`, `font_family`, `letter_spacing`, `line_height` (in logical pixels), `text_align`, `text_decoration_line`, `text_decoration_color`, `text_decoration_style`, `text_transform` (`TextTransform::Uppercase`, `Lowercase`, `Capitalize`), `text_shadow_color`, `text_shadow_offset`, `text_shadow_radius`, `max_font_size_multiplier` (caps how much the system text size enlarges it) |
+
+`background_gradient` takes a `StyleGradient`, a linear gradient that fits in
+a `Style` (which is `Copy`): `StyleGradient::new([a, b])` runs left to right,
+with optional `begin` and `end` (`Alignment`s) and `stops`, as `LinearGradient`
+does. It holds up to 8 colors, and more don't compile. It is painted over
+`background_color`, inside `border_radius`. For a radial or sweep gradient, or
+more colors, use `BoxDecoration` (above).
+
+```rust
+StyleSheet! {
+    sheet {
+        banner: {
+            height: 80,
+            border_radius: 12,
+            background_gradient: StyleGradient::new([Color::hex("#4F46E5"), Color::hex("#06B6D4")])
+                .end(Alignment::BOTTOM_RIGHT),
+        },
+    }
+}
+```
 
 `JustifyContent` and `AlignItems` are other names for
 `MainAxisAlignment` and `CrossAxisAlignment`, so they take the same values.

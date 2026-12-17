@@ -19,11 +19,11 @@
 use std::fmt;
 use std::rc::Rc;
 
-use crate::decoration::{Border, BorderSide, BoxDecoration, BoxShadow, Offset};
+use crate::decoration::{Border, BorderSide, BoxDecoration, BoxShadow, LinearGradient, Offset};
 use crate::interactive::{InputDecoration, TextField, TextInputAction, TextInputType};
 use crate::layout::{
-    Axis, CrossAxisAlignment, Dimension, EdgeInsets, FlexFactors, Insets, IntoDimension, IntoDp,
-    MainAxisAlignment, WrapAlignment,
+    Alignment, Axis, CrossAxisAlignment, Dimension, EdgeInsets, FlexFactors, Insets, IntoDimension,
+    IntoDp, MainAxisAlignment, WrapAlignment,
 };
 use crate::layout_widgets::Transform;
 use crate::layout_widgets::{ClipRRect, Expanded, Opacity, Padding, Wrap};
@@ -119,6 +119,78 @@ pub enum FlexDirection {
     Row,
 }
 
+/// The most colors a [`StyleGradient`] holds.
+pub const MAX_GRADIENT_COLORS: usize = 8;
+
+/// A linear gradient that fits in a [`Style`], which is `Copy`: up to
+/// [`MAX_GRADIENT_COLORS`] colors, held inline. Becomes a [`LinearGradient`]
+/// when the view is built; use `BoxDecoration` for more colors, or for a
+/// radial or sweep gradient.
+///
+/// `StyleGradient::new([Colors::BLUE, Colors::PURPLE]).end(Alignment::BOTTOM_CENTER)`
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StyleGradient {
+    begin: Alignment,
+    end: Alignment,
+    colors: [Color; MAX_GRADIENT_COLORS],
+    stops: Option<[f32; MAX_GRADIENT_COLORS]>,
+    len: usize,
+}
+
+impl StyleGradient {
+    /// Left to right through `colors`, spread evenly. More than
+    /// [`MAX_GRADIENT_COLORS`] colors don't compile.
+    pub fn new<const N: usize>(colors: [Color; N]) -> StyleGradient {
+        const {
+            assert!(
+                N <= MAX_GRADIENT_COLORS,
+                "a StyleGradient holds at most 8 colors"
+            )
+        };
+        let mut all = [Color::new(0); MAX_GRADIENT_COLORS];
+        all[..N].copy_from_slice(&colors);
+        StyleGradient {
+            begin: Alignment::CENTER_LEFT,
+            end: Alignment::CENTER_RIGHT,
+            colors: all,
+            stops: None,
+            len: N,
+        }
+    }
+
+    pub fn begin(mut self, begin: Alignment) -> Self {
+        self.begin = begin;
+        self
+    }
+
+    pub fn end(mut self, end: Alignment) -> Self {
+        self.end = end;
+        self
+    }
+
+    /// One stop per color, 0.0 to 1.0, increasing. The count must match the
+    /// colors'.
+    pub fn stops<const N: usize>(mut self, stops: [f32; N]) -> Self {
+        assert!(N == self.len, "{N} stops for {} colors", self.len);
+        let mut all = [0.0; MAX_GRADIENT_COLORS];
+        all[..N].copy_from_slice(&stops);
+        self.stops = Some(all);
+        self
+    }
+}
+
+impl From<StyleGradient> for LinearGradient {
+    fn from(g: StyleGradient) -> LinearGradient {
+        let mut l = LinearGradient::new(g.colors[..g.len].iter().copied())
+            .begin(g.begin)
+            .end(g.end);
+        if let Some(stops) = g.stops {
+            l = l.stops(stops[..g.len].iter().copied());
+        }
+        l
+    }
+}
+
 /// A React Native-style style: layout and decoration for a [`View`], text
 /// properties for a `Text` (`Text::style` accepts a `Style`). Usually
 /// declared with `StyleSheet!`, or built with setters:
@@ -141,6 +213,8 @@ pub struct Style {
     /// (wraps the view in `Expanded`).
     pub flex: Option<f32>,
     pub background_color: Option<Color>,
+    /// Painted over `background_color`.
+    pub background_gradient: Option<StyleGradient>,
     pub border_radius: Option<f32>,
     pub border_width: Option<f32>,
     pub border_color: Option<Color>,
@@ -343,6 +417,7 @@ impl Style {
             height,
             flex,
             background_color,
+            background_gradient,
             border_radius,
             border_width,
             border_color,
@@ -413,6 +488,7 @@ impl Style {
             height: other.height.or(height),
             flex: other.flex.or(flex),
             background_color: other.background_color.or(background_color),
+            background_gradient: other.background_gradient.or(background_gradient),
             border_radius: other.border_radius.or(border_radius),
             border_width: other.border_width.or(border_width),
             border_color: other.border_color.or(border_color),
@@ -625,6 +701,8 @@ style_setters! {
     height: height = impl IntoDimension => IntoDimension::into_dimension;
     flex: flex = impl IntoDp => IntoDp::into_dp;
     background_color: background_color = Color => |v| v;
+    /// A linear gradient over the background color.
+    background_gradient: background_gradient = StyleGradient => |v| v;
     border_radius: border_radius = impl IntoDp => IntoDp::into_dp;
     border_width: border_width = impl IntoDp => IntoDp::into_dp;
     border_color: border_color = Color => |v| v;
@@ -1064,6 +1142,7 @@ impl From<View> for Widget {
         let border = s.border();
         let shadows = s.shadows();
         let decorated = s.background_color.is_some()
+            || s.background_gradient.is_some()
             || radius.is_some()
             || border.is_some()
             || !shadows.is_empty();
@@ -1083,6 +1162,9 @@ impl From<View> for Widget {
                 let mut d = BoxDecoration::new();
                 if let Some(color) = s.background_color {
                     d = d.color(color);
+                }
+                if let Some(g) = s.background_gradient {
+                    d = d.gradient(LinearGradient::from(g));
                 }
                 if let Some(r) = radius {
                     d = d.border_radius(r);

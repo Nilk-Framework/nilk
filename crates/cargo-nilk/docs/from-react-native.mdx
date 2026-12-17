@@ -163,6 +163,9 @@ StyleSheet! {
 The full list of properties is on the [Styling](/docs/styling#stylesheet)
 page. Differences:
 
+- Gradients are typed, not React Native's `experimental_backgroundImage`
+  string: `background_gradient: StyleGradient::new([a, b])`, with `begin`,
+  `end` and `stops`. There is no CSS angle yet.
 - Style arrays work (`style={[sheet.card, sheet.active]}`), as do
   `Style::merge` and conditional entries via
   `[Some(sheet.card), active.then_some(sheet.active)]` or a tuple of up to six
