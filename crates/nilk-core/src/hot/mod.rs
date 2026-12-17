@@ -1263,6 +1263,7 @@ mod builtins {
                         ),
                         "Style" => method(call("Style::new", vec![]), "gap", vec![Lit::Int(2)]),
                         "Alignment" => path("Alignment::CENTER"),
+                        "BoxFit" => path("BoxFit::Cover"),
                         "FontWeight" => path("FontWeight::BOLD"),
                         "MainAxisAlignment" | "JustifyContent" | "WrapAlignment" => {
                             path(&format!("{ty}::End"))
