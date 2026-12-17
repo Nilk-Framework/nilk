@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use nilk::TaskHandle;
 use serde::Serialize;
 
+use crate::events::{CacheEvent, Callbacks};
 use crate::key::QueryKey;
+use crate::mutation::{MutationDefaults, MutationEntry};
 use crate::options::{BoxFuture, Config, QueryDefaults, QueryOptions};
 
 /// Starts one attempt of a query's fetch, and compares its data. Typed by
@@ -325,13 +327,18 @@ impl<K: Serialize> From<K> for QueryFilters {
 type Predicate = Rc<dyn Fn(&QueryState) -> bool>;
 type Listener = Rc<dyn Fn()>;
 
-struct Inner {
+pub(crate) struct Inner {
     cache: RefCell<HashMap<QueryKey, Entry>>,
     defaults: RefCell<QueryDefaults>,
     key_defaults: RefCell<Vec<(QueryKey, QueryDefaults)>>,
     clock: Rc<dyn Fn() -> Instant>,
     next_id: Cell<u64>,
-    fetch_listeners: RefCell<Vec<(u64, Listener)>>,
+    /// Told of every change to a query or mutation (the counting hooks).
+    listeners: RefCell<Vec<(u64, Listener)>>,
+    pub(crate) mutations: RefCell<Vec<MutationEntry>>,
+    pub(crate) mutation_defaults: RefCell<MutationDefaults>,
+    pub(crate) mutation_key_defaults: RefCell<Vec<(QueryKey, MutationDefaults)>>,
+    pub(crate) callbacks: RefCell<Callbacks>,
 }
 
 /// The cache of queries, and what fetches, refetches and invalidates them.
@@ -347,7 +354,7 @@ struct Inner {
 /// }));
 /// ```
 #[derive(Clone)]
-pub struct QueryClient(Rc<Inner>);
+pub struct QueryClient(pub(crate) Rc<Inner>);
 
 impl Default for QueryClient {
     fn default() -> Self {
@@ -371,7 +378,11 @@ impl QueryClient {
             key_defaults: RefCell::new(Vec::new()),
             clock: Rc::new(now),
             next_id: Cell::new(1),
-            fetch_listeners: RefCell::new(Vec::new()),
+            listeners: RefCell::new(Vec::new()),
+            mutations: RefCell::new(Vec::new()),
+            mutation_defaults: RefCell::new(MutationDefaults::default()),
+            mutation_key_defaults: RefCell::new(Vec::new()),
+            callbacks: RefCell::new(Callbacks::default()),
         }))
     }
 
@@ -432,17 +443,25 @@ impl QueryClient {
             fetch: options.fetch.clone(),
         });
         let now = self.now();
-        let mut cache = self.0.cache.borrow_mut();
-        let entry = cache.entry(options.key.clone()).or_insert_with(|| {
-            let mut e = Entry::new(options.key.clone(), config.clone(), now);
-            if let Some((data, at)) = &options.initial_data {
-                e.data = Some(data.clone() as Rc<dyn Any>);
-                e.data_updated_at = Some(at.unwrap_or(now));
-            }
-            e
-        });
-        entry.fetcher = Some(fetcher);
-        entry.config = config.clone();
+        let added = {
+            let mut cache = self.0.cache.borrow_mut();
+            let mut added = false;
+            let entry = cache.entry(options.key.clone()).or_insert_with(|| {
+                added = true;
+                let mut e = Entry::new(options.key.clone(), config.clone(), now);
+                if let Some((data, at)) = &options.initial_data {
+                    e.data = Some(data.clone() as Rc<dyn Any>);
+                    e.data_updated_at = Some(at.unwrap_or(now));
+                }
+                e
+            });
+            entry.fetcher = Some(fetcher);
+            entry.config = config.clone();
+            added
+        };
+        if added {
+            self.emit(CacheEvent::QueryAdded(options.key.clone()));
+        }
         config
     }
 
@@ -546,6 +565,8 @@ impl QueryClient {
         result: Result<Box<dyn Any + Send>, Box<dyn Any + Send>>,
     ) {
         let now = self.now();
+        // The outcome, once there are no more retries.
+        let mut outcome: Option<Result<Rc<dyn Any>, Rc<dyn Any>>> = None;
         let retry_in = {
             let mut cache = self.0.cache.borrow_mut();
             let Some(e) = cache.get_mut(key) else {
@@ -573,6 +594,7 @@ impl QueryClient {
                     e.failure_reason = None;
                     e.invalidated = false;
                     e.fetch = None;
+                    outcome = e.data.clone().map(Ok);
                     None
                 }
                 Err(error) => {
@@ -584,6 +606,7 @@ impl QueryClient {
                     if e.config.retry.should_retry(failures, &*error) {
                         Some(e.config.retry_delay.delay(failures))
                     } else {
+                        outcome = Some(Err(error.clone()));
                         e.error = Some(error);
                         e.error_updated_at = Some(now);
                         e.error_update_count += 1;
@@ -602,6 +625,10 @@ impl QueryClient {
             self.set_task(key, id, task);
         }
         self.notify(key);
+        if let Some(outcome) = &outcome {
+            let result = outcome.as_ref().map(|d| &**d).map_err(|e| &**e);
+            self.query_callbacks(key, result);
+        }
         self.sweep();
     }
 
@@ -612,9 +639,15 @@ impl QueryClient {
         for o in observers.into_iter().flatten() {
             o.changed();
         }
+        self.notify_listeners();
+        self.emit(CacheEvent::QueryUpdated(key.clone()));
+    }
+
+    /// Tells the counting hooks that something changed.
+    pub(crate) fn notify_listeners(&self) {
         let listeners: Vec<_> = self
             .0
-            .fetch_listeners
+            .listeners
             .borrow()
             .iter()
             .map(|(_, f)| f.clone())
@@ -624,21 +657,19 @@ impl QueryClient {
         }
     }
 
-    pub(crate) fn add_fetch_listener(&self, id: u64, f: Rc<dyn Fn()>) {
-        self.0.fetch_listeners.borrow_mut().push((id, f));
+    pub(crate) fn add_listener(&self, id: u64, f: Rc<dyn Fn()>) {
+        self.0.listeners.borrow_mut().push((id, f));
     }
 
-    pub(crate) fn remove_fetch_listener(&self, id: u64) {
-        self.0
-            .fetch_listeners
-            .borrow_mut()
-            .retain(|(i, _)| *i != id);
+    pub(crate) fn remove_listener(&self, id: u64) {
+        self.0.listeners.borrow_mut().retain(|(i, _)| *i != id);
     }
 
-    /// Drops the queries no component has used for their `gc_time`. Run by
-    /// every cache operation rather than a timer per query, so no task is
-    /// left waiting (which would keep `TestApp::settle` from returning).
-    fn sweep(&self) {
+    /// Drops the queries no component has used for their `gc_time`, and
+    /// the finished mutations no component shows. Run by every cache
+    /// operation rather than a timer per query, so no task is left waiting
+    /// (which would keep `TestApp::settle` from returning).
+    pub(crate) fn sweep(&self) {
         let now = self.now();
         let removed: Vec<Entry> = {
             let mut cache = self.0.cache.borrow_mut();
@@ -657,8 +688,12 @@ impl QueryClient {
                 .collect();
             expired.iter().filter_map(|k| cache.remove(k)).collect()
         };
+        for e in &removed {
+            self.emit(CacheEvent::QueryRemoved(e.key.clone()));
+        }
         // Data is dropped here, with the cache free again.
         drop(removed);
+        self.sweep_mutations();
     }
 
     fn matching(&self, filters: &QueryFilters) -> Vec<QueryKey> {
@@ -717,9 +752,11 @@ impl QueryClient {
             return;
         };
         let now = self.now();
+        let mut added = false;
         let replaced = {
             let mut cache = self.0.cache.borrow_mut();
             let entry = cache.entry(key.clone()).or_insert_with(|| {
+                added = true;
                 let config = self.config_for(&key, &QueryDefaults::default());
                 Entry::new(key.clone(), config, now)
             });
@@ -735,6 +772,9 @@ impl QueryClient {
             replaced
         };
         drop((replaced, old));
+        if added {
+            self.emit(CacheEvent::QueryAdded(key.clone()));
+        }
         self.notify(&key);
     }
 
@@ -864,8 +904,12 @@ impl QueryClient {
                 if let Some(task) = removed.as_ref().and_then(|e| e.fetch.as_ref()?.task) {
                     task.cancel();
                 }
+                let was_there = removed.is_some();
                 drop(removed);
                 self.notify(&key);
+                if was_there {
+                    self.emit(CacheEvent::QueryRemoved(key.clone()));
+                }
             }
         }
     }
@@ -922,12 +966,14 @@ impl QueryClient {
 
     /// Empties the cache: on logout, say. Running fetches are cancelled;
     /// components using a query show it as pending until they fetch again.
+    /// Finished mutations are forgotten too; those still running carry on.
     pub fn clear(&self) {
         let all: Vec<QueryKey> = self.0.cache.borrow().keys().cloned().collect();
         self.remove_queries(QueryFilters::all());
         for key in all {
             self.notify(&key);
         }
+        self.clear_mutations();
     }
 }
 
