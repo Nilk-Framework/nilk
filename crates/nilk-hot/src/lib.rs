@@ -418,6 +418,16 @@ pub const BUILTINS: &[Builtin] = &[
         widgets: CHILD,
     },
     Builtin {
+        name: "FittedBox",
+        positional: &[],
+        lits: &[
+            ("fit", Value("BoxFit")),
+            ("alignment", Value("Alignment")),
+            ("clip", Bool),
+        ],
+        widgets: CHILD,
+    },
+    Builtin {
         name: "ClipRRect",
         positional: &[],
         lits: &[],

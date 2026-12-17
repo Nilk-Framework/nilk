@@ -10,9 +10,12 @@ use taffy::{AvailableSpace, TaffyTree};
 use crate::arena::Arena;
 use crate::backend::{Backend, EventKind, NodeId, NodeKind, PropValue};
 use crate::hooks::{self, HookSlot};
-use crate::layout::{EdgeInsets, LayoutKind, LayoutSpec, Mode, Orientation, Rect, Size};
+use crate::interactive::BoxFit;
+use crate::layout::{
+    Alignment, EdgeInsets, LayoutKind, LayoutSpec, Mode, Orientation, Rect, Size, fitted_transform,
+};
 use crate::reactive::{self, ObserverKey, ScopeId, Signal};
-use crate::style::StyleProp;
+use crate::style::{StyleProp, ViewTransform};
 use crate::text::{TextLayout, TextWidthBasis};
 use crate::widget::{
     AnyComponent, Event, Handler, Measure, VComponent, VElement, Widget, component,
@@ -104,6 +107,8 @@ struct NodeData {
     style: taffy::Style,
     /// Last frame sent to the backend.
     frame: Option<Rect>,
+    /// Last transform sent to a `FittedBox`'s content.
+    fitted: Option<ViewTransform>,
 }
 
 /// Rounds of memo/render/effect processing one flush may take before it
@@ -284,6 +289,7 @@ impl VirtualDom {
                 wants: [false; 2],
                 style: taffy::Style::default(),
                 frame: None,
+                fitted: None,
             },
         );
         self.dirty_spec.insert(root);
@@ -1130,7 +1136,7 @@ impl VirtualDom {
             .expect("taffy layout");
 
         let mut frames = Vec::new();
-        self.collect_frames(root, (0.0, 0.0), &mut frames);
+        self.collect_frames(root, (0.0, 0.0), &mut frames, b);
         if !frames.is_empty() {
             b.set_frames(&frames);
         }
@@ -1142,7 +1148,13 @@ impl VirtualDom {
 
     /// Frames of native views relative to their native parent: offsets of
     /// layout-only nodes in between are added up.
-    fn collect_frames(&mut self, node: NodeId, origin: (f32, f32), out: &mut Vec<(NodeId, Rect)>) {
+    fn collect_frames(
+        &mut self,
+        node: NodeId,
+        origin: (f32, f32),
+        out: &mut Vec<(NodeId, Rect)>,
+        b: &mut dyn Backend,
+    ) {
         let is_root = Some(node) == self.root_node;
         let data = self.nodes.get_mut(&node).expect("node");
         let layout = self.taffy.layout(data.taffy).expect("taffy layout");
@@ -1184,9 +1196,40 @@ impl VirtualDom {
                 self.pending_content.push((node, size));
             }
         }
+        if let LayoutKind::Fitted { fit, alignment } = self.nodes[&node].spec.kind {
+            self.fit_child(node, fit, alignment, b);
+        }
         for i in 0..self.nodes[&node].children.len() {
             let c = self.nodes[&node].children[i];
-            self.collect_frames(c, child_origin, out);
+            self.collect_frames(c, child_origin, out, b);
+        }
+    }
+
+    /// Draws a `FittedBox`'s content scaled and placed to fit, from the
+    /// sizes Taffy just computed. Sent only when it changes.
+    fn fit_child(&mut self, node: NodeId, fit: BoxFit, alignment: Alignment, b: &mut dyn Backend) {
+        let Some(&content) = self.nodes[&node].children.first() else {
+            return;
+        };
+        let size = |n: NodeId| {
+            let l = self
+                .taffy
+                .layout(self.nodes[&n].taffy)
+                .expect("taffy layout");
+            (l.size, l.location)
+        };
+        let (outer, _) = size(node);
+        let (inner, at) = size(content);
+        let transform = fitted_transform(
+            fit,
+            alignment,
+            Size::new(outer.width, outer.height),
+            Rect::new(at.x, at.y, inner.width, inner.height),
+        );
+        let data = self.nodes.get_mut(&content).expect("node");
+        if data.fitted.unwrap_or(ViewTransform::IDENTITY) != transform {
+            data.fitted = Some(transform);
+            b.set_style_prop(content, &StyleProp::Transform(transform));
         }
     }
 
@@ -1293,6 +1336,7 @@ impl VirtualDom {
                 wants: [false; 2],
                 style: taffy::Style::default(),
                 frame: None,
+                fitted: None,
             },
         );
         for child in &e.children {

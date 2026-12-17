@@ -374,10 +374,17 @@ impl MockBackend {
     /// The first node (depth-first from the root) whose last value for
     /// `style`'s variant equals `style`.
     pub fn find_styled(&self, style: &StyleProp) -> Option<NodeId> {
+        self.find_style_where(|s| s == style)
+    }
+
+    /// The first node (depth-first from the root) with a style `pred`
+    /// accepts, for values that aren't known in advance (a computed
+    /// transform).
+    pub fn find_style_where(&self, pred: impl Fn(&StyleProp) -> bool) -> Option<NodeId> {
         let mut stack: Vec<NodeId> = self.root.into_iter().collect();
         while let Some(id) = stack.pop() {
             let n = &self.nodes[&id];
-            if n.styles.contains(style) {
+            if n.styles.iter().any(&pred) {
                 return Some(id);
             }
             stack.extend(n.children.iter().rev());

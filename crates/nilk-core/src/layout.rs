@@ -17,6 +17,9 @@
 
 use std::fmt;
 
+use crate::interactive::BoxFit;
+use crate::style::ViewTransform;
+
 /// A value in logical pixels (dp on Android, points on iOS). Implemented for
 /// the number types, so both `16` and `16.0` work.
 pub trait IntoDp {
@@ -409,6 +412,12 @@ pub(crate) enum LayoutKind {
     #[default]
     Box,
     Aligned(Alignment),
+    /// A `FittedBox`: its child is laid out unconstrained, then drawn
+    /// scaled and placed to fit (see `vdom`'s `fitted_transform`).
+    Fitted {
+        fit: BoxFit,
+        alignment: Alignment,
+    },
     Flex {
         axis: Axis,
         main: MainAxisAlignment,
@@ -504,7 +513,10 @@ impl LayoutSpec {
             LayoutKind::Flex { axis: a, .. } => cross_index(*a) == axis,
             LayoutKind::Stack { .. } => self.size(axis).is_none(),
             LayoutKind::Scroll { axis: a } => cross_index(*a) == axis,
-            LayoutKind::Aligned(_) | LayoutKind::Wrap { .. } | LayoutKind::Leaf => false,
+            LayoutKind::Aligned(_)
+            | LayoutKind::Fitted { .. }
+            | LayoutKind::Wrap { .. }
+            | LayoutKind::Leaf => false,
         }
     }
 
@@ -559,6 +571,8 @@ impl LayoutSpec {
                 })
             }
             LayoutKind::Aligned(_) => own.map(Mode::loosen),
+            // Laid out at its natural size, then scaled to fit.
+            LayoutKind::Fitted { .. } => [Mode::Unbounded; 2],
             LayoutKind::Flex { axis, cross, .. } => {
                 let main = match (child.flex_factors, child.flex) {
                     (Some(f), _) if f.grow > 0.0 || f.basis.is_some() => Mode::Loose,
@@ -625,6 +639,15 @@ impl LayoutSpec {
             LayoutKind::Box | LayoutKind::Leaf => {
                 s.display = Display::Flex;
                 s.flex_direction = FlexDirection::Column;
+                s.align_items = AlignItems::START;
+                s.justify_content = JustifyContent::START;
+            }
+            LayoutKind::Fitted { .. } => {
+                // A row, so the child's width is its main size: its natural
+                // one (it doesn't shrink), where a column would fit it to
+                // this box.
+                s.display = Display::Flex;
+                s.flex_direction = FlexDirection::Row;
                 s.align_items = AlignItems::START;
                 s.justify_content = JustifyContent::START;
             }
@@ -742,6 +765,16 @@ impl LayoutSpec {
                 self::Dimension::to_taffy_max_lpa,
             ),
         };
+        if let LayoutKind::Fitted { .. } = self.kind {
+            // Never wider or taller than a bounded parent: the child's
+            // natural size is what gets scaled down, not the box.
+            if modes[0] != Mode::Unbounded && self.max_size[0].is_none() {
+                s.max_size.width = percent(1.0);
+            }
+            if modes[1] != Mode::Unbounded && self.max_size[1].is_none() {
+                s.max_size.height = percent(1.0);
+            }
+        }
         s.padding = Rect {
             left: length(self.padding.left),
             right: length(self.padding.right),
@@ -886,6 +919,44 @@ impl LayoutSpec {
     }
 }
 
+/// The transform that draws a child of natural frame `content` (relative
+/// to its parent) inside a box of size `outer`, scaled by `fit` and placed
+/// by `alignment`. Transforms act around the view's centre. Identity when a
+/// size is zero or not finite, which would give a `NaN` or infinite scale.
+pub(crate) fn fitted_transform(
+    fit: BoxFit,
+    alignment: Alignment,
+    outer: Size,
+    content: Rect,
+) -> ViewTransform {
+    let (bw, bh, cw, ch) = (outer.width, outer.height, content.width, content.height);
+    if ![bw, bh, cw, ch].iter().all(|v| v.is_finite() && *v > 0.0) {
+        return ViewTransform::IDENTITY;
+    }
+    let (fx, fy) = (bw / cw, bh / ch);
+    let (sx, sy) = match fit {
+        BoxFit::Fill => (fx, fy),
+        BoxFit::Contain => (fx.min(fy), fx.min(fy)),
+        BoxFit::Cover => (fx.max(fy), fx.max(fy)),
+        BoxFit::FitWidth => (fx, fx),
+        BoxFit::FitHeight => (fy, fy),
+        BoxFit::None => (1.0, 1.0),
+        BoxFit::ScaleDown => (fx.min(fy).min(1.0), fx.min(fy).min(1.0)),
+    };
+    // Where the scaled child's top left lands, then how far its centre is
+    // from the centre of its laid-out frame.
+    let (sw, sh) = (cw * sx, ch * sy);
+    let left = (bw - sw) * (alignment.x + 1.0) / 2.0;
+    let top = (bh - sh) * (alignment.y + 1.0) / 2.0;
+    ViewTransform::IDENTITY
+        .translate(
+            left + sw / 2.0 - content.x - cw / 2.0,
+            top + sh / 2.0 - content.y - ch / 2.0,
+        )
+        .scale_x(sx)
+        .scale_y(sy)
+}
+
 fn cross_align(a: CrossAxisAlignment) -> taffy::AlignSelf {
     match a {
         CrossAxisAlignment::Start => taffy::AlignSelf::START,
@@ -973,5 +1044,111 @@ fn justify(y: f32) -> taffy::JustifyContent {
         -1 => taffy::JustifyContent::START,
         0 => taffy::JustifyContent::CENTER,
         _ => taffy::JustifyContent::END,
+    }
+}
+
+#[cfg(test)]
+mod fitted_tests {
+    use super::*;
+
+    fn t(
+        fit: BoxFit,
+        alignment: Alignment,
+        outer: (f32, f32),
+        content: (f32, f32),
+    ) -> ViewTransform {
+        fitted_transform(
+            fit,
+            alignment,
+            Size::new(outer.0, outer.1),
+            Rect::new(0.0, 0.0, content.0, content.1),
+        )
+    }
+
+    fn close(a: ViewTransform, b: ViewTransform) {
+        let (a, b) = (a.values(), b.values());
+        assert!(
+            a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4),
+            "{a:?} != {b:?}"
+        );
+    }
+
+    #[test]
+    fn each_fit_scales_a_200_by_100_child_into_100_by_100() {
+        let c = Alignment::CENTER;
+        // Contain scales it to 100 x 50; cover, height and none keep 200 x 100,
+        // centred (50 off each side); fill squeezes it to 100 x 100.
+        close(
+            t(BoxFit::Contain, c, (100.0, 100.0), (200.0, 100.0)),
+            ViewTransform::new().translate(-50.0, 0.0).scale(0.5),
+        );
+        close(
+            t(BoxFit::Cover, c, (100.0, 100.0), (200.0, 100.0)),
+            ViewTransform::new().translate(-50.0, 0.0),
+        );
+        close(
+            t(BoxFit::Fill, c, (100.0, 100.0), (200.0, 100.0)),
+            ViewTransform::new().translate(-50.0, 0.0).scale_x(0.5),
+        );
+        close(
+            t(BoxFit::FitWidth, c, (100.0, 100.0), (200.0, 100.0)),
+            ViewTransform::new().translate(-50.0, 0.0).scale(0.5),
+        );
+        close(
+            t(BoxFit::FitHeight, c, (100.0, 100.0), (200.0, 100.0)),
+            ViewTransform::new().translate(-50.0, 0.0),
+        );
+        close(
+            t(BoxFit::None, c, (100.0, 100.0), (200.0, 100.0)),
+            ViewTransform::new().translate(-50.0, 0.0),
+        );
+    }
+
+    #[test]
+    fn scale_down_never_enlarges() {
+        close(
+            t(
+                BoxFit::ScaleDown,
+                Alignment::TOP_LEFT,
+                (400.0, 400.0),
+                (100.0, 50.0),
+            ),
+            ViewTransform::new().translate(0.0, 0.0),
+        );
+        close(
+            t(
+                BoxFit::Contain,
+                Alignment::TOP_LEFT,
+                (400.0, 400.0),
+                (100.0, 50.0),
+            ),
+            ViewTransform::new().translate(150.0, 75.0).scale(4.0),
+        );
+    }
+
+    #[test]
+    fn alignment_places_the_scaled_child() {
+        // A 50 x 50 child at its own size in a 100 x 100 box.
+        let s = |a| t(BoxFit::None, a, (100.0, 100.0), (50.0, 50.0));
+        close(
+            s(Alignment::BOTTOM_RIGHT),
+            ViewTransform::new().translate(50.0, 50.0),
+        );
+        close(s(Alignment::TOP_LEFT), ViewTransform::IDENTITY);
+    }
+
+    #[test]
+    fn empty_or_unbounded_sizes_give_no_transform() {
+        for (outer, content) in [
+            ((100.0, 100.0), (0.0, 20.0)),
+            ((0.0, 100.0), (50.0, 20.0)),
+            ((f32::INFINITY, 100.0), (50.0, 20.0)),
+            ((100.0, 100.0), (f32::NAN, 20.0)),
+        ] {
+            close(
+                t(BoxFit::Contain, Alignment::CENTER, outer, content),
+                ViewTransform::IDENTITY,
+            );
+        }
     }
 }
