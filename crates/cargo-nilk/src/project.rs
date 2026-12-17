@@ -89,6 +89,19 @@ struct Target {
     crate_types: Vec<String>,
 }
 
+/// The app directory `--app` names, with its `Nilk.toml`.
+///
+/// Not `Path::canonicalize`: on Windows it returns a verbatim path
+/// (`\\?\D:\...`), which then reaches the Gradle build through
+/// `cargo metadata`, and Gradle can't read it.
+fn app_dir(d: &Path) -> Result<PathBuf> {
+    let dir = dunce::canonicalize(d).with_context(|| format!("no directory {}", d.display()))?;
+    if !dir.join(config::FILE).is_file() {
+        bail!("no {} in {}", config::FILE, dir.display());
+    }
+    Ok(dir)
+}
+
 impl Project {
     /// Makes Cargo see pages added to or removed from `src/app`.
     ///
@@ -112,15 +125,7 @@ impl Project {
     /// that has a `Nilk.toml`.
     pub fn find(dir: Option<&Path>) -> Result<Project> {
         let dir = match dir {
-            Some(d) => {
-                let d = d
-                    .canonicalize()
-                    .with_context(|| format!("no directory {}", d.display()))?;
-                if !d.join(config::FILE).is_file() {
-                    bail!("no {} in {}", config::FILE, d.display());
-                }
-                d
-            }
+            Some(d) => app_dir(d)?,
             None => {
                 let cwd = std::env::current_dir()?;
                 cwd.ancestors()
@@ -426,6 +431,19 @@ mod tests {
             nilk_dep: None,
             plugins: Vec::new(),
         }
+    }
+
+    #[test]
+    fn app_dirs_are_not_verbatim() {
+        let tmp = tempfile::tempdir().unwrap();
+        crate::files::write(&tmp.path().join(config::FILE), "").unwrap();
+        let dir = app_dir(tmp.path()).unwrap();
+        assert!(
+            !dir.to_string_lossy().starts_with(r"\\?\"),
+            "{}",
+            dir.display()
+        );
+        assert!(dir.is_absolute());
     }
 
     #[test]
