@@ -13,7 +13,9 @@ ignore = [
     # alloy-primitives' optional `k256` feature, which Nilk doesn't enable.
     # elliptic-curve 0.13 can't use the patched 0.7.
     "RUSTSEC-2026-0387",
-    # chrono: unmaintained. Lock-only, through ruint's optional `ark-ff`.
+    # chrono: unmaintained. Also built, through nilk-core's opt-in `chrono`
+    # feature and rmcp in cargo-nilk, so it is ignored in deny.toml too.
+    # Remove both with https://github.com/Nilk-Framework/nilk/issues/250.
     "RUSTSEC-2026-0543",
     # derivative: unmaintained. Lock-only, through ruint's optional `ark-ff`.
     "RUSTSEC-2024-0388",

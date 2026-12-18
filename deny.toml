@@ -17,7 +17,14 @@ all-features = true
 # Add an id to `ignore` only with a reason and an issue to remove it.
 version = 2
 yanked = "deny"
-ignore = []
+ignore = [
+    # chrono: unmaintained, with no patched version to move to. Built through
+    # nilk-core's opt-in `chrono` feature (Date/Time conversions) and through
+    # rmcp's default `chrono` feature in cargo-nilk. Remove it with
+    # https://github.com/Nilk-Framework/nilk/issues/250. Keep audit.toml in
+    # step.
+    "RUSTSEC-2026-0543",
+]
 
 [licenses]
 version = 2
