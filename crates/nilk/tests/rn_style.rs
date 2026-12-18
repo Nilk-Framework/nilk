@@ -328,6 +328,7 @@ StyleSheet! {
             shadow_opacity: 0.3,
             shadow_radius: 5,
             shadow_offset: Offset::new(0, 2),
+            background_gradient: StyleGradient::new([Colors::RED, Colors::BLUE]),
         },
         label: {
             font_family: "monospace",
@@ -1182,5 +1183,53 @@ fn percentage_sizing_works_for_size_limits_insets_and_flex_basis() {
         s.height >= 20.0 && s.height.is_finite(),
         "{}",
         scroll_app.tree()
+    );
+}
+
+#[test]
+fn background_gradient_is_a_linear_gradient_on_the_decoration() {
+    let app = TestApp::new(
+        View::new()
+            .style(
+                Style::new()
+                    .width(100)
+                    .height(50)
+                    .border_radius(8)
+                    .background_gradient(
+                        StyleGradient::new([Colors::RED, Colors::GREEN, Colors::BLUE])
+                            .end(Alignment::BOTTOM_CENTER)
+                            .stops([0.0, 0.25, 1.0]),
+                    ),
+            )
+            .children([Text::new("g")]),
+    );
+    let expected = BoxDecoration::new()
+        .gradient(
+            LinearGradient::new([Colors::RED, Colors::GREEN, Colors::BLUE])
+                .end(Alignment::BOTTOM_CENTER)
+                .stops([0.0, 0.25, 1.0]),
+        )
+        .border_radius(BorderRadius::circular(8));
+    assert!(
+        app.backend
+            .find_styled(&StyleProp::Decoration(expected))
+            .is_some(),
+        "{}",
+        app.tree()
+    );
+}
+
+#[test]
+fn a_merged_style_keeps_the_gradient_and_the_later_one_wins() {
+    let base = Style::new().background_gradient(StyleGradient::new([Colors::RED, Colors::BLUE]));
+    let over = StyleGradient::new([Colors::WHITE, Colors::BLACK]);
+    assert_eq!(
+        base.merge(Style::new().gap(4)).background_gradient,
+        base.background_gradient
+    );
+    assert_eq!(
+        base.merge(Style::new().background_gradient(over))
+            .background_gradient,
+        Some(over)
     );
 }

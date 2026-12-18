@@ -84,7 +84,7 @@ pub use navigation::{
 pub use reactive::{Memo, ScopeId, Signal, create_effect, detached, on_cleanup, untrack};
 pub use rn::{
     AlignItems, AlignSelf, FlatList, FlexDirection, FlexWrap, IntoStyle, JustifyContent, Overflow,
-    Position, Sides, Style, TextInput, TextStyleSource, TextTransform, View,
+    Position, Sides, Style, StyleGradient, TextInput, TextStyleSource, TextTransform, View,
 };
 pub use routing::{TabLayout, TabPage, TabRegistry, tab_screen};
 pub use scroll::{ListView, ScrollController, SingleChildScrollView, use_scroll_controller};
