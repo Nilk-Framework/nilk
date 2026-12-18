@@ -310,6 +310,8 @@ fn AllUi(n: i32) -> Widget {
                  children: [Text("w1"), Text("w2")]),
             AspectRatio(aspect_ratio: 2, child: Opacity(opacity: 0.25, child: Text("o"))),
             ClipRRect(border_radius: BorderRadius::only(1, 2, 3, 4), child: Text("c")),
+            FittedBox(fit: BoxFit::Contain, alignment: Alignment::TOP_LEFT, clip: true,
+                      child: Text("fitted")),
         ]))
     }
 }
@@ -356,6 +358,11 @@ fn AllBuilders(n: i32) -> Widget {
             ClipRRect::new()
                 .border_radius(BorderRadius::only(1, 2, 3, 4))
                 .child(Text::new("c")),
+            FittedBox::new()
+                .fit(BoxFit::Contain)
+                .alignment(Alignment::TOP_LEFT)
+                .clip(true)
+                .child(Text::new("fitted")),
         ]))
         .into()
 }
@@ -372,4 +379,100 @@ fn layout_widgets_are_identical_in_both_syntaxes() {
     assert_eq!(ui_log, b_log);
     assert_eq!(ui_tree, b_tree);
     assert!(ui_tree.contains("Text \"pad 3\""), "{ui_tree}");
+}
+
+/// The transform a `FittedBox` set on its content, and the content's frame.
+/// None when it left the content as laid out (no transform is sent then).
+fn fitted_opt(app: &TestApp) -> Option<(nilk::ViewTransform, Rect)> {
+    let id = app
+        .backend
+        .find_style_where(|s| matches!(s, nilk::StyleProp::Transform(_)))?;
+    let t = app.backend.styles(id).iter().find_map(|s| match s {
+        nilk::StyleProp::Transform(t) => Some(*t),
+        _ => None,
+    })?;
+    Some((t, app.frame(id)))
+}
+
+fn fitted(app: &TestApp) -> (nilk::ViewTransform, Rect) {
+    fitted_opt(app).unwrap_or_else(|| panic!("no transformed view\n{}", app.tree()))
+}
+
+#[test]
+fn fitted_box_scales_a_wide_child_down_to_its_parent() {
+    // 25 characters are 200 wide; the 100 wide box shrinks them to half.
+    let app = TestApp::new(
+        SizedBox::new().width(100).child(
+            FittedBox::new()
+                .alignment(Alignment::CENTER_LEFT)
+                .child(Text::new("0123456789012345678901234")),
+        ),
+    );
+    let (t, frame) = fitted(&app);
+    assert_close(frame, rect(0.0, 0.0, 200.0, 20.0));
+    assert!((t.scale_x - 0.5).abs() < 0.001 && (t.scale_y - 0.5).abs() < 0.001);
+    // Its scaled left edge stays at the box's left edge.
+    assert!((t.translate_x + 50.0).abs() < 0.01, "{t:?}");
+}
+
+#[test]
+fn fitted_box_in_a_loose_parent_takes_the_window_width_at_most() {
+    // 50 characters are 400 wide, 40 more than the 360 wide window.
+    let long = "01234567890123456789012345678901234567890123456789";
+    let app = TestApp::new(Column::new().children(widgets![
+        FittedBox::new().child(Text::new(long)),
+        Text::new("below"),
+    ]));
+    let (t, frame) = fitted(&app);
+    assert_close(frame, rect(0.0, 0.0, 400.0, 20.0));
+    assert!((t.scale_x - 0.9).abs() < 0.001, "{t:?}");
+    // The box is the window's width: the Column's next child is under it,
+    // centred as the Column centres its children.
+    assert_close(text(&app, "below"), rect(160.0, 20.0, 40.0, 20.0));
+}
+
+#[test]
+fn fitted_box_leaves_a_child_that_fits_at_its_size() {
+    let app =
+        TestApp::new(Column::new().children(widgets![FittedBox::new().child(Text::new("fits")),]));
+    // Nothing to scale or move: no transform is sent.
+    assert!(fitted_opt(&app).is_none(), "{}", app.tree());
+}
+
+#[component]
+fn Price() -> Widget {
+    let digits = use_signal(|| 4usize);
+    let price = "9".repeat(digits());
+    ui! {
+        Column(children: [
+            SizedBox(width: 80, child: FittedBox(child: Text(price))),
+            Button(label: "more", on_pressed: move |_| digits.set(digits() + 6)),
+        ])
+    }
+}
+
+#[test]
+fn fitted_box_rescales_when_its_child_grows() {
+    let mut app = TestApp::new(Price::new());
+    // 4 digits are 32 wide: not scaled, centred in the 80 wide box.
+    let (t, _) = fitted(&app);
+    assert!((t.scale_x - 1.0).abs() < 0.001 && (t.translate_x - 24.0).abs() < 0.01);
+    app.press_button("more");
+    // 10 digits are 80 wide: they fill the box, so the offset is reset.
+    assert!(fitted(&app).0.is_identity(), "{}", app.tree());
+    app.press_button("more");
+    // 16 are 128 wide: scaled to 80/128.
+    let (t, frame) = fitted(&app);
+    assert_close(frame, rect(140.0, 0.0, 128.0, 20.0));
+    assert!((t.scale_x - 0.625).abs() < 0.001, "{t:?}");
+}
+
+#[test]
+fn fitted_box_without_a_child_is_empty() {
+    let app = TestApp::new(FittedBox::new());
+    assert!(
+        app.backend
+            .find_style_where(|s| matches!(s, nilk::StyleProp::Transform(_)))
+            .is_none()
+    );
 }

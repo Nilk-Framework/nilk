@@ -1097,6 +1097,7 @@ mod builtins {
     hot_builder!(Flexible { flex: f32 } widgets: child single);
     hot_builder!(Spacer { flex: f32 });
     hot_builder!(Positioned { left: Dimension, top: Dimension, right: Dimension, bottom: Dimension, width: Dimension, height: Dimension } widgets: child single);
+    hot_builder!(FittedBox { fit: BoxFit, alignment: Alignment, clip: bool } widgets: child single);
     hot_builder!(ClipRRect {} widgets: child single);
     hot_builder!(ClipOval {} widgets: child single);
     hot_builder!(ClipPath { path: ShapePath } widgets: child single);
@@ -1209,6 +1210,7 @@ mod builtins {
             "Flexible" => none(slot(Flexible::new())),
             "Spacer" => none(slot(Spacer::new())),
             "Positioned" => none(slot(Positioned::new())),
+            "FittedBox" => none(slot(FittedBox::new())),
             "ClipRRect" => none(slot(ClipRRect::new())),
             "SafeArea" => none(slot(SafeArea::new())),
             "SingleChildScrollView" => none(slot(SingleChildScrollView::new())),
@@ -1261,6 +1263,7 @@ mod builtins {
                         ),
                         "Style" => method(call("Style::new", vec![]), "gap", vec![Lit::Int(2)]),
                         "Alignment" => path("Alignment::CENTER"),
+                        "BoxFit" => path("BoxFit::Cover"),
                         "FontWeight" => path("FontWeight::BOLD"),
                         "MainAxisAlignment" | "JustifyContent" | "WrapAlignment" => {
                             path(&format!("{ty}::End"))

@@ -7,6 +7,7 @@ use std::marker::PhantomData;
 use crate::backend::NodeKind;
 use crate::decoration::{BoxDecoration, Gradient, Offset};
 use crate::hooks::use_safe_area;
+use crate::interactive::BoxFit;
 use crate::layout::{
     Alignment, Axis, EdgeInsets, FlexFit, Insets, IntoDimension, IntoDp, LayoutKind, StackFit,
     WrapAlignment, WrapCrossAlignment,
@@ -605,6 +606,82 @@ impl From<Transform> for Widget {
             e.set_style(StyleProp::Transform(t.transform));
         }
         Widget::Element(Box::new(e))
+    }
+}
+
+/// Scales and places its child to fit inside itself, as Flutter's
+/// `FittedBox`. The child is laid out at its natural size (unconstrained),
+/// then drawn scaled by `fit` and placed by `alignment`: a price label
+/// shrinks instead of wrapping or overflowing.
+///
+/// `fit` is [`BoxFit::ScaleDown`] by default (never enlarges); `alignment`
+/// is [`Alignment::CENTER`]. The box takes the child's natural size within
+/// its constraints, so when it shrinks the child its height stays the
+/// child's natural height unless the parent sets one (a `SizedBox`).
+/// `clip(true)` hides what falls outside the box (`BoxFit::Cover`).
+///
+/// `FittedBox::new().fit(BoxFit::ScaleDown).child(..)`
+pub struct FittedBox {
+    element: VElement,
+    fit: BoxFit,
+    alignment: Alignment,
+    child: Option<Widget>,
+}
+
+impl FittedBox {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        FittedBox {
+            element: element("FittedBox", Some(NodeKind::View), LayoutKind::Box),
+            fit: BoxFit::ScaleDown,
+            alignment: Alignment::CENTER,
+            child: None,
+        }
+    }
+
+    pub fn fit(mut self, fit: BoxFit) -> Self {
+        self.fit = fit;
+        self
+    }
+
+    pub fn alignment(mut self, alignment: Alignment) -> Self {
+        self.alignment = alignment;
+        self
+    }
+
+    /// Hides what is drawn outside the box (default `false`).
+    pub fn clip(mut self, clip: bool) -> Self {
+        self.element
+            .set_style(StyleProp::Clip(clip.then_some(BorderRadius::ZERO)));
+        self
+    }
+
+    pub fn child(mut self, child: impl Into<Widget>) -> Self {
+        self.child = Some(child.into());
+        self
+    }
+
+    /// Key for list diffing.
+    pub fn key(mut self, key: impl fmt::Display) -> Self {
+        self.element.key = key_string(key);
+        self
+    }
+}
+
+impl From<FittedBox> for Widget {
+    fn from(f: FittedBox) -> Widget {
+        let mut outer = f.element;
+        outer.layout.kind = LayoutKind::Fitted {
+            fit: f.fit,
+            alignment: f.alignment,
+        };
+        // The scaled view: always a native view, since the transform that
+        // fits it is set after layout.
+        let mut content = element("FittedBoxContent", Some(NodeKind::View), LayoutKind::Box);
+        content.attach = Some(std::rc::Rc::new(|_| {}));
+        content.children = f.child.into_iter().collect();
+        outer.children = vec![Widget::Element(Box::new(content))];
+        Widget::Element(Box::new(outer))
     }
 }
 

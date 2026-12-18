@@ -72,6 +72,7 @@ take the remaining space goes in `Expanded`:
 | `Align` | `alignment`, `child` | Places the child at an `Alignment`, such as `Alignment::TOP_RIGHT`. |
 | `SizedBox` | `width`, `height`, `child` | A fixed size, in either axis or both. `SizedBox::expand()` fills the space; `SizedBox::shrink()` is zero by zero. With no child it is a gap. |
 | `AspectRatio` | `aspect_ratio`, `child` | Sizes the child to a width-to-height ratio. |
+| `FittedBox` | `fit`, `alignment`, `clip`, `child` | Scales the child down (or up) to fit the box, as Flutter's. See below. |
 | `Container` | `child`, `padding`, `margin`, `color`, `decoration`, `width`, `height`, `alignment`, `constraints` | Padding, margin, size, constraints, alignment and decoration in one widget, as in Flutter. |
 | `SafeArea` | `child`, `left`, `top`, `right`, `bottom`, `minimum` | Insets the child out of the status bar, notch and gesture areas. Each side can be switched off; `minimum` is an `EdgeInsets` it always keeps. |
 | `KeyboardAvoidingView` | `child` | Keeps the child above the soft keyboard, in an app without a navigator. Screens do it by themselves: see [The keyboard](/docs/navigation#the-keyboard). |
@@ -79,6 +80,26 @@ take the remaining space goes in `Expanded`:
 `Container(constraints: BoxConstraints::new(..))` sets minimum and maximum
 sizes. `BoxConstraints::tight(size)` allows exactly one size, and
 `BoxConstraints::loose(size)` anything up to it.
+
+`FittedBox` lays its child out at its natural size, then draws it scaled by
+`fit` (a `BoxFit`, `ScaleDown` by default, so it never enlarges) and placed
+by `alignment`. A price that grows too wide for its box shrinks instead of
+wrapping or overflowing:
+
+```rust
+ui! {
+    SizedBox(width: 120, child: FittedBox(
+        alignment: Alignment::CENTER_LEFT,
+        child: Text(price, style: TextStyle::new().font_size(36)),
+    ))
+}
+```
+
+The box is as large as its child, up to what its parent allows. When it
+shrinks the child, its height stays the child's natural height: give it a
+`SizedBox` height to size it yourself. `clip: true` hides what falls outside
+the box, which `BoxFit::Cover` needs. Like `Transform`, the scaling is
+drawn only: layout sees the child at its natural size.
 
 `Alignment` has the nine constants `TOP_LEFT`, `TOP_CENTER`, `TOP_RIGHT`,
 `CENTER_LEFT`, `CENTER`, `CENTER_RIGHT`, `BOTTOM_LEFT`, `BOTTOM_CENTER` and
@@ -176,7 +197,6 @@ fn Grid() -> Widget {
 
 ## Differences from Flutter
 
-- There are no `LayoutBuilder`, `IntrinsicHeight`, `FittedBox` or
-  `Transform` widgets yet.
+- There are no `LayoutBuilder` or `IntrinsicHeight` widgets yet.
 - Everything is laid out in Rust, so a layout bug is a Rust bug: the host
   tests can check layout without a device (see [Testing](/docs/testing)).
