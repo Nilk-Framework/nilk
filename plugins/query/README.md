@@ -2,7 +2,8 @@
 
 Data fetching for [Nilk](https://nilk.dev) apps, in the style of TanStack
 Query. Queries are cached by key and shared between components, kept fresh,
-retried when they fail, and invalidated after a change. Mutations send
+retried when they fail, invalidated after a change, and paged for long
+lists. Mutations send
 changes, with callbacks for invalidation and optimistic updates.
 
 ```rust

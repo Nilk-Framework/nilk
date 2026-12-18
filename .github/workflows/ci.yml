@@ -146,6 +146,8 @@ jobs:
       # The first-party plugins: their Kotlin, and ring built with the NDK.
       - name: Build the plugins example APK
         run: cargo run -q -p cargo-nilk -- nilk build android --app examples/plugins --abi x86_64
+      - name: Build the query feed for Android
+        run: cargo run -q -p cargo-nilk -- nilk build android --app examples/query-feed --abi x86_64
       # A plugin from cargo nilk plugin new, outside plugins/: its Kotlin.
       - name: Build the battery example APK
         run: cargo run -q -p cargo-nilk -- nilk build android --app examples/battery/app --abi x86_64

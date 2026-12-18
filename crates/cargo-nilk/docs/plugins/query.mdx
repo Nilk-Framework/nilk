@@ -4,7 +4,7 @@
 TanStack Query. A query is identified by a key. Every component using the
 same key shares its data and a single request. A screen you return to shows
 its data at once, refetched in the background if stale. Failed fetches are
-retried. Mutations send changes, then invalidate the queries they affected
+retried, and long lists load a page at a time. Mutations send changes, then invalidate the queries they affected
 or update them optimistically and roll back if they fail.
 
 The cache doesn't care where data comes from. A query's fetch is any
@@ -148,6 +148,87 @@ Filters are a key prefix (`"notes"`), or a `QueryFilters`:
 Unused data is dropped by the first cache operation after its `gc_time`
 (a component mounting, a fetch finishing, an invalidation), not by a timer.
 
+## Infinite queries
+
+A list fetched a page at a time: `use_infinite_query` gives an
+`InfiniteQuery`, whose data is `InfiniteData { pages, page_params }`. The
+first page is fetched with the initial page param; each after it with what
+`get_next_page_param(last_page, pages, last_param, params)` returns, until it
+returns `None`.
+
+```rust
+#[derive(Clone, PartialEq, Deserialize)]
+struct FeedPage { posts: Vec<Post>, next_cursor: Option<u32> }
+
+fn feed() -> InfiniteQueryOptions<&'static str, FeedPage, u32, nilk_http::Error> {
+    infinite_query_options(
+        "feed",
+        0,
+        |_, cursor| async move {
+            nilk_http::get(&format!("{API}/feed?cursor={cursor}")).send().await?
+                .error_for_status()?.json::<FeedPage>()
+        },
+        |last: &FeedPage, _, _, _| last.next_cursor,
+    )
+}
+
+#[component]
+fn Feed() -> Widget {
+    let feed = use_infinite_query_with(feed());
+    let posts: Vec<Post> = feed
+        .with_data(|d| d.map(|d| d.items(|page| &page.posts).cloned().collect()))
+        .unwrap_or_default();
+    let footer = if feed.is_fetching_next_page() { "Loading more…" } else { "" };
+    ui! {
+        Column(children: [
+            Expanded(child: {
+                FlatList::new()
+                    .data(posts)
+                    .render_item(|post: &Post, _| PostRow(post.clone()))
+                    .on_end_reached(move |_| feed.fetch_next_page())
+            }),
+            Text(footer),
+        ])
+    }
+}
+```
+
+The fetch and the page param functions run on the task pool when every page
+is refetched, so they must be `Send + Sync`.
+
+| | |
+|---|---|
+| `fetch_next_page()`, `fetch_previous_page()` | Fetch the page after the last or before the first, if there is one and nothing is fetching. Safe to call on every `on_end_reached`. |
+| `has_next_page()`, `has_previous_page()` | Whether the param functions return a param. |
+| `is_fetching_next_page()`, `is_fetching_previous_page()` | For a spinner at either end. |
+| `refetch()`, `invalidate(..)` | Refetch every loaded page, in order, from the first page's param. |
+| `.get_previous_page_param(f)` | How to find the page before the first; without it there are none. |
+| `.max_pages(n)` | Keeps at most `n` pages, dropping from the other end. |
+
+An `InfiniteQuery` derefs to a `Query`, so `status()`, `data()`,
+`is_fetching()` and the rest work as usual, and the other options
+(`stale_time`, `select`, `enabled`, ..) are the same. `InfiniteData::items`
+iterates over every item of every page. `client.prefetch_infinite_query`
+fetches the first page ahead of time, and `get_query_data::<InfiniteData<_, _>>`
+and `update_query_data` work on the pages, for optimistic updates.
+
+## A list of queries
+
+`use_queries` takes a list of query options whose length can change from
+render to render, and returns a `Query` for each. A key already in the list
+keeps its state; only new keys are fetched, and keys that left are let go.
+
+```rust
+let authors = use_queries(ids.iter().map(|id| author(*id)).collect());
+let names: Vec<String> = authors
+    .iter()
+    .map(|q| q.data().map_or("…".into(), |a| a.name))
+    .collect();
+```
+
+Combine the results with ordinary code: the component re-renders when any
+of them changes.
+
 ## Mutations
 
 A mutation sends a change. `use_mutation(f)` gives a `Mutation` handle;
@@ -268,6 +349,16 @@ There are `on_query_success`, `on_query_error`, `on_query_settled`,
 `CacheEvent` (a query or mutation added, updated or removed), until
 `client.unsubscribe(id)`.
 
+## Example
+
+`examples/query-feed` is a feed of 200 posts paged with
+`use_infinite_query`, with optimistic likes and a `use_queries` line of
+writers:
+
+```sh
+cargo nilk run android --app examples/query-feed
+```
+
 ## Testing
 
 `nilk_query::testing::TestClock` is a clock that moves only when told.
@@ -287,6 +378,6 @@ clock.advance(Duration::from_secs(61)); // past the stale time
 
 ## Coming next
 
-Infinite queries, refetching on focus and reconnect, offline mutations,
-persistence and devtools are planned in
+Refetching on focus and reconnect, offline mutations, persistence and
+devtools are planned in
 [#243](https://github.com/Nilk-Framework/nilk/issues/243).

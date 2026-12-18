@@ -46,6 +46,9 @@
 //! - [`use_query`] and [`use_query_with`]: a component using a query, as a
 //!   [`Query`] handle.
 //! - [`query_options`]: a query's key, fetch and options in one value.
+//! - [`use_infinite_query`] and [`infinite_query_options`]: a list fetched
+//!   a page at a time, as an [`InfiniteQuery`] of [`InfiniteData`].
+//! - [`use_queries`]: a list of queries whose length can change.
 //! - [`use_mutation`] and [`use_mutation_with`]: a change sent to a
 //!   server, as a [`Mutation`] handle, configured by [`mutation_options`]
 //!   with callbacks for invalidation and optimistic updates.
@@ -59,6 +62,7 @@
 
 mod client;
 mod events;
+mod infinite;
 mod key;
 mod mutation;
 mod observer;
@@ -69,13 +73,17 @@ pub use client::{
     FetchStatus, QueryClient, QueryFilters, QueryState, QueryType, RefetchType, Status,
 };
 pub use events::{CacheEvent, SubscriptionId};
+pub use infinite::{
+    InfiniteData, InfiniteQuery, InfiniteQueryOptions, infinite_query_options, use_infinite_query,
+    use_infinite_query_with,
+};
 pub use key::QueryKey;
 pub use mutation::{
     MutateCallbacks, MutateFuture, Mutation, MutationDefaults, MutationFilters, MutationOptions,
     MutationState, MutationStatus, MutationStatusKind, mutation_options, use_is_mutating,
     use_mutation, use_mutation_state, use_mutation_with,
 };
-pub use observer::{Query, QueryStatus, use_is_fetching, use_query, use_query_with};
+pub use observer::{Query, QueryStatus, use_is_fetching, use_queries, use_query, use_query_with};
 pub use options::{
     INFINITY, QueryDefaults, QueryOptions, RefetchOnMount, Retry, RetryDelay, RetryFn,
     query_options,

@@ -322,6 +322,11 @@ impl<T, E> Clone for Query<T, E> {
 impl<T, E> Copy for Query<T, E> {}
 
 impl<T: 'static, E: 'static> Query<T, E> {
+    /// Subscribes the component to the query without reading it.
+    pub(crate) fn track(&self) {
+        self.version.with(|_| ());
+    }
+
     fn snapshot(&self) -> Snapshot<T, E> {
         self.version.with(|_| ());
         self.source.with_peek(|s| s.snapshot())
@@ -585,4 +590,132 @@ pub fn use_is_fetching(filters: impl Into<QueryFilters>) -> usize {
         count
     });
     count.get()
+}
+
+type CellRc<K, T, E, U> = Rc<ObserverCell<K, T, E, U>>;
+
+type Shown<K, T, E, U> = Vec<(CellRc<K, T, E, U>, Query<U, E>)>;
+type Attached<K, T, E, U> = Vec<(CellRc<K, T, E, U>, QueryKey, bool)>;
+
+/// The state of a [`use_queries`].
+struct Many<K, T, E: 'static, U: 'static> {
+    /// This render's queries, in order.
+    shown: RefCell<Shown<K, T, E, U>>,
+    /// The queries attached to the cache, with the key and `enabled` they
+    /// were attached with.
+    attached: RefCell<Attached<K, T, E, U>>,
+}
+
+impl<K, T, E, U> Many<K, T, E, U>
+where
+    K: Clone + 'static,
+    T: PartialEq + Send + 'static,
+    E: Send + 'static,
+    U: PartialEq + 'static,
+{
+    /// Attaches the queries shown now and not before (or whose `enabled`
+    /// changed), and detaches those no longer shown. The others are left
+    /// alone, so changing the list doesn't refetch every query in it.
+    fn sync(&self) {
+        let shown: Vec<_> = self.shown.borrow().iter().map(|(c, _)| c.clone()).collect();
+        let old = std::mem::take(&mut *self.attached.borrow_mut());
+        let mut keep = Vec::new();
+        for (cell, key, enabled) in old {
+            let same = shown.iter().any(|c| Rc::ptr_eq(c, &cell))
+                && cell.key_now() == key
+                && cell.enabled() == enabled;
+            if same {
+                keep.push((cell, key, enabled));
+            } else {
+                cell.unmount();
+            }
+        }
+        for cell in shown {
+            if !keep.iter().any(|(c, _, _)| Rc::ptr_eq(c, &cell)) {
+                cell.mount();
+                let (key, enabled) = (cell.key_now(), cell.enabled());
+                keep.push((cell, key, enabled));
+            }
+        }
+        *self.attached.borrow_mut() = keep;
+    }
+
+    fn detach_all(&self) {
+        for (cell, _, _) in self.attached.borrow_mut().drain(..) {
+            cell.unmount();
+        }
+    }
+}
+
+/// Uses a list of queries whose length can change from render to render:
+/// one per item of a list, say. Each works like [`use_query_with`]; a query
+/// whose key was in the list before keeps its state, and only new keys are
+/// fetched.
+///
+/// Combine the results with ordinary code; the component re-renders when
+/// any of them changes.
+///
+/// ```ignore
+/// let authors = use_queries(ids.iter().map(|id| author_options(*id)).collect());
+/// let loaded = authors.iter().filter(|q| q.is_success()).count();
+/// ```
+pub fn use_queries<K, T, E, U>(list: Vec<QueryOptions<K, T, E, U>>) -> Vec<Query<U, E>>
+where
+    K: Clone + 'static,
+    T: PartialEq + Send + 'static,
+    E: Send + 'static,
+    U: PartialEq + 'static,
+{
+    let client = use_query_client();
+    let (many, deps) = use_hook(|| {
+        let many = Rc::new(Many {
+            shown: RefCell::new(Vec::new()),
+            attached: RefCell::new(Vec::new()),
+        });
+        let deps = Signal::new(Vec::<(QueryKey, bool)>::new());
+        let m = many.clone();
+        create_effect(move || {
+            deps.with(|_| ());
+            untrack(|| m.sync());
+        });
+        let m = many.clone();
+        create_effect(move || {
+            let m = m.clone();
+            on_cleanup(move || m.detach_all());
+        });
+        (many, deps)
+    });
+    let mut old = std::mem::take(&mut *many.shown.borrow_mut());
+    let mut now = Vec::with_capacity(list.len());
+    for options in list {
+        let reuse = old.iter().position(|(c, _)| c.key_now() == options.key);
+        let (cell, query) = match reuse {
+            Some(i) => {
+                let (cell, query) = old.remove(i);
+                cell.set_options(options);
+                (cell, query)
+            }
+            None => {
+                let cell = Rc::new(ObserverCell::new(client.clone(), options));
+                let source: Rc<dyn Source<U, E>> = cell.clone();
+                let query = Query {
+                    version: cell.version,
+                    source: Signal::new(source),
+                };
+                (cell, query)
+            }
+        };
+        cell.record();
+        now.push((cell, query));
+    }
+    let deps_now: Vec<(QueryKey, bool)> = now
+        .iter()
+        .map(|(c, _)| (c.key_now(), c.enabled()))
+        .collect();
+    let queries = now.iter().map(|(_, q)| *q).collect();
+    *many.shown.borrow_mut() = now;
+    if deps.with_peek(|d| *d != deps_now) {
+        deps.set(deps_now);
+    }
+    queries
 }
