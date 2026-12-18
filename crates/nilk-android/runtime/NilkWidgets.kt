@@ -687,6 +687,26 @@ class NilkScroll(ctx: Context) : ViewGroup(ctx, null, android.R.attr.scrollViewS
         childToScrollTo = null
         // The content may have shrunk below the offset.
         scrollTo(scrollX, scrollY)
+        dropStaleEdges()
+    }
+
+    /**
+     * Drops the stretch (or glow) of an edge the view isn't at. An edge is
+     * pulled only at its end, but the content can grow while it's
+     * stretched (a list's next page arriving as you reach its end), and
+     * an edge drawn off screen never relaxes: it would then take every
+     * drag and fling toward it, and the view would stay stuck where the
+     * end used to be.
+     */
+    private fun dropStaleEdges() {
+        if (!edgeEnd.isFinished && offset() < scrollRange()) {
+            edgeEnd.finish()
+            invalidate()
+        }
+        if (!edgeStart.isFinished && offset() > 0) {
+            edgeStart.finish()
+            invalidate()
+        }
     }
 
     override fun requestLayout() {
@@ -861,6 +881,7 @@ class NilkScroll(ctx: Context) : ViewGroup(ctx, null, android.R.attr.scrollViewS
 
     /** A move while touched: past the slop, scrolls; past an end, pulls its edge. */
     private fun drag(e: MotionEvent, index: Int) {
+        dropStaleEdges()
         val m = motion(e, index)
         var delta = lastMotion - m
         delta -= releaseEdge(delta, across(e, index))
@@ -918,6 +939,7 @@ class NilkScroll(ctx: Context) : ViewGroup(ctx, null, android.R.attr.scrollViewS
 
     /** A fling: into a stretched edge it is absorbed there (Android 12+). */
     private fun flingOrAbsorb(v: Int) {
+        dropStaleEdges()
         if (stretched(edgeStart) && v < 0) {
             edgeStart.onAbsorb(-v)
         } else if (stretched(edgeEnd) && v > 0) {
