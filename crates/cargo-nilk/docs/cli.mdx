@@ -48,10 +48,16 @@ id = "com.example.my_app"    # Android applicationId; iOS bundle id with _ as -
 version = "0.1.0"            # shown in the store
 build = 1                    # Android versionCode, iOS CFBundleVersion: raise it for every upload
 url_schemes = ["myapp"]      # deep links: myapp://...
+icon = "assets/icon.png"     # 1024 x 1024 PNG
 
 [android]
 min_sdk = 24                 # 24 or more
 permissions = ["android.permission.CAMERA"]
+
+[android.icon]               # optional: the adaptive icon's layers
+foreground = "assets/icon-foreground.png"
+background = "#2E4DE0"       # a colour or an image
+monochrome = "assets/icon-mono.png"   # themed icons, Android 13+
 
 [ios]
 deployment_target = "15.0"
@@ -69,8 +75,10 @@ redirect_scheme = "myapp"    # must be in app.url_schemes
 | `app.version` | `"0.1.0"` | The version users see. |
 | `app.build` | `1` | The build number. |
 | `app.url_schemes` | `[]` | The URL schemes that open the app, for [deep links](/docs/navigation#deep-links): `"notes"` for `notes://edit/3`. Lowercase letters, digits, `+`, `-` and `.`, starting with a letter. `http` and `https` aren't supported yet. |
+| `app.icon` | (none) | The app icon: a square PNG, 1024 px or more, relative to `Nilk.toml`. On Android it becomes the launcher icon (see [App icon](#app-icon)). Without it the app gets the default icon. |
 | `android.min_sdk` | `24` | The lowest Android API level; Nilk needs 24 (Android 7.0). |
 | `android.permissions` | `[]` | `<uses-permission>`s the app needs beside its plugins' ones. |
+| `android.icon` | (none) | The adaptive icon's layers: `foreground` (square art, the middle 61% is always visible), `background` (`"#RRGGBB"` or an image) and an optional `monochrome` for themed icons. Without it, `app.icon` is centred on its own corner colour. |
 | `android.minify` | `true` | Shrink and optimize release builds with R8. Turn it off if a plugin's Kotlin or Java code finds classes by name (reflection) without keeping them. |
 | `ios.deployment_target` | `"15.0"` | The lowest iOS version. |
 | `ios.team_id` | `""` | Your Apple developer team id. Not needed for the simulator. |
@@ -78,6 +86,19 @@ redirect_scheme = "myapp"    # must be in app.url_schemes
 | `web3.redirect_scheme` | (none) | For nilk-web3: the URL scheme wallet apps send the user back with, the same as `Web3Config`'s. The build fails if it isn't one of `app.url_schemes`. |
 
 Unknown keys are an error, so a typo doesn't go unnoticed.
+
+### App icon
+
+`cargo nilk` makes every launcher size from the PNGs you name, so you never
+edit the generated project. On Android that is an adaptive icon (Android
+8+: a background and a foreground the launcher masks to a circle, a squircle
+or whatever the device uses, plus the monochrome layer for themed icons on
+Android 13+) and a flat `ic_launcher.png` for each density, for Android 7.
+The images must be square; below 1024 px you get a warning, and below 192 px
+an error. Files only change when the source images do.
+
+Keep the foreground's important part in its middle 264 px (of 432): the
+launcher may crop the rest. iOS icons are not generated yet.
 
 ### Permissions and purpose strings
 
