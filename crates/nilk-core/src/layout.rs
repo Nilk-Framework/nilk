@@ -473,6 +473,9 @@ pub(crate) struct LayoutSpec {
     pub margin: EdgeInsets,
     /// Expands along `[x, y]` when its constraint is bounded.
     pub fill: [bool; 2],
+    /// Set on `IntrinsicWidth` / `IntrinsicHeight`: the child is given no
+    /// bound along `[x, y]`, so it takes its content's size there.
+    pub intrinsic: [bool; 2],
     /// Set on `Expanded`/`Flexible`: how it flexes inside a `Row`/`Column`.
     pub flex: Option<(f32, FlexFit)>,
     pub aspect_ratio: Option<f32>,
@@ -563,7 +566,9 @@ impl LayoutSpec {
                 // A box that expands (SizedBox.expand) makes its child fill
                 // it; otherwise constraints pass through.
                 [0, 1].map(|a| {
-                    if self.fill[a] && own[a] != Mode::Unbounded {
+                    if self.intrinsic[a] {
+                        Mode::Unbounded
+                    } else if self.fill[a] && own[a] != Mode::Unbounded {
                         Mode::Tight
                     } else {
                         own[a]

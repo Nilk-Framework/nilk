@@ -399,6 +399,18 @@ pub const BUILTINS: &[Builtin] = &[
         widgets: CHILD,
     },
     Builtin {
+        name: "IntrinsicHeight",
+        positional: &[],
+        lits: &[],
+        widgets: CHILD,
+    },
+    Builtin {
+        name: "IntrinsicWidth",
+        positional: &[],
+        lits: &[],
+        widgets: CHILD,
+    },
+    Builtin {
         name: "Spacer",
         positional: &[],
         lits: &[("flex", Dp)],

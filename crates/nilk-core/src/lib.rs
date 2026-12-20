@@ -70,8 +70,8 @@ pub use layout::{
 };
 pub use layout_widgets::{
     Align, AspectRatio, Center, ClipOval, ClipPath, ClipRRect, ColorFiltered, DecoratedBox,
-    Expanded, FittedBox, Flexible, Opacity, Padding, Positioned, SafeArea, Set, ShaderMask,
-    SizedBox, Spacer, Stack, Transform, Unset, Wrap,
+    Expanded, FittedBox, Flexible, IntrinsicHeight, IntrinsicWidth, Opacity, Padding, Positioned,
+    SafeArea, Set, ShaderMask, SizedBox, Spacer, Stack, Transform, Unset, Wrap,
 };
 pub use lifecycle::{AppState, use_app_state, use_memory_warning, use_saved_signal};
 pub use link::{Link, decode_segment, encode_segment, link_path};

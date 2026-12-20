@@ -1093,6 +1093,8 @@ mod builtins {
     });
     hot_builder!(SizedBox { width: Dimension, height: Dimension } widgets: child single);
     hot_builder!(Center {} widgets: child single);
+    hot_builder!(IntrinsicHeight {} widgets: child single);
+    hot_builder!(IntrinsicWidth {} widgets: child single);
     hot_builder!(Expanded { flex: f32 } widgets: child single);
     hot_builder!(Flexible { flex: f32 } widgets: child single);
     hot_builder!(Spacer { flex: f32 });
@@ -1208,6 +1210,8 @@ mod builtins {
             "Center" => none(slot(Center::new())),
             "Expanded" => none(slot(Expanded::new())),
             "Flexible" => none(slot(Flexible::new())),
+            "IntrinsicHeight" => none(slot(IntrinsicHeight::new())),
+            "IntrinsicWidth" => none(slot(IntrinsicWidth::new())),
             "Spacer" => none(slot(Spacer::new())),
             "Positioned" => none(slot(Positioned::new())),
             "FittedBox" => none(slot(FittedBox::new())),
