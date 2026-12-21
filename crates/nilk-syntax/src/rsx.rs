@@ -48,6 +48,8 @@ pub const SINGLE_CHILD: &[&str] = &[
     "FittedBox",
     "Flexible",
     "GestureDetector",
+    "IntrinsicHeight",
+    "IntrinsicWidth",
     "KeyboardAvoidingView",
     "Link",
     "Opacity",

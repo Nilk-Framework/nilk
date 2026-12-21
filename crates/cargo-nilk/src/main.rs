@@ -20,6 +20,7 @@ mod files;
 mod font_add;
 mod fonts;
 mod hot;
+mod icon;
 mod ios;
 mod mcp;
 mod new;

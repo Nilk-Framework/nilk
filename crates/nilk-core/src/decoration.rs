@@ -472,6 +472,141 @@ impl Gradient {
     }
 }
 
+/// `a` to `b` by `t` (0.0 is `a`, 1.0 is `b`), per channel, in sRGB.
+fn lerp_color(a: Color, b: Color, t: f32) -> Color {
+    let ch = |x: u8, y: u8| {
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color::from_argb(
+        ch(a.alpha(), b.alpha()),
+        ch(a.red(), b.red()),
+        ch(a.green(), b.green()),
+        ch(a.blue(), b.blue()),
+    )
+}
+
+fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn lerp_alignment(a: Alignment, b: Alignment, t: f32) -> Alignment {
+    Alignment::new(lerp_f32(a.x, b.x, t), lerp_f32(a.y, b.y, t))
+}
+
+/// The color at `pos` (0.0-1.0) along `colors` placed at `stops`; the end
+/// colors extend beyond the ends.
+fn color_at(colors: &[Color], stops: &[f32], pos: f32) -> Color {
+    let (Some(&first), Some(&last)) = (colors.first(), colors.last()) else {
+        return Color::new(0);
+    };
+    if pos <= stops[0] {
+        return first;
+    }
+    for i in 1..colors.len() {
+        if pos <= stops[i] {
+            let span = stops[i] - stops[i - 1];
+            let t = if span <= f32::EPSILON {
+                1.0
+            } else {
+                (pos - stops[i - 1]) / span
+            };
+            return lerp_color(colors[i - 1], colors[i], t);
+        }
+    }
+    last
+}
+
+/// Colors and stops of `a` and `b` blended by `t`. With equal counts and
+/// stops they blend pairwise; otherwise both are sampled at the union of
+/// their stops first.
+fn lerp_stops(
+    (ac, asts): (&[Color], Vec<f32>),
+    (bc, bsts): (&[Color], Vec<f32>),
+    t: f32,
+) -> (Vec<Color>, Option<Vec<f32>>) {
+    if ac.is_empty() || bc.is_empty() {
+        return (if t < 0.5 { ac.to_vec() } else { bc.to_vec() }, None);
+    }
+    if ac.len() == bc.len() && asts == bsts {
+        let colors = ac
+            .iter()
+            .zip(bc)
+            .map(|(&x, &y)| lerp_color(x, y, t))
+            .collect();
+        let stops = asts
+            .iter()
+            .zip(&bsts)
+            .map(|(&x, &y)| lerp_f32(x, y, t))
+            .collect();
+        return (colors, Some(stops));
+    }
+    let mut union: Vec<f32> = asts.iter().chain(&bsts).copied().collect();
+    union.sort_by(|x, y| x.total_cmp(y));
+    union.dedup();
+    let colors = union
+        .iter()
+        .map(|&p| lerp_color(color_at(ac, &asts, p), color_at(bc, &bsts, p), t))
+        .collect();
+    (colors, Some(union))
+}
+
+impl Gradient {
+    /// The gradient `t` of the way from `self` to `other` (0.0 is `self`,
+    /// 1.0 is `other`), for animating between two. Colors blend per
+    /// channel in sRGB; alignments, radius and angles blend linearly. If
+    /// the colors or stops differ in number, both are sampled at all of
+    /// their stops first. Gradients of different kinds can't blend, so
+    /// the result snaps from `self` to `other` at `t = 0.5`.
+    pub fn lerp(&self, other: &Gradient, t: f32) -> Gradient {
+        let blend = || {
+            lerp_stops(
+                (self.colors(), self.resolved_stops()),
+                (other.colors(), other.resolved_stops()),
+                t,
+            )
+        };
+        match (self, other) {
+            (Gradient::Linear(a), Gradient::Linear(b)) => {
+                let (colors, stops) = blend();
+                Gradient::Linear(LinearGradient {
+                    begin: lerp_alignment(a.begin, b.begin, t),
+                    end: lerp_alignment(a.end, b.end, t),
+                    colors,
+                    stops,
+                })
+            }
+            (Gradient::Radial(a), Gradient::Radial(b)) => {
+                let (colors, stops) = blend();
+                Gradient::Radial(RadialGradient {
+                    center: lerp_alignment(a.center, b.center, t),
+                    radius: lerp_f32(a.radius, b.radius, t),
+                    colors,
+                    stops,
+                })
+            }
+            (Gradient::Sweep(a), Gradient::Sweep(b)) => {
+                let (colors, stops) = blend();
+                Gradient::Sweep(SweepGradient {
+                    center: lerp_alignment(a.center, b.center, t),
+                    start_angle: lerp_f32(a.start_angle, b.start_angle, t),
+                    end_angle: lerp_f32(a.end_angle, b.end_angle, t),
+                    colors,
+                    stops,
+                })
+            }
+            _ => {
+                if t < 0.5 {
+                    self.clone()
+                } else {
+                    other.clone()
+                }
+            }
+        }
+    }
+}
+
 impl From<LinearGradient> for Gradient {
     fn from(g: LinearGradient) -> Gradient {
         Gradient::Linear(g)
@@ -652,5 +787,83 @@ mod gradient_angle_tests {
     fn diagonals_run_corner_to_corner() {
         assert_eq!(ends(135.0), ((-1.0, -1.0), (1.0, 1.0)));
         assert_eq!(ends(45.0), ((-1.0, 1.0), (1.0, -1.0)));
+    }
+}
+
+#[cfg(test)]
+mod gradient_lerp_tests {
+    use super::*;
+
+    const RED: Color = Color::from_argb(255, 255, 0, 0);
+    const BLUE: Color = Color::from_argb(255, 0, 0, 255);
+    const GREEN: Color = Color::from_argb(255, 0, 255, 0);
+
+    fn linear(colors: &[Color]) -> Gradient {
+        LinearGradient::new(colors.iter().copied()).into()
+    }
+
+    #[test]
+    fn ends_are_the_inputs() {
+        let a = linear(&[RED, BLUE]);
+        let b = linear(&[GREEN, RED]);
+        let (Gradient::Linear(at0), Gradient::Linear(at1)) = (a.lerp(&b, 0.0), a.lerp(&b, 1.0))
+        else {
+            panic!("kind changed");
+        };
+        assert_eq!(at0.colors, vec![RED, BLUE]);
+        assert_eq!(at1.colors, vec![GREEN, RED]);
+    }
+
+    #[test]
+    fn midpoint_blends_colors_and_alignments() {
+        let a: Gradient = LinearGradient::new([RED, BLUE])
+            .begin(Alignment::TOP_LEFT)
+            .end(Alignment::BOTTOM_RIGHT)
+            .stops([0.0, 0.5])
+            .into();
+        let b: Gradient = LinearGradient::new([BLUE, RED]).stops([0.0, 0.5]).into();
+        let Gradient::Linear(m) = a.lerp(&b, 0.5) else {
+            panic!()
+        };
+        assert_eq!(m.colors[0], Color::from_argb(255, 128, 0, 128));
+        assert_eq!(m.stops, Some(vec![0.0, 0.5]));
+        assert_eq!(m.begin, Alignment::new(-1.0, -0.5));
+    }
+
+    #[test]
+    fn different_color_counts_sample_the_union_of_stops() {
+        let a = linear(&[RED, BLUE]);
+        let b = linear(&[RED, GREEN, BLUE]);
+        let Gradient::Linear(m) = a.lerp(&b, 0.5) else {
+            panic!()
+        };
+        assert_eq!(m.stops, Some(vec![0.0, 0.5, 1.0]));
+        assert_eq!(m.colors.len(), 3);
+        assert_eq!(m.colors[0], RED);
+        assert_eq!(m.colors[2], BLUE);
+    }
+
+    #[test]
+    fn kinds_snap_at_the_half() {
+        let a = linear(&[RED, BLUE]);
+        let b: Gradient = RadialGradient::new([RED, BLUE]).into();
+        assert_eq!(a.lerp(&b, 0.49), a);
+        assert_eq!(a.lerp(&b, 0.5), b);
+    }
+
+    #[test]
+    fn radial_and_sweep_blend_their_own_fields() {
+        let a: Gradient = RadialGradient::new([RED, BLUE]).radius(0.2).into();
+        let b: Gradient = RadialGradient::new([RED, BLUE]).radius(0.6).into();
+        let Gradient::Radial(m) = a.lerp(&b, 0.5) else {
+            panic!()
+        };
+        assert!((m.radius - 0.4).abs() < 1e-6);
+        let a: Gradient = SweepGradient::new([RED, BLUE]).start_angle(0.0).into();
+        let b: Gradient = SweepGradient::new([RED, BLUE]).start_angle(90.0).into();
+        let Gradient::Sweep(m) = a.lerp(&b, 0.5) else {
+            panic!()
+        };
+        assert_eq!(m.start_angle, 45.0);
     }
 }

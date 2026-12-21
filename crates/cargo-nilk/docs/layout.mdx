@@ -73,6 +73,8 @@ take the remaining space goes in `Expanded`:
 | `SizedBox` | `width`, `height`, `child` | A fixed size, in either axis or both. `SizedBox::expand()` fills the space; `SizedBox::shrink()` is zero by zero. With no child it is a gap. |
 | `AspectRatio` | `aspect_ratio`, `child` | Sizes the child to a width-to-height ratio. |
 | `FittedBox` | `fit`, `alignment`, `clip`, `child` | Scales the child down (or up) to fit the box, as Flutter's. See below. |
+| `IntrinsicHeight` | `child` | Sizes the child to its content's height, so a `Row` with `cross_axis_alignment: CrossAxisAlignment::Stretch` is as tall as its tallest child instead of its parent. See below. |
+| `IntrinsicWidth` | `child` | The same for width: a stretching `Column` is as wide as its widest child. Text inside does not wrap. |
 | `Container` | `child`, `padding`, `margin`, `color`, `decoration`, `width`, `height`, `alignment`, `constraints` | Padding, margin, size, constraints, alignment and decoration in one widget, as in Flutter. |
 | `SafeArea` | `child`, `left`, `top`, `right`, `bottom`, `minimum` | Insets the child out of the status bar, notch and gesture areas. Each side can be switched off; `minimum` is an `EdgeInsets` it always keeps. |
 | `KeyboardAvoidingView` | `child` | Keeps the child above the soft keyboard, in an app without a navigator. Screens do it by themselves: see [The keyboard](/docs/navigation#the-keyboard). |
@@ -80,6 +82,27 @@ take the remaining space goes in `Expanded`:
 `Container(constraints: BoxConstraints::new(..))` sets minimum and maximum
 sizes. `BoxConstraints::tight(size)` allows exactly one size, and
 `BoxConstraints::loose(size)` anything up to it.
+
+`IntrinsicHeight` gives its child no height bound, so it is as tall as its
+content. That is for a `Row` with `CrossAxisAlignment::Stretch`, such as an
+accent bar beside wrapping text: in a parent with a bounded height (a
+`Center`, the screen) the bar and the text would both stretch to all of it,
+and inside `IntrinsicHeight` they match the text:
+
+```rust
+ui! {
+    Center(child: IntrinsicHeight(child: Row(
+        cross_axis_alignment: CrossAxisAlignment::Stretch,
+        children: [
+            Container(width: 4, color: Colors::INDIGO),
+            Expanded(child: Text(body)),
+        ],
+    )))
+}
+```
+
+The child is laid out once, at the width it is given, so unlike in Flutter
+there is no second layout pass to pay for.
 
 `FittedBox` lays its child out at its natural size, then draws it scaled by
 `fit` (a `BoxFit`, `ScaleDown` by default, so it never enlarges) and placed

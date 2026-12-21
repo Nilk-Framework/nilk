@@ -47,6 +47,10 @@ pub struct App {
     /// `notes://edit/5`.
     #[serde(default)]
     pub url_schemes: Vec<String>,
+    /// The app icon: a square PNG of 1024 px or more, relative to
+    /// `Nilk.toml`. See `[android.icon]` for the adaptive parts.
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 impl App {
@@ -72,6 +76,25 @@ pub struct Android {
     /// without keeping them.
     #[serde(default = "default_true")]
     pub minify: bool,
+    /// `[android.icon]`: the adaptive icon's layers, instead of centring
+    /// `app.icon` on a background.
+    #[serde(default)]
+    pub icon: Option<AndroidIcon>,
+}
+
+/// `[android.icon]`: an adaptive icon (Android 8+). Paths are relative to
+/// `Nilk.toml`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AndroidIcon {
+    /// Square art; the middle 61% (264 of 432) is always visible, the rest
+    /// may be cropped by the launcher's mask.
+    pub foreground: String,
+    /// A colour (`"#RRGGBB"`) or a square image.
+    pub background: String,
+    /// A one-colour version for themed icons (Android 13+).
+    #[serde(default)]
+    pub monochrome: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -112,6 +135,7 @@ impl Default for Android {
             min_sdk: default_min_sdk(),
             permissions: Vec::new(),
             minify: true,
+            icon: None,
         }
     }
 }
@@ -226,6 +250,7 @@ mod tests {
             version: "1.0".into(),
             build: 1,
             url_schemes: vec![],
+            icon: None,
         };
         assert_eq!(
             app("com.example.my_app").ios_bundle_id(),
@@ -241,6 +266,25 @@ mod tests {
         assert_eq!(c.app.build, 1);
         assert_eq!(c.android.min_sdk, 24);
         assert_eq!(c.ios.deployment_target, "15.0");
+    }
+
+    #[test]
+    fn icon_tables_parse() {
+        let c = Config::parse(
+            "[app]\nname = \"Hi\"\nid = \"a.b\"\nicon = \"assets/icon.png\"\n\
+             [android.icon]\nforeground = \"fg.png\"\nbackground = \"#2E4DE0\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.app.icon.as_deref(), Some("assets/icon.png"));
+        let icon = c.android.icon.unwrap();
+        assert_eq!(
+            (icon.foreground.as_str(), icon.background.as_str()),
+            ("fg.png", "#2E4DE0")
+        );
+        assert!(icon.monochrome.is_none());
+        // A layer is required, not guessed.
+        let missing = "[app]\nname = \"Hi\"\nid = \"a.b\"\n[android.icon]\nbackground = \"#fff\"\n";
+        assert!(Config::parse(missing).is_err());
     }
 
     #[test]
