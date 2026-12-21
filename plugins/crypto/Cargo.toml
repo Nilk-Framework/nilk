@@ -1,0 +1,27 @@
+[package]
+name = "nilk-crypto"
+description = "Random bytes, UUIDs, SHA-2, HMAC, PBKDF2 and AES-256-GCM for Nilk apps, in pure Rust on audited RustCrypto crates."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords = ["mobile", "crypto", "aes-gcm", "hmac", "nilk"]
+categories = ["cryptography"]
+readme = "README.md"
+
+# The same RustCrypto generation as the web3 plugins (digest 0.11, aead 0.6,
+# getrandom 0.4), so the lockfile holds one copy of each. Only aes-gcm (and
+# its aes, ghash and ctr) is new.
+[dependencies]
+getrandom = "0.4"
+sha2 = { version = "0.11", default-features = false }
+hmac = "0.13"
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
+subtle = { version = "2.6", default-features = false }
+zeroize = "1.9"
+# Without its v4 feature: the random bytes come from getrandom above, so
+# uuid doesn't pull in a second getrandom.
+uuid = { version = "1", default-features = false, features = ["std"] }

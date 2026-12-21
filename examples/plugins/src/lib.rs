@@ -220,6 +220,7 @@ pub fn App() -> Widget {
                     },
                 );
             }),
+            CryptoDemo(),
             Text(auth_text),
             Button(label: "Unlock", on_pressed: move |_| {
                 let prompt = nilk_local_auth::Prompt::new("Unlock the demo")
@@ -369,6 +370,85 @@ nilk_android::export_app!(App);
 
 #[cfg(target_os = "ios")]
 nilk_ios::export_app!(App);
+
+/// nilk-crypto: a note sealed with AES-256-GCM. The key lives in secure
+/// storage; the sealed note is safe to keep in plain storage.
+#[component]
+fn CryptoDemo() -> Widget {
+    let sealed = use_signal(|| None::<Result<String, String>>);
+    // One seal at a time: two at once could each make a key, and the
+    // note sealed with the overwritten one could never be opened.
+    let busy = use_signal(|| false);
+    ui! {
+        Column(spacing: 8, children: [
+            Text(format!("Crypto: {}", show(sealed.get(), |s| s))),
+            Button(label: "Seal a note", on_pressed: move |_| {
+                if busy.get() {
+                    return;
+                }
+                busy.set(true);
+                spawn_then(seal_note("Meet at noon"), move |r| {
+                    busy.set(false);
+                    sealed.set(Some(r));
+                });
+            }),
+        ])
+    }
+}
+
+/// What the sealed note is, bound to it so it can't be opened as anything else.
+const NOTE_AD: &[u8] = b"nilk.plugins_demo/note/v1";
+
+/// Seals `note` into storage, then reads it back and opens it.
+async fn seal_note(note: &'static str) -> Result<String, String> {
+    use nilk::plugin::Bytes;
+    let key = note_key().await?;
+    let sealed = key.seal(note.as_bytes(), NOTE_AD);
+    let len = sealed.len();
+    nilk_storage::set("sealed_note", &Bytes(sealed))
+        .await
+        .map_err(|e| e.to_string())?;
+    let stored = nilk_storage::get::<Bytes>("sealed_note")
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("the sealed note is gone")?;
+    let opened = key.open(&stored.0, NOTE_AD).map_err(|e| e.to_string())?;
+    let digest = nilk_crypto::hex::encode(nilk_crypto::sha256(note));
+    Ok(format!(
+        "{} → {len} bytes, opened ({}), SHA-256 {}…",
+        note.len(),
+        String::from_utf8_lossy(&opened),
+        &digest[..8]
+    ))
+}
+
+/// The notes key from secure storage, made and stored on first use.
+async fn note_key() -> Result<nilk_crypto::aead::Key, String> {
+    use nilk::plugin::Bytes;
+    let stored = nilk_secure_storage::get::<Bytes>("notes_key")
+        .await
+        .map_err(|e| e.to_string())?;
+    match stored {
+        Some(bytes) => nilk_crypto::aead::Key::from_slice(&bytes.0).map_err(|e| e.to_string()),
+        // Secure storage reads as empty after a backup is restored onto a
+        // new device, but plain storage comes back: don't hide that by
+        // making a new key over a note no key can open.
+        None if nilk_storage::get::<Bytes>("sealed_note")
+            .await
+            .map_err(|e| e.to_string())?
+            .is_some() =>
+        {
+            Err("the key is gone (a new device?), so the sealed note can't be opened".into())
+        }
+        None => {
+            let key = nilk_crypto::aead::Key::generate();
+            nilk_secure_storage::set("notes_key", &Bytes(key.as_bytes().to_vec()))
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(key)
+        }
+    }
+}
 
 /// nilk-query: hide the row and show it again within 30 s to see the cached
 /// page at once; after that it shows, then refetches.

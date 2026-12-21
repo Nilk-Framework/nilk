@@ -1,0 +1,257 @@
+# Crypto
+
+`nilk-crypto` covers the cryptography apps need day to day: secure random
+bytes and UUIDs, SHA-256 and SHA-512, HMAC, constant-time comparison,
+password-based keys (PBKDF2) and encryption (AES-256-GCM).
+
+It is pure Rust on audited [RustCrypto](https://github.com/RustCrypto)
+crates (`getrandom`, `sha2`, `hmac`, `pbkdf2`, `aes-gcm`), the same family
+the web3 plugins use. There's no native code, so it behaves the same on
+Android, iOS and in host tests, and it needs no channel or permission.
+
+```toml
+[dependencies]
+nilk-crypto = "0.0.14"
+```
+
+```rust
+let bytes = nilk_crypto::random_bytes(32);          // the OS generator
+let id = nilk_crypto::uuid_v4();
+let digest = nilk_crypto::sha256(&data);            // [u8; 32]
+let tag = nilk_crypto::hmac_sha256(&key, &message); // [u8; 32]
+let ok = nilk_crypto::verify_hmac_sha256(&key, &message, &tag);
+
+let key = nilk_crypto::aead::Key::generate();
+let sealed = key.seal(&plaintext, b"notes/v1");
+let opened = key.open(&sealed, b"notes/v1")?;
+```
+
+## Which tool for which secret
+
+| You want to | Use |
+|---|---|
+| Hash, sign with a shared key (HMAC), derive a key, or encrypt data you keep anywhere | `nilk-crypto` |
+| Keep a small secret, such as a token or an encryption key, across restarts | [`nilk-secure-storage`](/docs/plugins/secure-storage) |
+| Keep a secret that only a fingerprint or face can release | [`nilk-local-auth` protected values](/docs/plugins/local-auth#protected-values) |
+
+They work together. To keep a large or growing blob private, such as notes
+or a cache, encrypt it with an [`aead::Key`](#encryption) and store it
+anywhere (a file, [`nilk-storage`](/docs/plugins/storage), a server); keep
+only the 32-byte key in secure storage, or behind a biometric.
+
+## Random bytes and UUIDs
+
+```rust
+let salt = nilk_crypto::random_bytes(16);
+let mut token = [0u8; 32];
+nilk_crypto::fill_random(&mut token);
+let id = nilk_crypto::uuid_v4(); // nilk_crypto::Uuid; .to_string() for text
+```
+
+The bytes come from the operating system's generator (`getrandom`), which
+is safe for keys. `random_bytes`, `fill_random` and `uuid_v4` panic if it
+fails, which doesn't happen in practice on a phone; `try_random_bytes` and
+`try_fill_random` return the error instead.
+
+## Hashes
+
+```rust
+let digest = nilk_crypto::sha256(&bytes);
+let text = nilk_crypto::hex::encode(digest); // "2cf24dba…"
+let long = nilk_crypto::sha512(&bytes);      // [u8; 64]
+```
+
+To hash a file or a download without holding it all in memory, use a
+streaming hasher. It's an `io::Write`, so `io::copy` feeds it:
+
+```rust
+let mut hasher = nilk_crypto::Sha256::new();
+std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;
+let ok = nilk_crypto::hex::decode(expected_hex)? == hasher.finalize();
+```
+
+`update(&chunk)` feeds it by hand. `nilk_crypto::hex::decode` turns hex
+back into bytes.
+
+A hash shows that data hasn't changed, if you got the expected hash from
+somewhere you trust. It doesn't show who made the data: for that, use an
+HMAC or a signature.
+
+## HMAC
+
+An HMAC tag proves a message came from someone holding the key, for
+example to sign requests to your own server:
+
+```rust
+let tag = nilk_crypto::hmac_sha256(&shared_key, body);
+// …and to check one:
+if !nilk_crypto::verify_hmac_sha256(&shared_key, body, &received_tag) {
+    return Err(Rejected);
+}
+```
+
+`hmac_sha512` and `verify_hmac_sha512` are the SHA-512 versions. Use a
+random key of at least 32 bytes.
+
+A valid tag doesn't mean the message is new: anyone who saw it can send it
+again. When signing requests, put a timestamp or a nonce in the signed
+message, and have the server reject old or repeated ones.
+
+Always check tags with `verify_…` or `constant_time_eq`, never `==`: `==`
+stops at the first byte that differs, and how long it took tells an
+attacker how much of a forged tag was right. `constant_time_eq(a, b)`
+compares any two secrets this way. It hides their contents, not their
+lengths.
+
+## Keys from passwords
+
+```rust
+let salt = nilk_crypto::random_bytes(16);   // store it with the data
+let derived = nilk_crypto::pbkdf2_sha256(password, &salt, 600_000);
+let key = nilk_crypto::aead::Key::from_bytes(&derived);
+```
+
+`pbkdf2_sha256` makes a 32-byte key with PBKDF2-HMAC-SHA-256. The salt
+isn't secret, but needs to be random and different for every password, so
+the same password doesn't give the same key twice. 600,000 rounds is
+OWASP's advice for PBKDF2-HMAC-SHA-256; it can take a second on a phone,
+so derive the key once, in a `spawn`ed task, not on the UI
+thread.
+
+Keep the round count as a constant in your code, never read it from a file
+next to the data: a changed file could ask for billions of rounds and hang
+the app (0 panics). Store a format version instead if you might raise it.
+
+A password key is only as strong as the password. When you don't need the
+user to type one, generate a key with `Key::generate` and keep it in secure
+storage instead.
+
+## Encryption
+
+An `aead::Key` encrypts with AES-256-GCM. `seal` encrypts and
+authenticates; `open` gives the plaintext back only if the key and the
+associated data match and nothing was changed:
+
+```rust
+use nilk_crypto::aead::Key;
+
+let key = Key::generate();
+let sealed = key.seal(note.as_bytes(), b"notes/v1");
+
+match key.open(&sealed, b"notes/v1") {
+    Ok(plaintext) => show(&plaintext),
+    // Wrong key, wrong associated data, or the data was changed.
+    Err(nilk_crypto::Error::Decrypt) => show_damaged(),
+    Err(e) => return Err(e),
+}
+```
+
+- **The nonce is handled for you.** Each `seal` uses a fresh random 12-byte
+  nonce and puts it in front of the result, so sealing the same text twice
+  gives different bytes. You can't pass a nonce, so you can't reuse one,
+  the mistake that breaks GCM. Random nonces are safe for 2³² seals with
+  one key, far more than an app makes.
+- **Associated data** isn't encrypted, but must be the same to open. Put
+  what the data is for in it, such as `b"notes/v1"` or the user's id, so
+  data sealed for one purpose can't be passed off as another. `b""` is
+  fine if there's nothing to bind.
+- **The key's own memory is wiped.** A `Key` keeps its bytes in one heap
+  buffer, zeroed when it's dropped, and `Debug` prints `Key(..)`. `open`
+  returns the plaintext as a `Zeroizing<Vec<u8>>`, which is wiped too; it
+  derefs to the bytes. Copies you make are not: `key.as_bytes().to_vec()`,
+  the buffers that carry it to secure storage, a `String` made from the
+  plaintext. Wiping limits how long a secret sits in memory; it can't
+  promise none is left.
+- **The length shows.** Sealed data is 28 bytes longer than the plaintext
+  (12 for the nonce, 16 for the tag), so its length is visible.
+
+### Keeping the key
+
+Store the key's bytes in secure storage, and load them with
+`Key::from_slice`. "No key yet, so make one" is where data gets lost, in
+two ways:
+
+- **Two tasks at once.** If two taps both find no key, both make one, and
+  whatever was sealed with the key that got overwritten can never be
+  opened. Load or make the key in one place, once (at startup, or behind a
+  flag that ignores a second press while the first runs), and pass it on.
+- **A restored backup.** On Android, secure storage reads as empty after
+  the app's data is restored onto a new device, but your sealed data,
+  in plain storage or files, comes back. Making a new key then hides the
+  real problem. If there's sealed data but no key, say so and start over
+  deliberately; if the data must survive a new phone, derive the key from
+  a password, or keep it on your server.
+
+```rust
+use nilk::plugin::Bytes;
+use nilk_crypto::aead::Key;
+
+/// Call once, and share the key.
+async fn notes_key() -> Result<Key, String> {
+    let stored = nilk_secure_storage::get::<Bytes>("notes_key").await.map_err(|e| e.to_string())?;
+    if let Some(bytes) = stored {
+        return Key::from_slice(&bytes.0).map_err(|e| e.to_string());
+    }
+    let sealed = nilk_storage::get::<Bytes>("sealed_notes").await.map_err(|e| e.to_string())?;
+    if sealed.is_some() {
+        return Err("the notes key is gone (a new device?): the notes can't be opened".into());
+    }
+    let key = Key::generate();
+    nilk_secure_storage::set("notes_key", &Bytes(key.as_bytes().to_vec()))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(key)
+}
+```
+
+### Opening it elsewhere
+
+The sealed format is `nonce ‖ ciphertext ‖ tag`, standard AES-256-GCM, so
+your server or a native library can open it too. CryptoKit's
+`AES.GCM.SealedBox(combined:)` takes it as it is. For Android's
+`AES/GCM/NoPadding` (with a 128-bit `GCMParameterSpec`) and WebCrypto,
+split off the first 12 bytes and pass them as the IV.
+
+### Untrusted sealed data
+
+Like every GCM, AES-GCM doesn't commit to its key: whoever crafts sealed
+data can make one blob that opens under several keys. With a random key
+the app holds, which is what `Key` is for, that doesn't matter. It does if
+you open blobs from someone else with a key derived from a password and
+they can tell whether opening worked: each try then tests many passwords
+at once. Don't open untrusted blobs with password-derived keys.
+
+## Errors
+
+`nilk_crypto::Error` implements `std::error::Error`:
+
+| Variant | Meaning |
+|---|---|
+| `Decrypt` | `open` failed: the key or associated data is wrong, or the data was changed or isn't sealed data. Which one isn't said, on purpose. |
+| `Length { expected, got }` | `Key::from_slice` got the wrong number of bytes. |
+| `Hex` | `hex::decode` got something that isn't hex. (`hex` is for digests; don't pass keys through it.) |
+| `Random(_)` | The operating system's random number generator failed. |
+
+## What it doesn't do
+
+- **No signatures or elliptic curves.** For ed25519 and secp256k1, use the
+  web3 plugins.
+- **No raw cipher modes** such as ECB or CBC, and no unauthenticated
+  encryption: AES-GCM always checks the data.
+- **It doesn't keep secrets for you.** Keys you generate are in memory
+  until you store them; keep them in
+  [secure storage](/docs/plugins/secure-storage).
+
+## Tests
+
+The functions are checked against the standards' known answers: FIPS
+180-4 for SHA-2, RFC 4231 for HMAC, RFC 7914 and the RFC 6070 inputs for
+PBKDF2, and the GCM specification's 256-bit test cases for AES-GCM. Since
+it's plain Rust, your own tests can call it directly, with no mock.
+
+## Example
+
+The **Seal a note** row of `examples/plugins` makes a key on first use and
+keeps it in secure storage, seals a note into plain storage, then reads it
+back and opens it. It ignores presses while one is running, and refuses to
+make a new key over a sealed note it can no longer open.

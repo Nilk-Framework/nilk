@@ -72,6 +72,7 @@ pub static DOCS: &[DocPage] = &[
     ),
     doc!("plugins/http", "Plugin: HTTP", "plugins/http.mdx"),
     doc!("plugins/query", "Plugin: Queries", "plugins/query.mdx"),
+    doc!("plugins/crypto", "Plugin: Crypto", "plugins/crypto.mdx"),
     doc!(
         "plugins/permissions",
         "Plugin: Permissions",

@@ -1,9 +1,13 @@
 //! The demo screen against a mock native side (http is not mocked; it isn't
 //! pressed here).
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use nilk::plugin::Bytes;
 use nilk_plugins_demo::App;
 use nilk_test::{MockPlatform, TestApp};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
 struct Device {
@@ -57,4 +61,78 @@ fn shows_what_the_plugins_answer() {
         ["location"]
     );
     assert_eq!(native.args::<String>("nilk.haptics", "impact"), ["heavy"]);
+}
+
+#[derive(Deserialize)]
+struct Set {
+    key: String,
+    value: Bytes,
+}
+
+/// A store for `channel`'s get and set, kept in a map.
+fn mock_store(native: &MockPlatform, channel: &'static str) -> Arc<Mutex<BTreeMap<String, Bytes>>> {
+    let store = Arc::new(Mutex::new(BTreeMap::new()));
+    let s = store.clone();
+    native.on(channel, "get", move |key: String| {
+        Ok(s.lock().unwrap().get(&key).cloned())
+    });
+    let s = store.clone();
+    native.on(channel, "set", move |set: Set| {
+        s.lock().unwrap().insert(set.key, set.value);
+        Ok(())
+    });
+    store
+}
+
+#[test]
+fn seals_a_note_with_a_key_kept_in_secure_storage() {
+    let native = MockPlatform::install();
+    let secure = mock_store(&native, "nilk.secure_storage");
+    let plain = mock_store(&native, "nilk.storage");
+
+    let mut app = TestApp::new(App::new());
+    app.settle();
+    app.press_button("Seal a note");
+    app.settle();
+    let tree = app.tree();
+    // 12 bytes of plaintext, plus a 12-byte nonce and a 16-byte tag.
+    assert!(
+        tree.contains("Crypto: 12 → 40 bytes, opened (Meet at noon), SHA-256 614f2a16…"),
+        "{tree}"
+    );
+
+    // The key went to secure storage, and only the sealed note to plain storage.
+    let key = secure.lock().unwrap()["notes_key"].clone();
+    let note = plain.lock().unwrap()["sealed_note"].clone();
+    let key: Bytes = nilk::plugin::decode(&key.0).unwrap();
+    let note: Bytes = nilk::plugin::decode(&note.0).unwrap();
+    assert_eq!(key.0.len(), 32);
+    assert_eq!(note.0.len(), 40);
+    assert!(!note.0.windows(12).any(|w| w == b"Meet at noon"));
+
+    // A second press reuses the stored key.
+    app.press_button("Seal a note");
+    app.settle();
+    let again: Bytes = nilk::plugin::decode(&secure.lock().unwrap()["notes_key"].0).unwrap();
+    assert_eq!(again.0, key.0);
+}
+
+#[test]
+fn wont_make_a_new_key_over_a_note_it_cant_open() {
+    let native = MockPlatform::install();
+    let secure = mock_store(&native, "nilk.secure_storage");
+    let _plain = mock_store(&native, "nilk.storage");
+
+    let mut app = TestApp::new(App::new());
+    app.settle();
+    app.press_button("Seal a note");
+    app.settle();
+    // As after a backup restored onto a new device: the key is gone, the
+    // sealed note is not.
+    secure.lock().unwrap().clear();
+    app.press_button("Seal a note");
+    app.settle();
+    let tree = app.tree();
+    assert!(tree.contains("Crypto: error: the key is gone"), "{tree}");
+    assert!(secure.lock().unwrap().is_empty(), "made a new key");
 }

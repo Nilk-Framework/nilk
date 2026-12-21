@@ -1,6 +1,6 @@
 [package]
 name = "nilk-plugins-demo"
-description = "The first-party plugins in one screen: storage, http, device info, clipboard, haptics, links, sharing, permissions, secure storage, local auth, toasts, alerts, date and time pickers, the image picker and notifications."
+description = "The first-party plugins in one screen: storage, http, queries, crypto, device info, clipboard, haptics, links, sharing, permissions, secure storage, local auth, toasts, alerts, date and time pickers, the image picker and notifications."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,6 +16,7 @@ nilk.workspace = true
 nilk-storage.workspace = true
 nilk-http.workspace = true
 nilk-query.workspace = true
+nilk-crypto.workspace = true
 nilk-device-info.workspace = true
 nilk-clipboard.workspace = true
 nilk-haptics.workspace = true
