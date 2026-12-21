@@ -259,6 +259,21 @@ impl LinearGradient {
         self
     }
 
+    /// Points the gradient like CSS `linear-gradient(<degrees>deg, ..)`:
+    /// 0 runs bottom to top, 90 left to right, 180 top to bottom, 270
+    /// right to left. The line is long enough that the corners get exactly
+    /// the first and last colors, which holds for a square box; in other
+    /// shapes the line is skewed by the aspect ratio, as with
+    /// [`begin`](Self::begin) / [`end`](Self::end). Replaces both.
+    pub fn angle(mut self, degrees: f32) -> Self {
+        let (s, c) = degrees.to_radians().sin_cos();
+        let reach = s.abs() + c.abs();
+        let (x, y) = (s * reach, -c * reach);
+        self.begin = Alignment::new(-x, -y);
+        self.end = Alignment::new(x, y);
+        self
+    }
+
     /// One stop per color, increasing.
     pub fn stops(mut self, stops: impl IntoIterator<Item = f32>) -> Self {
         self.stops = Some(stops.into_iter().collect());
@@ -747,6 +762,31 @@ impl fmt::Display for BoxDecoration {
             parts.push("none".into());
         }
         f.write_str(&parts.join("; "))
+    }
+}
+
+#[cfg(test)]
+mod gradient_angle_tests {
+    use super::*;
+
+    fn ends(deg: f32) -> ((f32, f32), (f32, f32)) {
+        let g = LinearGradient::new([Color::new(0), Color::new(1)]).angle(deg);
+        let r = |v: f32| (v * 1000.0).round() / 1000.0 + 0.0;
+        ((r(g.begin.x), r(g.begin.y)), (r(g.end.x), r(g.end.y)))
+    }
+
+    #[test]
+    fn right_angles_match_css() {
+        assert_eq!(ends(0.0), ((0.0, 1.0), (0.0, -1.0)));
+        assert_eq!(ends(90.0), ((-1.0, 0.0), (1.0, 0.0)));
+        assert_eq!(ends(180.0), ((0.0, -1.0), (0.0, 1.0)));
+        assert_eq!(ends(270.0), ((1.0, 0.0), (-1.0, 0.0)));
+    }
+
+    #[test]
+    fn diagonals_run_corner_to_corner() {
+        assert_eq!(ends(135.0), ((-1.0, -1.0), (1.0, 1.0)));
+        assert_eq!(ends(45.0), ((-1.0, 1.0), (1.0, -1.0)));
     }
 }
 

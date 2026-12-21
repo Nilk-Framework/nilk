@@ -124,7 +124,7 @@ fn Card(title: String) -> Widget {
 | Setter | |
 |---|---|
 | `color` | A solid background. |
-| `gradient` | A `LinearGradient::new(colors)`, with optional `begin` and `end` (`Alignment`s, `CENTER_LEFT` to `CENTER_RIGHT` by default) and `stops` (0.0 to 1.0, spread evenly by default). Or a `RadialGradient` (`center`, and `radius` as a fraction of the shorter side, 0.5 by default), or a `SweepGradient` (`center`, `start_angle` and `end_angle` in degrees, clockwise from pointing right). |
+| `gradient` | A `LinearGradient::new(colors)`, with optional `begin` and `end` (`Alignment`s, `CENTER_LEFT` to `CENTER_RIGHT` by default) or `angle(degrees)` (CSS-style: 90 is left to right, 180 top to bottom; exact in a square box) and `stops` (0.0 to 1.0, spread evenly by default). Or a `RadialGradient` (`center`, and `radius` as a fraction of the shorter side, 0.5 by default), or a `SweepGradient` (`center`, `start_angle` and `end_angle` in degrees, clockwise from pointing right). |
 | `border` | `Border::all(color, width)`, `Border::from_side(side)`, `Border::symmetric(vertical, horizontal)`, or `Border::new()` with `.top(..)`, `.right(..)`, `.bottom(..)` and `.left(..)`. Each side is a `BorderSide::new(color, width)`, or `BorderSide::NONE`. |
 | `border_radius` | `BorderRadius::circular(r)`, or `BorderRadius::only(top_left, top_right, bottom_right, bottom_left)`. |
 | `box_shadow` | A list of `BoxShadow`s, each with `color`, `offset`, `blur_radius` and `spread_radius`. |
