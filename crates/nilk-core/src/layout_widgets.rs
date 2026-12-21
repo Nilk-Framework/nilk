@@ -202,6 +202,53 @@ impl SizedBox {
 child_setter!(SizedBox);
 element_widget!(SizedBox);
 
+/// Sizes its child to its content's height, as Flutter's `IntrinsicHeight`:
+/// the child gets no height bound, so a `Row` with
+/// `CrossAxisAlignment::Stretch` is as tall as its tallest child and
+/// stretches the others to match (an accent bar beside wrapping text),
+/// where a bounded parent would stretch them to its whole height.
+///
+/// The child is laid out once, at the width it is given: there is no
+/// extra measuring pass. This box itself still fills a tight height.
+///
+/// `IntrinsicHeight::new().child(Row::new()..)`
+pub struct IntrinsicHeight(VElement);
+
+impl IntrinsicHeight {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        let mut e = element("IntrinsicHeight", None, LayoutKind::Box);
+        e.layout.intrinsic = [false, true];
+        IntrinsicHeight(e)
+    }
+}
+
+child_setter!(IntrinsicHeight);
+element_widget!(IntrinsicHeight);
+
+/// Sizes its child to its content's width, as Flutter's `IntrinsicWidth`:
+/// the child gets no width bound, so a `Column` with
+/// `CrossAxisAlignment::Stretch` is as wide as its widest child and
+/// stretches the others to match (buttons of one width, no wider than the
+/// widest), where a bounded parent would stretch them to its whole width.
+///
+/// Text in the child does not wrap, since it has no width to wrap at.
+///
+/// `IntrinsicWidth::new().child(Column::new()..)`
+pub struct IntrinsicWidth(VElement);
+
+impl IntrinsicWidth {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        let mut e = element("IntrinsicWidth", None, LayoutKind::Box);
+        e.layout.intrinsic = [true, false];
+        IntrinsicWidth(e)
+    }
+}
+
+child_setter!(IntrinsicWidth);
+element_widget!(IntrinsicWidth);
+
 fn flexible(tag: &'static str, fit: FlexFit) -> VElement {
     let mut e = element(tag, None, LayoutKind::Box);
     e.layout.flex = Some((1.0, fit));

@@ -310,3 +310,85 @@ fn layout_widgets_are_identical_in_both_syntaxes() {
     assert!(ui_tree.contains("View [1,"), "{ui_tree}");
     assert!(ui_tree.contains(" 250x40]"), "{ui_tree}");
 }
+
+const LONG: &str = "a long line of text that wraps over several lines in the row, to see";
+
+fn accent_row() -> Row {
+    Row::new()
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .children(widgets![
+            Container::new().width(4).color(Colors::INDIGO),
+            Expanded::new().child(Text::new(LONG)),
+        ])
+}
+
+#[test]
+fn stretch_row_takes_the_whole_height_of_a_bounded_parent() {
+    // Without IntrinsicHeight, the Row inside a Center takes all 640.
+    let app = TestApp::new(Center::new().child(accent_row()));
+    assert_eq!(frame_of_text(&app, LONG), rect(4.0, 0.0, 356.0, 640.0));
+}
+
+#[test]
+fn intrinsic_height_sizes_a_stretch_row_to_its_tallest_child() {
+    let app = TestApp::new(Center::new().child(IntrinsicHeight::new().child(accent_row())));
+    // The text wraps to two lines at 356 wide; the bar matches it.
+    let text = frame_of_text(&app, LONG);
+    assert_eq!(text.width, 356.0);
+    assert_eq!(text.height, 40.0);
+    let bar = app
+        .backend
+        .all(nilk::NodeKind::View)
+        .into_iter()
+        .skip(1) // the root has no frame of its own
+        .map(|id| app.frame(id))
+        .find(|r| r.width == 4.0)
+        .expect("the accent bar is a native view");
+    assert_eq!((bar.height, bar.y), (40.0, text.y));
+}
+
+#[test]
+fn intrinsic_width_sizes_a_stretch_column_to_its_widest_child() {
+    let column = || {
+        Column::new()
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .children(widgets![Text::new("ok"), Text::new("a longer button")])
+    };
+    // A Column directly in a Column that stretches takes the full width...
+    let app = TestApp::new(
+        Column::new()
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .children(widgets![column()]),
+    );
+    assert_eq!(frame_of_text(&app, "ok"), rect(0.0, 0.0, 360.0, 20.0));
+    drop(app);
+    // ...and with IntrinsicWidth only as wide as "a longer button" (15 x 8).
+    let app = TestApp::new(
+        Column::new()
+            .cross_axis_alignment(CrossAxisAlignment::Start)
+            .children(widgets![IntrinsicWidth::new().child(column())]),
+    );
+    assert_eq!(frame_of_text(&app, "ok"), rect(0.0, 0.0, 120.0, 20.0));
+    assert_eq!(
+        frame_of_text(&app, "a longer button"),
+        rect(0.0, 20.0, 120.0, 20.0)
+    );
+}
+
+#[test]
+fn intrinsic_widgets_are_identical_in_ui_rsx_and_builders() {
+    let tree = |root: Widget| TestApp::new(root).tree();
+    let by_hand = tree(
+        Center::new()
+            .child(IntrinsicHeight::new().child(IntrinsicWidth::new().child(Text::new("hi"))))
+            .into(),
+    );
+    let ui = tree(ui! {
+        Center(child: IntrinsicHeight(child: IntrinsicWidth(child: Text("hi"))))
+    });
+    let rsx = tree(rsx! {
+        <Center><IntrinsicHeight><IntrinsicWidth><Text>"hi"</Text></IntrinsicWidth></IntrinsicHeight></Center>
+    });
+    assert_eq!(ui, by_hand);
+    assert_eq!(rsx, by_hand);
+}
