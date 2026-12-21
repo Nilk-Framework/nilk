@@ -14,7 +14,7 @@
             android:name=".NilkActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|uiMode"
             android:launchMode="singleTask"
-            android:exported="true">
+{{activity_theme}}            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

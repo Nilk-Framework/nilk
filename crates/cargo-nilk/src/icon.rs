@@ -73,6 +73,20 @@ impl Image {
         })
     }
 
+    /// This image centred on a transparent square as wide as its longer side.
+    pub(crate) fn squared(&self) -> Image {
+        let side = self.width.max(self.height);
+        let (ox, oy) = ((side - self.width) / 2, (side - self.height) / 2);
+        let mut out = Image::blank(side, side, [0; 4]);
+        for y in 0..self.height {
+            let from = y * self.width * 4;
+            let to = ((y + oy) * side + ox) * 4;
+            out.rgba[to..to + self.width * 4]
+                .copy_from_slice(&self.rgba[from..from + self.width * 4]);
+        }
+        out
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>> {
         let mut out = Vec::new();
         let mut encoder = png::Encoder::new(&mut out, self.width as u32, self.height as u32);
@@ -85,7 +99,7 @@ impl Image {
     /// The `w` x `h` area of this image from `(x, y)`, scaled to `size`
     /// square by averaging the pixels each new one covers (colours
     /// weighted by alpha, so transparent edges don't darken).
-    fn scaled(&self, (x, y, w, h): (f32, f32, f32, f32), size: usize) -> Image {
+    pub(crate) fn scaled(&self, (x, y, w, h): (f32, f32, f32, f32), size: usize) -> Image {
         let mut out = Image::blank(size, size, [0; 4]);
         let (sx, sy) = (w / size as f32, h / size as f32);
         for oy in 0..size {
@@ -120,7 +134,7 @@ impl Image {
         out
     }
 
-    fn whole(&self) -> (f32, f32, f32, f32) {
+    pub(crate) fn whole(&self) -> (f32, f32, f32, f32) {
         (0.0, 0.0, self.width as f32, self.height as f32)
     }
 
@@ -168,7 +182,7 @@ fn px(dp: usize, halves: usize) -> usize {
 }
 
 /// A `#RRGGBB` (or `#AARRGGBB`) colour.
-fn parse_color(s: &str) -> Option<[u8; 4]> {
+pub(crate) fn parse_color(s: &str) -> Option<[u8; 4]> {
     let hex = s.strip_prefix('#')?;
     if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
@@ -320,7 +334,7 @@ impl Layer {
 
 /// `icon` in the middle two halves of a transparent canvas: the part of an
 /// adaptive layer every launcher mask shows.
-fn padded(icon: &Image) -> Image {
+pub(crate) fn padded(icon: &Image) -> Image {
     let size = icon.width * 3 / 2;
     let inner = icon.width;
     let off = (size - inner) / 2;

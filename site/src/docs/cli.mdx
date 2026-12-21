@@ -64,6 +64,12 @@ deployment_target = "15.0"
 team_id = "ABCDE12345"       # your Apple team id: for running on an iPhone
 info = { NSCameraUsageDescription = "Scans receipts into your notes" }
 
+[splash]                     # shown while the app starts
+background = "#F6F6F3"
+image = "assets/splash-logo.png"        # centred
+dark_background = "#111111"             # optional
+dark_image = "assets/splash-logo-dark.png"
+
 [web3]                       # only for apps using nilk-web3
 redirect_scheme = "myapp"    # must be in app.url_schemes
 ```
@@ -83,6 +89,9 @@ redirect_scheme = "myapp"    # must be in app.url_schemes
 | `ios.deployment_target` | `"15.0"` | The lowest iOS version. |
 | `ios.team_id` | `""` | Your Apple developer team id. Not needed for the simulator. |
 | `ios.info` | `{}` | Info.plist entries, such as the purpose strings iOS shows when asking for a permission. A string wins over plugins' entries; a list of strings (`LSApplicationQueriesSchemes = ["mail"]`) is merged with theirs. |
+| `splash.background` | (none) | The splash screen's colour, `"#RRGGBB"`. Setting `[splash]` turns the splash screen on. |
+| `splash.image` | (none) | A PNG, centred on the splash. Android 12+ shows it as the splash icon. |
+| `splash.dark_background`, `splash.dark_image` | the light ones | The same in dark mode. `dark_image` needs `image`. |
 | `web3.redirect_scheme` | (none) | For nilk-web3: the URL scheme wallet apps send the user back with, the same as `Web3Config`'s. The build fails if it isn't one of `app.url_schemes`. |
 
 Unknown keys are an error, so a typo doesn't go unnoticed.
@@ -99,6 +108,19 @@ an error. Files only change when the source images do.
 
 Keep the foreground's important part in its middle 264 px (of 432): the
 launcher may crop the rest. iOS icons are not generated yet.
+
+### Splash screen
+
+With a `[splash]` table, the window shows its colour (and logo) from launch
+until the app's first frame, instead of a blank one. On Android 12 and newer
+that is the system splash screen (`windowSplashScreenBackground` and
+`windowSplashScreenAnimatedIcon`); on older versions it is the window's
+background. Either way the app switches to its normal theme before it draws,
+so the splash colour doesn't stay behind your screens. Some launchers show
+the colour without the logo.
+
+Only Android is covered so far: iOS keeps its empty launch screen, and an app
+can't yet keep the splash up until its data has loaded.
 
 ### Permissions and purpose strings
 

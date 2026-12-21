@@ -26,6 +26,7 @@ mod mcp;
 mod new;
 mod plugins;
 mod project;
+mod splash;
 
 use std::path::PathBuf;
 
