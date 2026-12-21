@@ -66,6 +66,9 @@ class NilkActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // The manifest gives this activity a launch theme (the splash
+        // screen's window background): from here on it is the app's.
+        if (applicationInfo.theme != 0) setTheme(applicationInfo.theme)
         super.onCreate(savedInstanceState)
         night = isNight(this)
         goEdgeToEdge()

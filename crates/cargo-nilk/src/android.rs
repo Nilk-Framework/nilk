@@ -427,6 +427,13 @@ fn generate(project: &Project, sdk: &Sdk, runtime: &Path, out: &Path) -> Result<
         &out.join("app/src/main/res"),
     )?;
     vars.push(("icon", icon.as_str()));
+    let activity_theme = match &project.config.splash {
+        Some(splash) => {
+            crate::splash::android(&project.dir, splash, &out.join("app/src/main/res"))?
+        }
+        None => String::new(),
+    };
+    vars.push(("activity_theme", activity_theme.as_str()));
 
     for (path, bytes) in ANDROID_TEMPLATES {
         let dest = out.join(path);

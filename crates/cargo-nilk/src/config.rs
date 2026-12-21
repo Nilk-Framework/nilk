@@ -19,6 +19,27 @@ pub struct Config {
     /// For apps using nilk-web3.
     #[serde(default)]
     pub web3: Option<Web3>,
+    /// The splash screen shown while the app starts.
+    #[serde(default)]
+    pub splash: Option<Splash>,
+}
+
+/// `[splash]`: what the window shows between launch and the first frame.
+/// Paths are relative to `Nilk.toml`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Splash {
+    /// `"#RRGGBB"`.
+    pub background: String,
+    /// A PNG, centred. Android 12+ shows it as the splash icon.
+    #[serde(default)]
+    pub image: Option<String>,
+    /// The background in dark mode (default: `background`).
+    #[serde(default)]
+    pub dark_background: Option<String>,
+    /// The image in dark mode (default: `image`).
+    #[serde(default)]
+    pub dark_image: Option<String>,
 }
 
 /// `[web3]`: what the build checks for nilk-web3.
@@ -129,6 +150,25 @@ fn default_deployment_target() -> String {
     "15.0".into()
 }
 
+impl Splash {
+    fn validate(&self) -> Result<()> {
+        for (key, color) in [
+            ("background", Some(&self.background)),
+            ("dark_background", self.dark_background.as_ref()),
+        ] {
+            if let Some(color) = color
+                && crate::icon::parse_color(color).is_none_or(|c| c[3] != 255)
+            {
+                bail!("splash.{key}: {color:?} is not a colour; use \"#RRGGBB\"");
+            }
+        }
+        if self.dark_image.is_some() && self.image.is_none() {
+            bail!("splash.dark_image needs splash.image: it replaces it in dark mode");
+        }
+        Ok(())
+    }
+}
+
 impl Default for Android {
     fn default() -> Self {
         Android {
@@ -180,6 +220,9 @@ impl Config {
                 "android.min_sdk is {}, but Nilk needs {MIN_SDK_FLOOR} or more",
                 self.android.min_sdk
             );
+        }
+        if let Some(splash) = &self.splash {
+            splash.validate()?;
         }
         if let Some(web3) = &self.web3
             && !self.app.url_schemes.contains(&web3.redirect_scheme)
