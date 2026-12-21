@@ -420,6 +420,13 @@ fn generate(project: &Project, sdk: &Sdk, runtime: &Path, out: &Path) -> Result<
     vars.push(("queries", parts.queries.as_str()));
     let url_schemes = url_scheme_filter(&app.url_schemes);
     vars.push(("url_schemes", url_schemes.as_str()));
+    let icon = crate::icon::android(
+        &project.dir,
+        app,
+        &project.config.android,
+        &out.join("app/src/main/res"),
+    )?;
+    vars.push(("icon", icon.as_str()));
 
     for (path, bytes) in ANDROID_TEMPLATES {
         let dest = out.join(path);

@@ -1,0 +1,494 @@
+//! App icons: the Android launcher icons from `Nilk.toml`'s
+//! `[app] icon` and `[android.icon]`.
+//!
+//! Android gets an adaptive icon (API 26+: a 108 dp background and
+//! foreground, optionally a monochrome layer for themed icons) and, for
+//! API 24-25, a flat `ic_launcher.png` per density. All sizes are made
+//! from the source PNGs by area averaging, so a 1024 px icon stays sharp.
+
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+
+use crate::config::{Android, App};
+use crate::files;
+
+/// An RGBA image, 8 bits a channel, not premultiplied.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
+
+impl Image {
+    fn blank(width: usize, height: usize, color: [u8; 4]) -> Image {
+        Image {
+            width,
+            height,
+            rgba: color.repeat(width * height),
+        }
+    }
+
+    pub fn pixel(&self, x: usize, y: usize) -> [u8; 4] {
+        let i = (y * self.width + x) * 4;
+        [
+            self.rgba[i],
+            self.rgba[i + 1],
+            self.rgba[i + 2],
+            self.rgba[i + 3],
+        ]
+    }
+
+    /// Decodes a PNG of any colour type or bit depth.
+    pub fn decode(bytes: &[u8]) -> Result<Image> {
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        decoder.set_transformations(png::Transformations::normalize_to_color8());
+        let mut reader = decoder.read_info().context("not a PNG")?;
+        let mut buf = vec![0; reader.output_buffer_size().context("PNG too large")?];
+        let info = reader.next_frame(&mut buf).context("decoding the PNG")?;
+        let (width, height) = (info.width as usize, info.height as usize);
+        let data = &buf[..info.buffer_size()];
+        let rgba = match info.color_type {
+            png::ColorType::Rgba => data.to_vec(),
+            png::ColorType::Rgb => data
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2], 255])
+                .collect(),
+            png::ColorType::GrayscaleAlpha => data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0], p[0], p[0], p[1]])
+                .collect(),
+            png::ColorType::Grayscale => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+            png::ColorType::Indexed => bail!("indexed PNG was not expanded"),
+        };
+        Ok(Image {
+            width,
+            height,
+            rgba,
+        })
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, self.width as u32, self.height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header()?.write_image_data(&self.rgba)?;
+        Ok(out)
+    }
+
+    /// The `w` x `h` area of this image from `(x, y)`, scaled to `size`
+    /// square by averaging the pixels each new one covers (colours
+    /// weighted by alpha, so transparent edges don't darken).
+    fn scaled(&self, (x, y, w, h): (f32, f32, f32, f32), size: usize) -> Image {
+        let mut out = Image::blank(size, size, [0; 4]);
+        let (sx, sy) = (w / size as f32, h / size as f32);
+        for oy in 0..size {
+            let (y0, y1) = (y + oy as f32 * sy, y + (oy + 1) as f32 * sy);
+            for ox in 0..size {
+                let (x0, x1) = (x + ox as f32 * sx, x + (ox + 1) as f32 * sx);
+                let mut sum = [0.0f32; 4];
+                let mut area = 0.0;
+                for py in (y0.floor() as usize)..(y1.ceil() as usize).min(self.height) {
+                    let wy = (y1.min(py as f32 + 1.0) - y0.max(py as f32)).max(0.0);
+                    for px in (x0.floor() as usize)..(x1.ceil() as usize).min(self.width) {
+                        let wx = (x1.min(px as f32 + 1.0) - x0.max(px as f32)).max(0.0);
+                        let p = self.pixel(px, py);
+                        let weight = wx * wy;
+                        let a = p[3] as f32 / 255.0;
+                        for c in 0..3 {
+                            sum[c] += p[c] as f32 * a * weight;
+                        }
+                        sum[3] += a * weight;
+                        area += weight;
+                    }
+                }
+                if area > 0.0 && sum[3] > 0.0 {
+                    let i = (oy * size + ox) * 4;
+                    for c in 0..3 {
+                        out.rgba[i + c] = (sum[c] / sum[3]).round().clamp(0.0, 255.0) as u8;
+                    }
+                    out.rgba[i + 3] = (sum[3] / area * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        out
+    }
+
+    fn whole(&self) -> (f32, f32, f32, f32) {
+        (0.0, 0.0, self.width as f32, self.height as f32)
+    }
+
+    /// `top` drawn over this image, `source-over`.
+    fn over(&mut self, top: &Image) {
+        assert_eq!((self.width, self.height), (top.width, top.height));
+        for (d, s) in self
+            .rgba
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(top.rgba.as_chunks::<4>().0)
+        {
+            let (sa, da) = (s[3] as f32 / 255.0, d[3] as f32 / 255.0);
+            let oa = sa + da * (1.0 - sa);
+            if oa <= 0.0 {
+                continue;
+            }
+            for c in 0..3 {
+                let v = (s[c] as f32 * sa + d[c] as f32 * da * (1.0 - sa)) / oa;
+                d[c] = v.round().clamp(0.0, 255.0) as u8;
+            }
+            d[3] = (oa * 255.0).round() as u8;
+        }
+    }
+}
+
+/// `(density, scale in halves)`: 2 is 1x (mdpi), 3 is 1.5x ... 8 is 4x.
+const DENSITIES: [(&str, usize); 5] = [
+    ("mdpi", 2),
+    ("hdpi", 3),
+    ("xhdpi", 4),
+    ("xxhdpi", 6),
+    ("xxxhdpi", 8),
+];
+
+/// Launcher size in dp (a flat icon) and adaptive layer size in dp.
+const LEGACY_DP: usize = 48;
+const LAYER_DP: usize = 108;
+/// What the launcher always shows of an adaptive layer, in dp.
+const VISIBLE_DP: usize = 72;
+/// `dp` at a density's scale (in halves, see `DENSITIES`).
+fn px(dp: usize, halves: usize) -> usize {
+    dp * halves / 2
+}
+
+/// A `#RRGGBB` (or `#AARRGGBB`) colour.
+fn parse_color(s: &str) -> Option<[u8; 4]> {
+    let hex = s.strip_prefix('#')?;
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let v = u32::from_str_radix(hex, 16).ok()?;
+    match hex.len() {
+        6 => Some([(v >> 16) as u8, (v >> 8) as u8, v as u8, 255]),
+        8 => Some([(v >> 16) as u8, (v >> 8) as u8, v as u8, (v >> 24) as u8]),
+        _ => None,
+    }
+}
+
+fn load(dir: &Path, what: &str, rel: &str) -> Result<Image> {
+    let path = dir.join(rel);
+    let bytes = std::fs::read(&path)
+        .with_context(|| format!("{what}: reading {} (set in Nilk.toml)", path.display()))?;
+    let image = Image::decode(&bytes).with_context(|| format!("{what}: {}", path.display()))?;
+    if image.width != image.height {
+        bail!(
+            "{what}: {} is {}x{}, but icons must be square",
+            path.display(),
+            image.width,
+            image.height
+        );
+    }
+    if image.width < 192 {
+        bail!(
+            "{what}: {} is {} px wide; use at least 1024 px (192 px is the smallest launcher icon)",
+            path.display(),
+            image.width
+        );
+    }
+    if image.width < 1024 {
+        eprintln!(
+            "warning: {what}: {} is {} px wide; 1024 px or more keeps it sharp on every screen",
+            path.display(),
+            image.width
+        );
+    }
+    Ok(image)
+}
+
+/// The icon's files for Android under `res` (a `src/main/res`), and the
+/// attributes for the manifest's `<application>`. `dir` holds
+/// `Nilk.toml`. Without `app.icon` nothing is written and the attributes
+/// are empty.
+pub fn android(dir: &Path, app: &App, android: &Android, res: &Path) -> Result<String> {
+    let Some(icon_path) = &app.icon else {
+        return Ok(String::new());
+    };
+    let source = load(dir, "app.icon", icon_path)?;
+
+    // The layers, each a square image the 108 dp canvas shows.
+    let (background, foreground, monochrome) = match &android.icon {
+        Some(layers) => {
+            let fg = load(dir, "android.icon.foreground", &layers.foreground)?;
+            let bg = match parse_color(&layers.background) {
+                Some(color) => Layer::Color(color),
+                None if layers.background.starts_with('#') => bail!(
+                    "android.icon.background: {:?} is not a colour; use \"#RRGGBB\" or an image",
+                    layers.background
+                ),
+                None => Layer::Image(load(dir, "android.icon.background", &layers.background)?),
+            };
+            let mono = match &layers.monochrome {
+                Some(p) => Some(load(dir, "android.icon.monochrome", p)?),
+                None => None,
+            };
+            (bg, fg, mono)
+        }
+        None => {
+            // The icon centred in the safe zone, on the colour of its
+            // corner (white if that is see-through).
+            let corner = source.pixel(0, 0);
+            let color = if corner[3] == 255 {
+                corner
+            } else {
+                [255, 255, 255, 255]
+            };
+            (Layer::Color(color), padded(&source), None)
+        }
+    };
+
+    for (density, halves) in DENSITIES {
+        let dir = res.join(format!("mipmap-{density}"));
+        let layer = px(LAYER_DP, halves);
+        let bg = background.render(layer);
+        let fg = foreground.scaled(foreground.whole(), layer);
+        if let Layer::Image(_) = background {
+            files::write(&dir.join("ic_launcher_background.png"), bg.encode()?)?;
+        }
+        files::write(&dir.join("ic_launcher_foreground.png"), fg.encode()?)?;
+        if let Some(mono) = &monochrome {
+            let mono = mono.scaled(mono.whole(), layer);
+            files::write(&dir.join("ic_launcher_monochrome.png"), mono.encode()?)?;
+        }
+        // Android before 8: a flat icon, the layers' visible middle.
+        let mut flat = bg;
+        flat.over(&fg);
+        let crop = (layer - px(VISIBLE_DP, halves)) as f32 / 2.0;
+        let visible = layer as f32 - 2.0 * crop;
+        let legacy = flat.scaled((crop, crop, visible, visible), px(LEGACY_DP, halves));
+        files::write(&dir.join("ic_launcher.png"), legacy.encode()?)?;
+    }
+
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<adaptive-icon xmlns:android=\"http://schemas.android.com/apk/res/android\">\n",
+    );
+    match &background {
+        Layer::Color(_) => {
+            xml.push_str("    <background android:drawable=\"@color/ic_launcher_background\" />\n")
+        }
+        Layer::Image(_) => {
+            xml.push_str("    <background android:drawable=\"@mipmap/ic_launcher_background\" />\n")
+        }
+    }
+    xml.push_str("    <foreground android:drawable=\"@mipmap/ic_launcher_foreground\" />\n");
+    if monochrome.is_some() {
+        xml.push_str("    <monochrome android:drawable=\"@mipmap/ic_launcher_monochrome\" />\n");
+    }
+    xml.push_str("</adaptive-icon>\n");
+    files::write(&res.join("mipmap-anydpi-v26/ic_launcher.xml"), &xml)?;
+    files::write(&res.join("mipmap-anydpi-v26/ic_launcher_round.xml"), &xml)?;
+    if let Layer::Color(c) = background {
+        files::write(
+            &res.join("values/ic_launcher_background.xml"),
+            format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <color name=\"ic_launcher_background\">#{:02X}{:02X}{:02X}{:02X}</color>\n</resources>\n",
+                c[3], c[0], c[1], c[2]
+            ),
+        )?;
+    }
+    Ok("        android:icon=\"@mipmap/ic_launcher\"\n        android:roundIcon=\"@mipmap/ic_launcher_round\"\n".to_owned())
+}
+
+enum Layer {
+    Color([u8; 4]),
+    Image(Image),
+}
+
+impl Layer {
+    fn render(&self, size: usize) -> Image {
+        match self {
+            Layer::Color(c) => Image::blank(size, size, *c),
+            Layer::Image(i) => i.scaled(i.whole(), size),
+        }
+    }
+}
+
+/// `icon` in the middle two halves of a transparent canvas: the part of an
+/// adaptive layer every launcher mask shows.
+fn padded(icon: &Image) -> Image {
+    let size = icon.width * 3 / 2;
+    let inner = icon.width;
+    let off = (size - inner) / 2;
+    let mut out = Image::blank(size, size, [0; 4]);
+    for y in 0..inner {
+        let from = y * inner * 4;
+        let to = ((y + off) * size + off) * 4;
+        out.rgba[to..to + inner * 4].copy_from_slice(&icon.rgba[from..from + inner * 4]);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn solid(size: usize, color: [u8; 4]) -> Image {
+        Image::blank(size, size, color)
+    }
+
+    fn write_png(dir: &Path, name: &str, image: &Image) {
+        std::fs::write(dir.join(name), image.encode().unwrap()).unwrap();
+    }
+
+    fn app(icon: Option<&str>) -> App {
+        App {
+            name: "A".into(),
+            id: "a.b".into(),
+            version: "1".into(),
+            build: 1,
+            url_schemes: vec![],
+            icon: icon.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn png_round_trips() {
+        let mut image = solid(4, [10, 20, 30, 255]);
+        image.rgba[0..4].copy_from_slice(&[1, 2, 3, 4]);
+        assert_eq!(Image::decode(&image.encode().unwrap()).unwrap(), image);
+    }
+
+    #[test]
+    fn scaling_averages_and_keeps_alpha_weighted_colour() {
+        // Left half opaque red, right half transparent: the 1x1 average is
+        // half-opaque red, not dark red.
+        let mut image = solid(2, [0; 4]);
+        for y in 0..2 {
+            let i = y * 2 * 4;
+            image.rgba[i..i + 4].copy_from_slice(&[255, 0, 0, 255]);
+        }
+        let one = image.scaled(image.whole(), 1);
+        assert_eq!(one.pixel(0, 0), [255, 0, 0, 128]);
+    }
+
+    #[test]
+    fn no_icon_writes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let res = tmp.path().join("res");
+        let attrs = android(tmp.path(), &app(None), &Android::default(), &res).unwrap();
+        assert_eq!(attrs, "");
+        assert!(!res.exists());
+    }
+
+    #[test]
+    fn a_plain_icon_becomes_an_adaptive_icon_on_its_corner_colour() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_png(tmp.path(), "icon.png", &solid(256, [46, 77, 224, 255]));
+        let res = tmp.path().join("res");
+        let attrs = android(
+            tmp.path(),
+            &app(Some("icon.png")),
+            &Android::default(),
+            &res,
+        )
+        .unwrap();
+        assert!(attrs.contains("android:icon=\"@mipmap/ic_launcher\""));
+        let xml = std::fs::read_to_string(res.join("mipmap-anydpi-v26/ic_launcher.xml")).unwrap();
+        assert!(xml.contains("@color/ic_launcher_background"));
+        assert!(!xml.contains("monochrome"));
+        assert!(
+            std::fs::read_to_string(res.join("values/ic_launcher_background.xml"))
+                .unwrap()
+                .contains("#FF2E4DE0")
+        );
+        for (density, halves) in DENSITIES {
+            let d = res.join(format!("mipmap-{density}"));
+            let layer =
+                Image::decode(&std::fs::read(d.join("ic_launcher_foreground.png")).unwrap())
+                    .unwrap();
+            assert_eq!(layer.width, px(108, halves));
+            let flat = Image::decode(&std::fs::read(d.join("ic_launcher.png")).unwrap()).unwrap();
+            assert_eq!(flat.width, px(48, halves));
+            // The same colour as the icon fills the flat icon.
+            assert_eq!(flat.pixel(0, 0), [46, 77, 224, 255]);
+        }
+        // mdpi 48, hdpi 72, xhdpi 96, xxhdpi 144, xxxhdpi 192.
+        assert_eq!(px(48, 8), 192);
+    }
+
+    #[test]
+    fn adaptive_layers_and_monochrome() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_png(tmp.path(), "icon.png", &solid(256, [0, 0, 0, 255]));
+        write_png(tmp.path(), "fg.png", &solid(432, [255, 255, 255, 255]));
+        write_png(tmp.path(), "mono.png", &solid(432, [0, 0, 0, 255]));
+        let layers: crate::config::AndroidIcon = toml::from_str(
+            "foreground = \"fg.png\"\nbackground = \"#2E4DE0\"\nmonochrome = \"mono.png\"\n",
+        )
+        .unwrap();
+        let android_cfg = Android {
+            icon: Some(layers),
+            ..Android::default()
+        };
+        let res = tmp.path().join("res");
+        android(tmp.path(), &app(Some("icon.png")), &android_cfg, &res).unwrap();
+        let xml =
+            std::fs::read_to_string(res.join("mipmap-anydpi-v26/ic_launcher_round.xml")).unwrap();
+        assert!(xml.contains("@mipmap/ic_launcher_monochrome"));
+        assert!(
+            res.join("mipmap-xxxhdpi/ic_launcher_monochrome.png")
+                .is_file()
+        );
+        // The foreground fills the flat icon over the blue.
+        let flat =
+            Image::decode(&std::fs::read(res.join("mipmap-xxxhdpi/ic_launcher.png")).unwrap())
+                .unwrap();
+        assert_eq!(flat.pixel(96, 96), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn rejects_non_square_and_tiny_icons_and_bad_colours() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wide = Image {
+            width: 300,
+            height: 200,
+            rgba: vec![0; 300 * 200 * 4],
+        };
+        write_png(tmp.path(), "wide.png", &wide);
+        write_png(tmp.path(), "tiny.png", &solid(64, [0, 0, 0, 255]));
+        let res = tmp.path().join("res");
+        let err = android(
+            tmp.path(),
+            &app(Some("wide.png")),
+            &Android::default(),
+            &res,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("must be square"), "{err:#}");
+        let err = android(
+            tmp.path(),
+            &app(Some("tiny.png")),
+            &Android::default(),
+            &res,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("at least 1024"), "{err:#}");
+        let err = android(
+            tmp.path(),
+            &app(Some("missing.png")),
+            &Android::default(),
+            &res,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("missing.png"), "{err:#}");
+        assert_eq!(parse_color("#2E4DE0"), Some([46, 77, 224, 255]));
+        assert_eq!(parse_color("#802E4DE0"), Some([46, 77, 224, 128]));
+        assert_eq!(parse_color("2E4DE0"), None);
+        assert_eq!(parse_color("#12"), None);
+    }
+}
