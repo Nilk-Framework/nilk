@@ -3,7 +3,8 @@
 //! Queries are cached by key and shared between components: a list shown
 //! on two screens is fetched once, a screen you go back to shows its data
 //! at once (refetching it in the background if stale), failed fetches are
-//! retried, and a mutation invalidates the queries it changed.
+//! retried, and a mutation invalidates the queries it changed, or updates
+//! them optimistically and rolls back if it fails.
 //!
 //! The cache doesn't care where data comes from: a query's fetch is any
 //! future, such as a `nilk_http` request, a plugin call or a web3 RPC.
@@ -45,11 +46,25 @@
 //! - [`use_query`] and [`use_query_with`]: a component using a query, as a
 //!   [`Query`] handle.
 //! - [`query_options`]: a query's key, fetch and options in one value.
-//! - [`QueryKey`] and [`QueryFilters`]: which query, or which queries.
+//! - [`use_infinite_query`] and [`infinite_query_options`]: a list fetched
+//!   a page at a time, as an [`InfiniteQuery`] of [`InfiniteData`].
+//! - [`use_queries`]: a list of queries whose length can change.
+//! - [`use_mutation`] and [`use_mutation_with`]: a change sent to a
+//!   server, as a [`Mutation`] handle, configured by [`mutation_options`]
+//!   with callbacks for invalidation and optimistic updates.
+//! - [`use_is_fetching`], [`use_is_mutating`] and [`use_mutation_state`]:
+//!   what is running anywhere in the app.
+//! - [`QueryKey`], [`QueryFilters`] and [`MutationFilters`]: which query or
+//!   mutation, or which ones.
+//! - Cache events: [`QueryClient::on_query_error`] and friends for every
+//!   query and mutation, and [`QueryClient::subscribe`].
 //! - [`testing::TestClock`]: a clock tests control.
 
 mod client;
+mod events;
+mod infinite;
 mod key;
+mod mutation;
 mod observer;
 mod options;
 pub mod testing;
@@ -57,8 +72,18 @@ pub mod testing;
 pub use client::{
     FetchStatus, QueryClient, QueryFilters, QueryState, QueryType, RefetchType, Status,
 };
+pub use events::{CacheEvent, SubscriptionId};
+pub use infinite::{
+    InfiniteData, InfiniteQuery, InfiniteQueryOptions, infinite_query_options, use_infinite_query,
+    use_infinite_query_with,
+};
 pub use key::QueryKey;
-pub use observer::{Query, QueryStatus, use_is_fetching, use_query, use_query_with};
+pub use mutation::{
+    MutateCallbacks, MutateFuture, Mutation, MutationDefaults, MutationFilters, MutationOptions,
+    MutationState, MutationStatus, MutationStatusKind, mutation_options, use_is_mutating,
+    use_mutation, use_mutation_state, use_mutation_with,
+};
+pub use observer::{Query, QueryStatus, use_is_fetching, use_queries, use_query, use_query_with};
 pub use options::{
     INFINITY, QueryDefaults, QueryOptions, RefetchOnMount, Retry, RetryDelay, RetryFn,
     query_options,

@@ -3,12 +3,14 @@
 use std::any::Any;
 use std::fmt;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use crate::client::{Fetcher, TypedFetcher};
 use crate::key::QueryKey;
 
 /// A duration that never ends: a `stale_time` of `INFINITY` keeps data
@@ -209,6 +211,7 @@ pub(crate) struct Config {
 }
 
 pub(crate) type SelectFn<T, U> = Rc<dyn Fn(&T) -> U>;
+pub(crate) type FetcherFactory<K> = Rc<dyn Fn(&K) -> Rc<dyn Fetcher>>;
 
 pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -254,12 +257,15 @@ impl<T> Clone for Placeholder<T> {
 pub struct QueryOptions<K, T, E, U = T> {
     pub(crate) key_value: K,
     pub(crate) key: QueryKey,
-    pub(crate) fetch: Rc<dyn Fn(K) -> BoxFuture<Result<T, E>>>,
+    /// Makes the fetcher for a key: one fetch for a plain query, pages for
+    /// an infinite one.
+    pub(crate) fetcher: FetcherFactory<K>,
     pub(crate) defaults: QueryDefaults,
     pub(crate) enabled: bool,
     pub(crate) initial_data: Option<(Rc<T>, Option<Instant>)>,
     pub(crate) placeholder: Placeholder<T>,
     pub(crate) select: Option<SelectFn<T, U>>,
+    pub(crate) error: PhantomData<fn() -> E>,
 }
 
 impl<K: Clone, T, E, U> Clone for QueryOptions<K, T, E, U> {
@@ -267,12 +273,13 @@ impl<K: Clone, T, E, U> Clone for QueryOptions<K, T, E, U> {
         QueryOptions {
             key_value: self.key_value.clone(),
             key: self.key.clone(),
-            fetch: self.fetch.clone(),
+            fetcher: self.fetcher.clone(),
             defaults: self.defaults.clone(),
             enabled: self.enabled,
             initial_data: self.initial_data.clone(),
             placeholder: self.placeholder.clone(),
             select: self.select.clone(),
+            error: PhantomData,
         }
     }
 }
@@ -286,19 +293,26 @@ pub fn query_options<K, T, E, Fut>(
 ) -> QueryOptions<K, T, E, T>
 where
     K: Serialize + Clone + 'static,
-    T: 'static,
-    E: 'static,
+    T: PartialEq + Send + 'static,
+    E: Send + 'static,
     Fut: Future<Output = Result<T, E>> + Send + 'static,
 {
+    let fetch: Rc<dyn Fn(K) -> BoxFuture<Result<T, E>>> = Rc::new(move |k| Box::pin(fetch(k)));
     QueryOptions {
         key: QueryKey::new(&key),
         key_value: key,
-        fetch: Rc::new(move |k| Box::pin(fetch(k))),
+        fetcher: Rc::new(move |k: &K| -> Rc<dyn Fetcher> {
+            Rc::new(TypedFetcher {
+                key: k.clone(),
+                fetch: fetch.clone(),
+            })
+        }),
         defaults: QueryDefaults::default(),
         enabled: true,
         initial_data: None,
         placeholder: Placeholder::None,
         select: None,
+        error: PhantomData,
     }
 }
 
@@ -388,12 +402,13 @@ impl<K, T, E, U> QueryOptions<K, T, E, U> {
         QueryOptions {
             key_value: self.key_value,
             key: self.key,
-            fetch: self.fetch,
+            fetcher: self.fetcher,
             defaults: self.defaults,
             enabled: self.enabled,
             initial_data: self.initial_data,
             placeholder: self.placeholder,
             select: Some(Rc::new(f)),
+            error: PhantomData,
         }
     }
 }

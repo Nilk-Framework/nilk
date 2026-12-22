@@ -179,6 +179,7 @@ pub fn App() -> Widget {
                 });
             }),
             QueryDemo(),
+            MutationDemo(),
             Text("Haptics"),
             Row(spacing: 8, children: [
                 Button(label: "Light", on_pressed: |_| nilk_haptics::impact(Impact::Light)),
@@ -471,6 +472,66 @@ fn QueryDemo() -> Widget {
                 Button(label: "Invalidate", on_pressed: move |_| client.invalidate("example")),
                 Text("fetching: {busy}"),
             ]),
+        ])
+    }
+}
+
+static LIKES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static LIKE_SENDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// nilk-query mutations: Like adds one at once (an optimistic update), then
+/// a fake server takes 1.5 s. Every second Like fails, and the count rolls
+/// back.
+#[component]
+fn MutationDemo() -> Widget {
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::time::Duration;
+    let client = nilk_query::use_query_client();
+    let likes = nilk_query::use_query("likes", |_| async {
+        nilk::task::sleep(Duration::from_millis(300)).await;
+        Ok::<u32, String>(LIKES.load(SeqCst))
+    });
+    let (c1, c2, c3) = (client.clone(), client.clone(), client);
+    let like = nilk_query::use_mutation_with(
+        nilk_query::mutation_options(|()| async {
+            nilk::task::sleep(Duration::from_millis(1500)).await;
+            if LIKE_SENDS.fetch_add(1, SeqCst) % 2 == 1 {
+                Err("the server said no".to_string())
+            } else {
+                Ok(LIKES.fetch_add(1, SeqCst) + 1)
+            }
+        })
+        .mutation_key("like")
+        .on_mutate(move |_| {
+            c1.cancel_queries("likes");
+            let before = c1.get_query_data::<u32>("likes");
+            c1.update_query_data("likes", |n: Option<&u32>| Some(n.copied().unwrap_or(0) + 1));
+            before
+        })
+        .on_error(move |_, _, before| {
+            if let Some(before) = before {
+                c2.set_query_data("likes", *before);
+            }
+        })
+        .on_settled(move |_, _, _| c3.invalidate("likes")),
+    );
+    let saving = nilk_query::use_is_mutating("like");
+    let count = likes.data().map_or("…".to_string(), |n| n.to_string());
+    let saving = if saving > 0 {
+        format!(", saving {saving}")
+    } else {
+        String::new()
+    };
+    let last = match like.status() {
+        nilk_query::MutationStatus::Error(e) => format!(", last: {e}"),
+        nilk_query::MutationStatus::Success(_) => ", last: saved".to_string(),
+        _ => String::new(),
+    };
+    let text = format!("Likes: {count}{saving}{last}");
+    ui! {
+        Row(spacing: 8, children: [
+            Button(label: "Like", on_pressed: move |_| like.mutate(())),
+            Text(text),
         ])
     }
 }

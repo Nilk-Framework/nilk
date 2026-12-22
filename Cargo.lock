@@ -3000,6 +3000,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nilk-query-feed"
+version = "0.0.14"
+dependencies = [
+ "nilk",
+ "nilk-android",
+ "nilk-ios",
+ "nilk-query",
+ "nilk-test",
+]
+
+[[package]]
 name = "nilk-router"
 version = "0.0.14"
 dependencies = [
