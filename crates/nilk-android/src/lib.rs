@@ -9,6 +9,7 @@
 //! | `NilkActivity.nativeResize(w, h, d, l,t,r,b)`| [`resize`]      |
 //! | `NilkActivity.nativeRemeasure()`             | [`remeasure`]   |
 //! | `NilkActivity.nativeFlush()`                 | [`flush`]       |
+//! | `NilkActivity.nativeSplashHeld()`            | [`splash_held`] |
 //! | `NilkActivity.nativeHandleEvents()`          | [`handle_events`] |
 //! | `NilkActivity.nativeBack()`                  | [`back`]        |
 //! | `NilkActivity.nativeOpenUrl(url)`            | [`open_url`]    |
@@ -154,6 +155,16 @@ macro_rules! export_app {
             _this: $crate::jni::objects::JObject<'local>,
         ) {
             $crate::remeasure(env);
+        }
+
+        // SAFETY: (no_mangle) unique JNI symbol; matches
+        // `nativeSplashHeld(): Boolean`.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_nilk_NilkActivity_nativeSplashHeld<'local>(
+            _env: $crate::jni::JNIEnv<'local>,
+            _this: $crate::jni::objects::JObject<'local>,
+        ) -> $crate::jni::sys::jboolean {
+            $crate::splash_held().into()
         }
 
         // SAFETY: (no_mangle) unique JNI symbol; matches `nativeFlush()`.
@@ -849,6 +860,13 @@ pub fn keyboard(mut env: JNIEnv<'_>, inset: jfloat) {
             dom.flush(b);
         });
     });
+}
+
+/// Implementation of `NilkActivity.nativeSplashHeld()`: whether the app is
+/// keeping the splash screen up. Called on the main thread, before the
+/// first frame is drawn; it only reads [`nilk_core::splash`].
+pub fn splash_held() -> bool {
+    nilk_core::ffi_guard("nativeSplashHeld", false, nilk_core::splash::is_held)
 }
 
 /// Implementation of `NilkActivity.nativeAppState(state)`: 0 active, 1

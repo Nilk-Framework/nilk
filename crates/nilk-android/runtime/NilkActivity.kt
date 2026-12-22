@@ -49,16 +49,23 @@ class NilkActivity : Activity() {
     private var complete = false
     /** Until then at most (uptime ms): Rust may be stuck. */
     private var holdUntil = 0L
+    /** Whether a frame has been let through: the splash screen is gone. */
+    private var drawn = false
     private val hold = ViewTreeObserver.OnPreDrawListener {
-        val held = shownGeneration < wantedGeneration || !complete
+        var held = threaded && (shownGeneration < wantedGeneration || !complete)
         if (held && SystemClock.uptimeMillis() > holdUntil) {
             android.util.Log.w("nilk", "drawing without the runtime's layout (late)")
             complete = true
             shownGeneration = wantedGeneration
-            true
-        } else {
-            !held
+            held = false
         }
+        // The app may keep the splash screen up (`nilk::splash::hold`):
+        // the system shows it until the first frame is drawn.
+        if (!held && !drawn) {
+            held = nativeSplashHeld()
+            drawn = !held
+        }
+        !held
     }
 
     private fun holdFor(ms: Long) {
@@ -81,8 +88,8 @@ class NilkActivity : Activity() {
         if (threaded) {
             // The first frame waits for the first layout.
             holdFor(FIRST_FRAME_HOLD_MS)
-            window.decorView.viewTreeObserver.addOnPreDrawListener(hold)
         }
+        window.decorView.viewTreeObserver.addOnPreDrawListener(hold)
         // Before Rust starts: plugins may be called during the first render.
         NilkPlugins.attach(this)
         // The launch intent, once: a recreated activity gets it again.
@@ -474,6 +481,7 @@ class NilkActivity : Activity() {
     private external fun nativeStart(
         activity: Activity, widthDp: Float, heightDp: Float, density: Float)
     private external fun nativeRemeasure()
+    private external fun nativeSplashHeld(): Boolean
     private external fun nativeHandleEvents()
     private external fun nativeResize(
         widthDp: Float, heightDp: Float, density: Float,
