@@ -40,6 +40,7 @@ members = [
     "plugins/date-picker",
     "plugins/share",
     "plugins/http",
+    "plugins/network",
     "plugins/query",
     "plugins/crypto",
     "plugins/web3",
@@ -77,6 +78,7 @@ nilk = { path = "crates/nilk", version = "0.0.14" }
 nilk-mcp = { path = "crates/nilk-mcp", version = "0.0.14" }
 nilk-storage = { path = "plugins/storage", version = "0.0.14" }
 nilk-http = { path = "plugins/http", version = "0.0.14" }
+nilk-network = { path = "plugins/network", version = "0.0.14" }
 nilk-query = { path = "plugins/query", version = "0.0.14" }
 nilk-crypto = { path = "plugins/crypto", version = "0.0.14" }
 nilk-device-info = { path = "plugins/device-info", version = "0.0.14" }

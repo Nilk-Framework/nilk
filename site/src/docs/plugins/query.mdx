@@ -89,7 +89,10 @@ the old value, and components don't re-render.
 | `gc_time(d)` | How long data no component uses stays cached. Default 5 minutes. |
 | `retry(r)` | `Retry::Count(3)` by default, `Retry::Never`, or `Retry::when(\|failures, e: &E\| ..)`. |
 | `retry_delay(d)` | Exponential by default (1 s, 2 s, 4 s, up to 30 s), `RetryDelay::Fixed(d)` or `RetryDelay::Fn(..)`. |
-| `refetch_on_mount(r)` | `IfStale` by default, `Always` or `Never`. |
+| `refetch_on_mount(r)` | `Refetch::IfStale` by default, `Always` or `Never`. |
+| `refetch_on_foreground(r)`, `refetch_on_reconnect(r)` | The same, when the app comes back from the background or the device reconnects. See [Focus, network and intervals](#focus-network-and-intervals). |
+| `refetch_interval(d)` | Refetch every `d` while in use. Off by default. `refetch_interval_in_background(true)` keeps it going in the background. |
+| `network_mode(m)` | `NetworkMode::Online` by default: offline, fetches pause. `Always` or `OfflineFirst`. |
 | `enabled(b)` | A disabled query doesn't fetch by itself. Use it for a query that needs another one's data first. |
 | `initial_data(v)` | Put in the cache if it has nothing for the key. `initial_data_updated_at(t)` says how old it is. |
 | `placeholder_data(v)` | Shown while there's no data, without being cached. |
@@ -108,6 +111,7 @@ when what it read changes.
 | `error()`, `failure_count()`, `failure_reason()` | The error after retries; failures so far; the last failure, even while retrying. |
 | `is_pending()`, `is_loading()` | No data yet; no data yet and fetching (show a spinner). |
 | `is_fetching()`, `is_refetching()` | A fetch is running; one is running with data already shown. |
+| `fetch_status()`, `is_paused()` | `FetchStatus::Fetching`, `Paused` (waiting for the network) or `Idle`. |
 | `is_success()`, `is_error()`, `is_stale()`, `is_placeholder_data()` | |
 | `is_fetched()`, `is_fetched_after_mount()` | |
 | `data_updated_at()`, `error_updated_at()` | |
@@ -136,7 +140,8 @@ provide_query_client(use_hook(|| {
 | `set_query_data(key, data)`, `update_query_data(key, f)` | Puts data in the cache and shows it at once: a mutation's response, or an optimistic update. |
 | `prefetch_query(options)` | Fetches into the cache unless fresh: on a press, before navigating. |
 | `get_query_state(key)`, `queries(filters)` | Status, fetch status, staleness and number of users. |
-| `is_fetching(filters)` | How many are fetching. `use_is_fetching(filters)` is the hook. |
+| `is_fetching(filters)` | How many are fetching (not paused). `use_is_fetching(filters)` is the hook. |
+| `set_online(b)`, `set_focused(b)` | Tells the client the device went offline or the app went to the background. `provide_query_client` does it for you; call them in tests. |
 | `set_query_defaults(prefix, defaults)` | Options for keys under a prefix, between the defaults and a query's own. |
 | `default_mutation_options(..)`, `set_mutation_defaults(prefix, ..)` | The same for mutations, by mutation key. |
 | `clear()` | Empties the cache: on logout. Finished mutations go too; running ones carry on. |
@@ -147,6 +152,54 @@ Filters are a key prefix (`"notes"`), or a `QueryFilters`:
 
 Unused data is dropped by the first cache operation after its `gc_time`
 (a component mounting, a fetch finishing, an invalidation), not by a timer.
+
+## Focus, network and intervals
+
+`provide_query_client` tells the client when the app goes to the
+background and comes back (`use_app_state`), and when the device goes
+offline and back online ([`nilk-network`](/docs/plugins/network), which
+it depends on). From those:
+
+- **Back from the background**, the queries components use refetch if
+  their data is stale (`refetch_on_foreground`). A system dialog over the
+  app, such as a permission prompt or Face ID, doesn't count.
+- **Back online**, paused fetches and mutations carry on, oldest first,
+  then stale queries in use refetch (`refetch_on_reconnect`).
+- **Offline**, a fetch doesn't start. The query is paused:
+  `fetch_status()` is `FetchStatus::Paused` and `is_paused()` is true. A
+  query with no data yet is then pending but not loading, so show
+  "offline", not a spinner. Retries pause the same way.
+
+```rust
+let notes = use_query_with(notes_options());
+if notes.is_paused() && notes.is_pending() {
+    return ui! { Text("You're offline. Notes will load when you reconnect.") };
+}
+```
+
+`network_mode` changes what offline means for a query or a mutation:
+
+| `NetworkMode` | |
+|---|---|
+| `Online` (default) | Offline, wait for the network. |
+| `Always` | Ignore the network: for a fetch from local storage or a plugin, or a server on the local network. |
+| `OfflineFirst` | Try once even offline (a service with its own offline cache may answer), then pause the retries. |
+
+`refetch_interval(d)` refetches every `d` while a component uses the query,
+for a price or a status that changes on the server. It stops in the
+background unless `refetch_interval_in_background(true)`, and the system
+may suspend a backgrounded app anyway. When several components ask for
+different intervals, the shortest wins.
+
+```rust
+let price = use_query_with(
+    query_options(("price", symbol), fetch_price).refetch_interval(Duration::from_secs(10)),
+);
+```
+
+"Online" is what the system says: a network that offers internet. Wi-Fi
+behind a captive portal counts as online, so requests can still fail
+there, and retries handle that as usual.
 
 ## Infinite queries
 
@@ -293,6 +346,7 @@ let add = use_mutation_with(
 | `mutation_key(key)` | Names it, for `MutationFilters`, `use_mutation_state` and `set_mutation_defaults`. |
 | `scope(id)` | Mutations in the same scope run one at a time, in order. A waiting one is `is_paused()`; its `on_mutate` runs at once. |
 | `retry(..)`, `retry_delay(..)` | Not retried by default: a change is only repeated when asked. |
+| `network_mode(m)` | `NetworkMode::Online` by default: a mutation started offline runs `on_mutate` (so an optimistic update shows at once), is paused (`is_paused()`), and is sent when the device reconnects. Mutations in a scope stay in order. |
 | `gc_time(d)` | How long a finished mutation no component shows is kept (5 minutes). |
 
 ### The `Mutation` handle
@@ -376,8 +430,14 @@ app.settle();
 clock.advance(Duration::from_secs(61)); // past the stale time
 ```
 
+The client thinks it's online and in the foreground until told otherwise.
+Call `client.set_online(false)` to test offline behavior, and
+`app.set_app_state(AppState::Background)`, then `Active`, to test a
+return to the foreground. With a `MockPlatform`, emitting
+`nilk.network` `change` events works too.
+
 ## Coming next
 
-Refetching on focus and reconnect, offline mutations, persistence and
+Persistence (saving the cache and paused mutations across restarts) and
 devtools are planned in
 [#243](https://github.com/Nilk-Framework/nilk/issues/243).

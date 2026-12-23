@@ -13,6 +13,8 @@ readme = "README.md"
 
 [dependencies]
 nilk.workspace = true
+nilk-network.workspace = true
+log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

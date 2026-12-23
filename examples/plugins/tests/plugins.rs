@@ -40,12 +40,32 @@ fn shows_what_the_plugins_answer() {
     native.on("nilk.haptics", "impact", |_: String| Ok(()));
     native.on("nilk.url_launcher", "launch", |_: String| Ok(true));
     native.on("nilk.permissions", "request", |_: String| Ok("limited"));
+    native.on("nilk.network", "get", |()| {
+        Ok(nilk_network::NetworkStatus {
+            online: true,
+            connection: nilk_network::Connection::Wifi,
+            metered: false,
+        })
+    });
 
     let mut app = TestApp::new(App::new());
     app.settle();
     let tree = app.tree();
     assert!(tree.contains("Device: Xiaomi Redmi, android 14"), "{tree}");
     assert!(tree.contains("Launches: 1"), "{tree}");
+    assert!(tree.contains("Network: online (Wifi)"), "{tree}");
+
+    native.emit(
+        "nilk.network",
+        "change",
+        &nilk_network::NetworkStatus {
+            online: false,
+            connection: nilk_network::Connection::None,
+            metered: false,
+        },
+    );
+    app.settle();
+    assert!(app.tree().contains("Network: offline"), "{}", app.tree());
 
     app.press_button("Paste");
     app.press_button("Heavy");

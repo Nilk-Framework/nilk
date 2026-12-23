@@ -1,0 +1,88 @@
+# Network
+
+`nilk-network` says whether the device is online, and whether it's on
+Wi-Fi, cellular or a metered connection, as that changes.
+
+```toml
+[dependencies]
+nilk-network = "0.0.14"
+```
+
+```rust
+#[component]
+fn OfflineBanner() -> Widget {
+    if nilk_network::use_online() {
+        ui! { Spacer() }
+    } else {
+        ui! { Text("You're offline. Changes will be sent when you reconnect.") }
+    }
+}
+```
+
+[`nilk-query`](/docs/plugins/query) uses it already: offline, its fetches
+and mutations pause, and they carry on when the device reconnects. Use
+`nilk-network` directly for what the user sees, or to hold off large
+downloads on a metered connection.
+
+## API
+
+| | |
+|---|---|
+| `use_online()` | Whether the device is online. The component re-renders when it changes. |
+| `use_network()` | The whole `NetworkStatus`, kept up to date the same way. |
+| `listen(f)` | Calls `f(status)` soon after it starts, then on each change, until the returned task is cancelled. Started in a component, it stops when the component unmounts. |
+| `status()` | The status now, once (a `Call`, to await or `spawn_then`). |
+
+```rust
+pub struct NetworkStatus {
+    pub online: bool,
+    pub connection: Connection, // Wifi, Cellular, Ethernet, Other, None, Unknown
+    pub metered: bool,
+}
+```
+
+`metered` is true on cellular, on a hotspot, on a network the user marked
+metered (Android) and in Low Data Mode (iOS).
+
+```rust
+let network = nilk_network::use_network();
+let autoplay = network.online && !network.metered;
+```
+
+## What "online" means
+
+It's what the system says: Android's default network has internet
+capability, and iOS's `NWPathMonitor` path is satisfied. It doesn't
+promise that your server answers. Wi-Fi behind a captive portal counts as
+online, so handle request errors as usual. Nilk doesn't wait for Android's
+"validated" check, because some networks never pass it, and the app would
+then think it's offline for good.
+
+Until the system answers, and in tests without a mock, the status is
+`NetworkStatus::UNKNOWN`: online, over an unknown connection. Nothing
+waits for an answer that may not come.
+
+The system is only watched while something listens. Every listener in the
+app shares one native watcher.
+
+## Permissions
+
+On Android it adds `ACCESS_NETWORK_STATE`, which the system grants
+without asking. iOS needs nothing.
+
+## Testing
+
+With a `MockPlatform`, answer `get` and emit `change` events:
+
+```rust
+let native = MockPlatform::install();
+native.on("nilk.network", "get", |()| Ok(NetworkStatus::UNKNOWN));
+let mut app = TestApp::with(|| ui! { OfflineBanner() });
+native.emit("nilk.network", "change", &NetworkStatus {
+    online: false,
+    connection: Connection::None,
+    metered: false,
+});
+app.settle();
+assert!(app.tree().contains("You're offline"));
+```

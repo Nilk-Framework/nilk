@@ -58,6 +58,10 @@
 //!   mutation, or which ones.
 //! - Cache events: [`QueryClient::on_query_error`] and friends for every
 //!   query and mutation, and [`QueryClient::subscribe`].
+//! - Focus and network: queries refetch when the app returns to the
+//!   foreground or the device reconnects; offline, fetches and mutations
+//!   pause ([`NetworkMode`]) and carry on when it reconnects. Intervals:
+//!   [`QueryDefaults::refetch_interval`].
 //! - [`testing::TestClock`]: a clock tests control.
 
 mod client;
@@ -85,19 +89,44 @@ pub use mutation::{
 };
 pub use observer::{Query, QueryStatus, use_is_fetching, use_queries, use_query, use_query_with};
 pub use options::{
-    INFINITY, QueryDefaults, QueryOptions, RefetchOnMount, Retry, RetryDelay, RetryFn,
-    query_options,
+    INFINITY, NetworkMode, QueryDefaults, QueryOptions, Refetch, RefetchOnMount, Retry, RetryDelay,
+    RetryFn, query_options,
 };
 
 /// Makes `client` the cache of this component and every component below
-/// it. Call it in the root component, with a client made once: a new
-/// client on every render would start an empty cache each time.
+/// it. Call it in the root component, on every render (it uses hooks),
+/// with a client made once: a new client on every render would start an
+/// empty cache each time.
+///
+/// It also tells the client when the app goes to the background and comes
+/// back ([`use_app_state`](nilk::use_app_state)), and when the device goes
+/// offline or back online ([`nilk_network`]), for
+/// [`refetch_on_foreground`](QueryDefaults::refetch_on_foreground),
+/// [`refetch_on_reconnect`](QueryDefaults::refetch_on_reconnect) and
+/// [`NetworkMode`].
 ///
 /// ```ignore
 /// provide_query_client(use_hook(QueryClient::new));
 /// ```
 pub fn provide_query_client(client: QueryClient) {
-    nilk::provide_context(client);
+    nilk::provide_context(client.clone());
+    nilk::use_hook(move || {
+        let c = client.clone();
+        nilk::create_effect(move || {
+            // Inactive (launching, a system dialog over the app, the app
+            // switcher) changes nothing: only coming back from the
+            // background refetches, not closing a permission prompt.
+            let focused = match nilk::use_app_state() {
+                nilk::AppState::Active => Some(true),
+                nilk::AppState::Background => Some(false),
+                nilk::AppState::Inactive => None,
+            };
+            if let Some(focused) = focused {
+                nilk::untrack(|| c.set_focused(focused));
+            }
+        });
+        nilk_network::listen(move |s| client.set_online(s.online));
+    });
 }
 
 /// The [`QueryClient`] provided above this component.

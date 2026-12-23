@@ -17,7 +17,7 @@ use crate::client::{Direction, FetchFuture, Fetcher, QueryClient};
 use crate::key::QueryKey;
 use crate::observer::{Query, use_query_with};
 use crate::options::{
-    BoxFuture, Placeholder, QueryDefaults, QueryOptions, RefetchOnMount, Retry, RetryDelay,
+    BoxFuture, NetworkMode, Placeholder, QueryDefaults, QueryOptions, Refetch, Retry, RetryDelay,
 };
 use crate::use_query_client;
 
@@ -349,8 +349,41 @@ where
     }
 
     /// See [`QueryDefaults::refetch_on_mount`].
-    pub fn refetch_on_mount(mut self, r: RefetchOnMount) -> Self {
+    pub fn refetch_on_mount(mut self, r: Refetch) -> Self {
         self.query = self.query.refetch_on_mount(r);
+        self
+    }
+
+    /// See [`QueryDefaults::refetch_on_foreground`]. Every page is
+    /// refetched, in order.
+    pub fn refetch_on_foreground(mut self, r: Refetch) -> Self {
+        self.query = self.query.refetch_on_foreground(r);
+        self
+    }
+
+    /// See [`QueryDefaults::refetch_on_reconnect`]. Every page is
+    /// refetched, in order.
+    pub fn refetch_on_reconnect(mut self, r: Refetch) -> Self {
+        self.query = self.query.refetch_on_reconnect(r);
+        self
+    }
+
+    /// See [`QueryDefaults::refetch_interval`]. Every page is refetched,
+    /// in order.
+    pub fn refetch_interval(mut self, d: Duration) -> Self {
+        self.query = self.query.refetch_interval(d);
+        self
+    }
+
+    /// See [`QueryDefaults::refetch_interval_in_background`].
+    pub fn refetch_interval_in_background(mut self, on: bool) -> Self {
+        self.query = self.query.refetch_interval_in_background(on);
+        self
+    }
+
+    /// See [`QueryDefaults::network_mode`].
+    pub fn network_mode(mut self, mode: NetworkMode) -> Self {
+        self.query = self.query.network_mode(mode);
         self
     }
 
