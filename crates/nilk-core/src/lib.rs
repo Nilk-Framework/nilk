@@ -36,6 +36,7 @@ mod reactive;
 mod rn;
 mod routing;
 mod scroll;
+pub mod splash;
 pub mod stats;
 mod style;
 pub mod task;

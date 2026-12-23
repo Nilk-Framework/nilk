@@ -119,8 +119,25 @@ background. Either way the app switches to its normal theme before it draws,
 so the splash colour doesn't stay behind your screens. Some launchers show
 the colour without the logo.
 
-Only Android is covered so far: iOS keeps its empty launch screen, and an app
-can't yet keep the splash up until its data has loaded.
+Only Android is covered so far: iOS keeps its empty launch screen.
+
+To keep the splash up until the app has something to show, hold it during the
+first render and release it when the data is there:
+
+```rust
+let mut session = use_signal(|| None);
+use_hook(|| {
+    nilk::splash::hold();
+    spawn_then(load_session(), move |s| {
+        session.set(Some(s));
+        nilk::splash::release();
+    });
+});
+```
+
+A hold ends by itself after five seconds, with a warning in the log, so a bug
+can't leave the user on the splash. After the first frame `hold` does nothing.
+On iOS it has no effect yet.
 
 ### Permissions and purpose strings
 
