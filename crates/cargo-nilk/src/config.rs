@@ -130,6 +130,22 @@ pub struct Ios {
     /// with theirs.
     #[serde(default)]
     pub info: std::collections::BTreeMap<String, crate::plugins::InfoValue>,
+    /// `[ios.icon]`: the iOS 18 dark and tinted forms of `app.icon`.
+    #[serde(default)]
+    pub icon: Option<IosIcon>,
+}
+
+/// `[ios.icon]`. Paths are relative to `Nilk.toml`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IosIcon {
+    /// For the dark home screen. Keep its background see-through and iOS
+    /// draws its own dark one behind it.
+    #[serde(default)]
+    pub dark: Option<String>,
+    /// A greyscale version that iOS colours with the user's tint.
+    #[serde(default)]
+    pub tinted: Option<String>,
 }
 
 fn default_version() -> String {
@@ -186,6 +202,7 @@ impl Default for Ios {
             deployment_target: default_deployment_target(),
             team_id: String::new(),
             info: Default::default(),
+            icon: None,
         }
     }
 }

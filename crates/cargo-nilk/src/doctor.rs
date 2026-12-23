@@ -119,6 +119,25 @@ fn java_major(line: &str) -> Option<u32> {
     }
 }
 
+/// Whether the app in `dir`, if there is one, sets its icon. A broken
+/// `Nilk.toml` is left to the build to explain.
+fn check_app(c: &mut Collector, dir: &std::path::Path) {
+    if !dir.join(crate::config::FILE).is_file() {
+        return;
+    }
+    let Ok(config) = crate::config::Config::load(dir) else {
+        return;
+    };
+    c.section("App");
+    match config.app.icon {
+        Some(icon) => c.ok("icon", icon),
+        None => c.info(
+            "icon",
+            "not set: the app gets the default one (set app.icon in Nilk.toml)",
+        ),
+    }
+}
+
 /// Checks the tools a build needs and returns structured results.
 pub fn check() -> CheckResult {
     let mut c = Collector::new("Rust");
@@ -220,6 +239,8 @@ pub fn check() -> CheckResult {
     } else {
         c.info("iOS", "builds need macOS with Xcode");
     }
+
+    check_app(&mut c, std::path::Path::new("."));
 
     c.finish()
 }

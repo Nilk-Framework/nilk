@@ -59,6 +59,10 @@ foreground = "assets/icon-foreground.png"
 background = "#2E4DE0"       # a colour or an image
 monochrome = "assets/icon-mono.png"   # themed icons, Android 13+
 
+[ios.icon]                   # optional: iOS 18's forms of the icon
+dark = "assets/icon-dark.png"
+tinted = "assets/icon-tinted.png"
+
 [ios]
 deployment_target = "15.0"
 team_id = "ABCDE12345"       # your Apple team id: for running on an iPhone
@@ -81,7 +85,7 @@ redirect_scheme = "myapp"    # must be in app.url_schemes
 | `app.version` | `"0.1.0"` | The version users see. |
 | `app.build` | `1` | The build number. |
 | `app.url_schemes` | `[]` | The URL schemes that open the app, for [deep links](/docs/navigation#deep-links): `"notes"` for `notes://edit/3`. Lowercase letters, digits, `+`, `-` and `.`, starting with a letter. `http` and `https` aren't supported yet. |
-| `app.icon` | (none) | The app icon: a square PNG, 1024 px or more, relative to `Nilk.toml`. On Android it becomes the launcher icon (see [App icon](#app-icon)). Without it the app gets the default icon. |
+| `app.icon` | (none) | The app icon: a square PNG, 1024 px or more, relative to `Nilk.toml`. It becomes the Android launcher icon and the iOS app icon (see [App icon](#app-icon)). Without it the app gets the default icon. |
 | `android.min_sdk` | `24` | The lowest Android API level; Nilk needs 24 (Android 7.0). |
 | `android.permissions` | `[]` | `<uses-permission>`s the app needs beside its plugins' ones. |
 | `android.icon` | (none) | The adaptive icon's layers: `foreground` (square art, the middle 61% is always visible), `background` (`"#RRGGBB"` or an image) and an optional `monochrome` for themed icons. Without it, `app.icon` is centred on its own corner colour. |
@@ -89,6 +93,7 @@ redirect_scheme = "myapp"    # must be in app.url_schemes
 | `ios.deployment_target` | `"15.0"` | The lowest iOS version. |
 | `ios.team_id` | `""` | Your Apple developer team id. Not needed for the simulator. |
 | `ios.info` | `{}` | Info.plist entries, such as the purpose strings iOS shows when asking for a permission. A string wins over plugins' entries; a list of strings (`LSApplicationQueriesSchemes = ["mail"]`) is merged with theirs. |
+| `ios.icon` | (none) | The icon's `dark` and `tinted` forms (iOS 18), square PNGs like `app.icon`. |
 | `splash.background` | (none) | The splash screen's colour, `"#RRGGBB"`. Setting `[splash]` turns the splash screen on. |
 | `splash.image` | (none) | A PNG, centred on the splash. Android 12+ shows it as the splash icon. |
 | `splash.dark_background`, `splash.dark_image` | the light ones | The same in dark mode. `dark_image` needs `image`. |
@@ -107,7 +112,17 @@ The images must be square; below 1024 px you get a warning, and below 192 px
 an error. Files only change when the source images do.
 
 Keep the foreground's important part in its middle 264 px (of 432): the
-launcher may crop the rest. iOS icons are not generated yet.
+launcher may crop the rest.
+
+On iOS `app.icon` becomes a single 1024 px `AppIcon` in the project's asset
+catalog, and Xcode makes the other sizes. iOS icons can't be see-through, so
+such pixels are filled with the corner colour (white if the corner is
+see-through too), with a warning. `[ios.icon]` adds iOS 18's forms: `dark`
+for the dark home screen (leave its background see-through and iOS draws its
+own) and `tinted`, a greyscale version that iOS colours with the user's tint
+(see-through pixels become black).
+
+`cargo nilk doctor`, run next to `Nilk.toml`, says when no icon is set.
 
 ### Splash screen
 

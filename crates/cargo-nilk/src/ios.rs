@@ -130,7 +130,17 @@ fn generate(project: &Project, runtime: &Path, out: &Path) -> Result<()> {
     let generated = out.join("nilk");
     std::fs::create_dir_all(&generated)?;
     crate::fonts::write_manifest(&faces, out)?;
+    let (icon_source, icon_setting) = if crate::icon::ios(&project.dir, app, ios, out)? {
+        (
+            "      # The app icon, from Nilk.toml.\n      - Assets.xcassets\n",
+            "        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon\n",
+        )
+    } else {
+        ("", "")
+    };
     let vars = [
+        ("icon_source", icon_source),
+        ("icon_setting", icon_setting),
         ("app_fonts", app_fonts.as_str()),
         ("url_types", url_types.as_str()),
         ("frameworks", parts.frameworks.as_str()),

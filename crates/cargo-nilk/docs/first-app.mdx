@@ -90,6 +90,19 @@ cargo nilk run ios
 For an iPhone, set your team id in `Nilk.toml`, then
 `cargo nilk build ios` and open the Xcode project it prints.
 
+## Give it an icon
+
+Put a square 1024 px PNG in `assets/` and name it in `Nilk.toml`:
+
+```toml
+[app]
+icon = "assets/icon.png"
+```
+
+The next `cargo nilk` build makes the Android launcher icon and the iOS app
+icon from it. Android's adaptive layers and iOS's dark and tinted forms are
+in [App icon](/docs/cli#app-icon).
+
 ## Test it on your computer
 
 ```sh
