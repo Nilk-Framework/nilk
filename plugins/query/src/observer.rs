@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::client::{FetchStatus, Observer, QueryClient, QueryFilters, Status, downcast};
 use crate::key::QueryKey;
-use crate::options::{Config, Placeholder, QueryOptions, RefetchOnMount, query_options};
+use crate::options::{Config, Placeholder, QueryOptions, query_options};
 use crate::use_query_client;
 
 /// What a component sees of a query.
@@ -23,6 +23,7 @@ pub(crate) struct Snapshot<U, E> {
     error_updated_at: Option<Instant>,
     failure_count: u32,
     fetching: bool,
+    paused: bool,
     placeholder: bool,
     fetched: bool,
     fetched_after_mount: bool,
@@ -46,6 +47,7 @@ impl<U, E> PartialEq for Snapshot<U, E> {
             && self.error_updated_at == o.error_updated_at
             && self.failure_count == o.failure_count
             && self.fetching == o.fetching
+            && self.paused == o.paused
             && self.placeholder == o.placeholder
             && self.fetched == o.fetched
             && self.fetched_after_mount == o.fetched_after_mount
@@ -121,6 +123,14 @@ where
         let config = self.client.ensure(&options);
         *self.config.borrow_mut() = config;
         *self.options.borrow_mut() = options;
+        // A new interval (or `enabled`) applies from this render; a new
+        // key is attached by the effect.
+        let mounted = self.mounted.borrow().clone();
+        if mounted.as_ref() == Some(&self.key_now())
+            && let Some(key) = mounted
+        {
+            self.client.sync_interval(&key);
+        }
     }
 
     fn entry_data(&self, key: &QueryKey) -> Option<Rc<T>> {
@@ -164,13 +174,11 @@ where
             .client
             .with_entry(&key, |e| {
                 let fetch = options.enabled
-                    && !e.is_fetching()
+                    && !e.has_fetch()
                     && (e.data.is_none()
-                        || match config.refetch_on_mount {
-                            RefetchOnMount::Always => true,
-                            RefetchOnMount::IfStale => e.is_stale_by_time(config.stale_time, now),
-                            RefetchOnMount::Never => false,
-                        });
+                        || config
+                            .refetch_on_mount
+                            .wants(e.is_stale_by_time(config.stale_time, now)));
                 (e.data_update_count + e.error_update_count, fetch)
             })
             .unwrap_or((0, false));
@@ -221,6 +229,10 @@ where
     fn stale_time(&self) -> Duration {
         self.config.borrow().stale_time
     }
+
+    fn config(&self) -> Config {
+        self.config.borrow().clone()
+    }
 }
 
 impl<K, T, E, U> Source<U, E> for ObserverCell<K, T, E, U>
@@ -241,13 +253,14 @@ where
                 e.data_updated_at,
                 e.error_updated_at,
                 e.failure_count,
-                e.is_fetching(),
+                (e.is_fetching(), e.is_paused()),
                 e.data_update_count + e.error_update_count,
                 e.invalidated,
             )
         });
-        let (data, error, reason, data_at, error_at, failures, fetching, counts, invalidated) =
-            entry.unwrap_or((None, None, None, None, None, 0, false, 0, false));
+        let (data, error, reason, data_at, error_at, failures, fetch, counts, invalidated) =
+            entry.unwrap_or((None, None, None, None, None, 0, (false, false), 0, false));
+        let (fetching, paused) = fetch;
         let mut data = data.map(|d| downcast::<T>(&key, d));
         let error = error.map(|e| downcast::<E>(&key, e));
         let failure_reason = reason.map(|e| downcast::<E>(&key, e));
@@ -269,6 +282,7 @@ where
             error_updated_at: error_at,
             failure_count: failures,
             fetching,
+            paused,
             placeholder,
             fetched: counts > 0,
             fetched_after_mount: self.mounted.borrow().is_some() && counts > at_mount,
@@ -361,10 +375,13 @@ impl<T: 'static, E: 'static> Query<T, E> {
         }
     }
 
-    /// Whether a fetch is running.
+    /// Whether a fetch is running, waits for the network, or neither.
     pub fn fetch_status(&self) -> FetchStatus {
-        if self.snapshot().fetching {
+        let s = self.snapshot();
+        if s.fetching {
             FetchStatus::Fetching
+        } else if s.paused {
+            FetchStatus::Paused
         } else {
             FetchStatus::Idle
         }
@@ -446,6 +463,14 @@ impl<T: 'static, E: 'static> Query<T, E> {
     /// A fetch is running, the first or a later one.
     pub fn is_fetching(&self) -> bool {
         self.snapshot().fetching
+    }
+
+    /// A fetch waits for the device to come back online
+    /// ([`NetworkMode`](crate::NetworkMode)). A query with no data yet is
+    /// then pending, but not loading: show "offline" rather than a
+    /// spinner.
+    pub fn is_paused(&self) -> bool {
+        self.snapshot().paused
     }
 
     /// A fetch is running and there's already data (or an error) to show.

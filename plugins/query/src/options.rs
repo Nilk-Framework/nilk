@@ -107,15 +107,62 @@ impl fmt::Debug for RetryDelay {
     }
 }
 
-/// Whether a query fetches when a component starts using it.
+/// Whether a query fetches when something happens: a component starts
+/// using it ([`refetch_on_mount`](QueryDefaults::refetch_on_mount)), the
+/// app comes back to the foreground
+/// ([`refetch_on_foreground`](QueryDefaults::refetch_on_foreground)) or
+/// the device reconnects
+/// ([`refetch_on_reconnect`](QueryDefaults::refetch_on_reconnect)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RefetchOnMount {
+pub enum Refetch {
     /// Every time, even if the data is fresh.
     Always,
     /// When the data is stale (the default).
     IfStale,
-    /// Only if there is no data yet.
+    /// Never (on mount: only if there is no data yet).
     Never,
+}
+
+/// The name of [`Refetch`] before foreground and reconnect refetches.
+pub type RefetchOnMount = Refetch;
+
+/// Whether fetches wait for the network.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NetworkMode {
+    /// Offline, a fetch doesn't start and a retry doesn't run: the query
+    /// is paused ([`FetchStatus::Paused`](crate::FetchStatus::Paused)) and
+    /// carries on when the device reconnects. The default.
+    #[default]
+    Online,
+    /// Fetch whether online or not: for a fetch that doesn't need the
+    /// network (local storage, a plugin), or a server on the local
+    /// network.
+    Always,
+    /// Try once even offline (a service with its own offline cache may
+    /// answer), but pause the retries until the device reconnects.
+    OfflineFirst,
+}
+
+impl NetworkMode {
+    /// Whether an attempt may run now: the first one (`first`) or a retry.
+    pub(crate) fn may_run(self, online: bool, first: bool) -> bool {
+        match self {
+            NetworkMode::Online => online,
+            NetworkMode::Always => true,
+            NetworkMode::OfflineFirst => online || first,
+        }
+    }
+}
+
+impl Refetch {
+    /// Whether to refetch, given whether the data is stale.
+    pub(crate) fn wants(self, stale: bool) -> bool {
+        match self {
+            Refetch::Always => true,
+            Refetch::IfStale => stale,
+            Refetch::Never => false,
+        }
+    }
 }
 
 /// Options shared by many queries: the client's defaults
@@ -130,7 +177,12 @@ pub struct QueryDefaults {
     pub gc_time: Option<Duration>,
     pub retry: Option<Retry>,
     pub retry_delay: Option<RetryDelay>,
-    pub refetch_on_mount: Option<RefetchOnMount>,
+    pub refetch_on_mount: Option<Refetch>,
+    pub refetch_on_foreground: Option<Refetch>,
+    pub refetch_on_reconnect: Option<Refetch>,
+    pub refetch_interval: Option<Duration>,
+    pub refetch_interval_in_background: Option<bool>,
+    pub network_mode: Option<NetworkMode>,
 }
 
 impl QueryDefaults {
@@ -166,9 +218,50 @@ impl QueryDefaults {
         self
     }
 
-    /// Whether to fetch when a component starts using the query.
-    pub fn refetch_on_mount(mut self, r: RefetchOnMount) -> Self {
+    /// Whether to fetch when a component starts using the query (default
+    /// [`Refetch::IfStale`]).
+    pub fn refetch_on_mount(mut self, r: Refetch) -> Self {
         self.refetch_on_mount = Some(r);
+        self
+    }
+
+    /// Whether the queries components use refetch when the app comes back
+    /// from the background, so the user doesn't see data from before they
+    /// left (default [`Refetch::IfStale`]). A system dialog over the app
+    /// (a permission prompt, Face ID) doesn't count.
+    pub fn refetch_on_foreground(mut self, r: Refetch) -> Self {
+        self.refetch_on_foreground = Some(r);
+        self
+    }
+
+    /// Whether the queries components use refetch when the device comes
+    /// back online (default [`Refetch::IfStale`]).
+    pub fn refetch_on_reconnect(mut self, r: Refetch) -> Self {
+        self.refetch_on_reconnect = Some(r);
+        self
+    }
+
+    /// Refetches every `d` while a component uses the query and the app
+    /// isn't in the background: for a price or a status that changes on
+    /// the server. Off by default (`INFINITY`). When components ask for
+    /// different intervals, the shortest is used.
+    pub fn refetch_interval(mut self, d: Duration) -> Self {
+        self.refetch_interval = Some(d);
+        self
+    }
+
+    /// Whether [`refetch_interval`](Self::refetch_interval) carries on
+    /// while the app is in the background (default false). The system may still
+    /// suspend an app in the background, which stops it.
+    pub fn refetch_interval_in_background(mut self, on: bool) -> Self {
+        self.refetch_interval_in_background = Some(on);
+        self
+    }
+
+    /// Whether fetches wait for the network (default
+    /// [`NetworkMode::Online`]).
+    pub fn network_mode(mut self, mode: NetworkMode) -> Self {
+        self.network_mode = Some(mode);
         self
     }
 
@@ -183,6 +276,13 @@ impl QueryDefaults {
                 .clone()
                 .or_else(|| below.retry_delay.clone()),
             refetch_on_mount: self.refetch_on_mount.or(below.refetch_on_mount),
+            refetch_on_foreground: self.refetch_on_foreground.or(below.refetch_on_foreground),
+            refetch_on_reconnect: self.refetch_on_reconnect.or(below.refetch_on_reconnect),
+            refetch_interval: self.refetch_interval.or(below.refetch_interval),
+            refetch_interval_in_background: self
+                .refetch_interval_in_background
+                .or(below.refetch_interval_in_background),
+            network_mode: self.network_mode.or(below.network_mode),
         }
     }
 
@@ -195,7 +295,15 @@ impl QueryDefaults {
                 base: Duration::from_secs(1),
                 max: Duration::from_secs(30),
             }),
-            refetch_on_mount: self.refetch_on_mount.unwrap_or(RefetchOnMount::IfStale),
+            refetch_on_mount: self.refetch_on_mount.unwrap_or(Refetch::IfStale),
+            refetch_on_foreground: self.refetch_on_foreground.unwrap_or(Refetch::IfStale),
+            refetch_on_reconnect: self.refetch_on_reconnect.unwrap_or(Refetch::IfStale),
+            // Zero would refetch in a loop: off, like INFINITY.
+            refetch_interval: self
+                .refetch_interval
+                .filter(|d| !d.is_zero() && *d != INFINITY),
+            refetch_interval_in_background: self.refetch_interval_in_background.unwrap_or(false),
+            network_mode: self.network_mode.unwrap_or_default(),
         }
     }
 }
@@ -207,7 +315,13 @@ pub(crate) struct Config {
     pub gc_time: Duration,
     pub retry: Retry,
     pub retry_delay: RetryDelay,
-    pub refetch_on_mount: RefetchOnMount,
+    pub refetch_on_mount: Refetch,
+    pub refetch_on_foreground: Refetch,
+    pub refetch_on_reconnect: Refetch,
+    /// `None`: no interval.
+    pub refetch_interval: Option<Duration>,
+    pub refetch_interval_in_background: bool,
+    pub network_mode: NetworkMode,
 }
 
 pub(crate) type SelectFn<T, U> = Rc<dyn Fn(&T) -> U>;
@@ -347,8 +461,38 @@ impl<K, T, E, U> QueryOptions<K, T, E, U> {
     }
 
     /// See [`QueryDefaults::refetch_on_mount`].
-    pub fn refetch_on_mount(mut self, r: RefetchOnMount) -> Self {
+    pub fn refetch_on_mount(mut self, r: Refetch) -> Self {
         self.defaults.refetch_on_mount = Some(r);
+        self
+    }
+
+    /// See [`QueryDefaults::refetch_on_foreground`].
+    pub fn refetch_on_foreground(mut self, r: Refetch) -> Self {
+        self.defaults.refetch_on_foreground = Some(r);
+        self
+    }
+
+    /// See [`QueryDefaults::refetch_on_reconnect`].
+    pub fn refetch_on_reconnect(mut self, r: Refetch) -> Self {
+        self.defaults.refetch_on_reconnect = Some(r);
+        self
+    }
+
+    /// See [`QueryDefaults::refetch_interval`].
+    pub fn refetch_interval(mut self, d: Duration) -> Self {
+        self.defaults.refetch_interval = Some(d);
+        self
+    }
+
+    /// See [`QueryDefaults::refetch_interval_in_background`].
+    pub fn refetch_interval_in_background(mut self, on: bool) -> Self {
+        self.defaults.refetch_interval_in_background = Some(on);
+        self
+    }
+
+    /// See [`QueryDefaults::network_mode`].
+    pub fn network_mode(mut self, mode: NetworkMode) -> Self {
+        self.defaults.network_mode = Some(mode);
         self
     }
 

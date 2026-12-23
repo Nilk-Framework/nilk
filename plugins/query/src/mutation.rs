@@ -17,7 +17,7 @@ use serde::Serialize;
 use crate::client::QueryClient;
 use crate::events::CacheEvent;
 use crate::key::QueryKey;
-use crate::options::{BoxFuture, Retry, RetryDelay};
+use crate::options::{BoxFuture, NetworkMode, Retry, RetryDelay};
 use crate::use_query_client;
 
 // ---------------------------------------------------------------------------
@@ -33,6 +33,7 @@ pub struct MutationDefaults {
     pub retry: Option<Retry>,
     pub retry_delay: Option<RetryDelay>,
     pub gc_time: Option<Duration>,
+    pub network_mode: Option<NetworkMode>,
 }
 
 impl MutationDefaults {
@@ -60,6 +61,15 @@ impl MutationDefaults {
         self
     }
 
+    /// Whether the mutation waits for the network (default
+    /// [`NetworkMode::Online`]: a mutation started offline is paused, after
+    /// `on_mutate`, and sent when the device reconnects; mutations in a
+    /// scope stay in order).
+    pub fn network_mode(mut self, mode: NetworkMode) -> Self {
+        self.network_mode = Some(mode);
+        self
+    }
+
     pub(crate) fn or(&self, below: &MutationDefaults) -> MutationDefaults {
         MutationDefaults {
             retry: self.retry.clone().or_else(|| below.retry.clone()),
@@ -68,6 +78,7 @@ impl MutationDefaults {
                 .clone()
                 .or_else(|| below.retry_delay.clone()),
             gc_time: self.gc_time.or(below.gc_time),
+            network_mode: self.network_mode.or(below.network_mode),
         }
     }
 
@@ -79,6 +90,7 @@ impl MutationDefaults {
                 max: Duration::from_secs(30),
             }),
             gc_time: self.gc_time.unwrap_or(Duration::from_secs(5 * 60)),
+            network_mode: self.network_mode.unwrap_or_default(),
         }
     }
 }
@@ -88,6 +100,7 @@ pub(crate) struct MutationConfig {
     retry: Retry,
     retry_delay: RetryDelay,
     gc_time: Duration,
+    network_mode: NetworkMode,
 }
 
 type MutateFn<V, T, E> = Rc<dyn Fn(V) -> BoxFuture<Result<T, E>>>;
@@ -239,6 +252,12 @@ impl<V, T, E, C> MutationOptions<V, T, E, C> {
         self
     }
 
+    /// See [`MutationDefaults::network_mode`].
+    pub fn network_mode(mut self, mode: NetworkMode) -> Self {
+        self.defaults.network_mode = Some(mode);
+        self
+    }
+
     /// Called with the data, the variables and the context when the
     /// mutation succeeds: invalidate the queries it changed here. It runs
     /// even if the component that started the mutation is gone, and while
@@ -319,8 +338,8 @@ impl<V, T, E> MutateCallbacks<V, T, E> {
 pub enum MutationStatusKind {
     /// Not started (or [`reset`](Mutation::reset)).
     Idle,
-    /// Started, and not finished: running, retrying or waiting for its
-    /// scope.
+    /// Started, and not finished: running, retrying, or paused (waiting
+    /// for its scope or the network).
     Pending,
     /// Failed after its retries.
     Error,
@@ -352,6 +371,8 @@ pub(crate) struct MutationEntry {
     settled_at: Option<Instant>,
     /// Waiting for an earlier mutation in its scope.
     paused: bool,
+    /// Waiting for the network.
+    offline: bool,
     observers: Vec<(u64, Rc<dyn Fn()>)>,
     unobserved_since: Option<Instant>,
     config: MutationConfig,
@@ -369,7 +390,7 @@ impl MutationEntry {
             status: self.status,
             submitted_at: self.submitted_at,
             failure_count: self.failure_count,
-            is_paused: self.paused,
+            is_paused: self.paused || self.offline,
             variables: self.variables.clone(),
             data: self.data.clone(),
             error: self.error.clone(),
@@ -406,7 +427,7 @@ pub struct MutationState {
     pub status: MutationStatusKind,
     pub submitted_at: Instant,
     pub failure_count: u32,
-    /// Waiting for an earlier mutation in its scope.
+    /// Waiting for an earlier mutation in its scope, or for the network.
     pub is_paused: bool,
     variables: Rc<dyn Any>,
     data: Option<Rc<dyn Any>>,
@@ -619,6 +640,7 @@ impl QueryClient {
                 submitted_at: now,
                 settled_at: None,
                 paused,
+                offline: false,
                 observers: vec![new.observer],
                 unobserved_since: None,
                 config,
@@ -637,17 +659,28 @@ impl QueryClient {
     }
 
     fn mutation_attempt(&self, id: u64) {
+        let online = self.is_online();
         let runner = self
-            .with_mutation(id, |e| {
-                if e.status == MutationStatusKind::Pending && !e.paused {
-                    e.runner.clone()
-                } else {
-                    None
+            .with_mutation_mut(id, |e| {
+                if e.status != MutationStatusKind::Pending || e.paused {
+                    return None;
                 }
+                let first = e.failure_count == 0;
+                e.offline = !e.config.network_mode.may_run(online, first);
+                if e.offline {
+                    return Some(None);
+                }
+                e.runner.clone().map(Some)
             })
             .flatten();
-        let Some(runner) = runner else {
-            return;
+        let runner = match runner {
+            None => return,
+            // Paused until the device reconnects.
+            Some(None) => {
+                self.notify_mutation(id);
+                return;
+            }
+            Some(Some(runner)) => runner,
         };
         let future = runner.attempt();
         let client = self.clone();
@@ -655,6 +688,21 @@ impl QueryClient {
             nilk::spawn_then(future, move |result| client.settle_mutation(id, result))
         });
         self.set_mutation_task(id, task);
+    }
+
+    /// Sends the mutations paused while offline, oldest first.
+    pub(crate) fn resume_mutations(&self) {
+        let waiting: Vec<u64> = self
+            .0
+            .mutations
+            .borrow()
+            .iter()
+            .filter(|m| m.offline && m.status == MutationStatusKind::Pending)
+            .map(|m| m.id)
+            .collect();
+        for id in waiting {
+            self.mutation_attempt(id);
+        }
     }
 
     fn set_mutation_task(&self, id: u64, task: TaskHandle) {
@@ -1263,7 +1311,8 @@ impl<V: 'static, T: 'static, E: 'static> Mutation<V, T, E> {
         self.status_kind() == MutationStatusKind::Success
     }
 
-    /// The latest mutation waits for an earlier one in its scope.
+    /// The latest mutation waits for an earlier one in its scope, or for
+    /// the device to come back online.
     pub fn is_paused(&self) -> bool {
         self.state().is_some_and(|s| s.is_paused)
     }

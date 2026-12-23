@@ -72,12 +72,24 @@ pub(crate) trait Observer {
     fn changed(&self);
     fn enabled(&self) -> bool;
     fn stale_time(&self) -> Duration;
+    /// The component's options, as resolved.
+    fn config(&self) -> Config;
 }
 
 struct Fetch {
     id: u64,
     direction: Direction,
     /// The running attempt, or the wait before the next one.
+    task: Option<TaskHandle>,
+    /// Waiting for the network: no task runs until the device reconnects.
+    paused: bool,
+}
+
+/// A query's refetch interval: the wait before the next refetch.
+struct Interval {
+    every: Duration,
+    /// Tells this interval's ticks from those of one it replaced.
+    id: u64,
     task: Option<TaskHandle>,
 }
 
@@ -97,6 +109,7 @@ pub(crate) struct Entry {
     unobserved_since: Option<Instant>,
     fetcher: Option<Rc<dyn Fetcher>>,
     config: Config,
+    interval: Option<Interval>,
 }
 
 impl Entry {
@@ -117,16 +130,39 @@ impl Entry {
             unobserved_since: Some(now),
             fetcher: None,
             config,
+            interval: None,
         }
     }
 
+    /// A fetch is running (or waiting to retry), not paused.
     pub fn is_fetching(&self) -> bool {
+        self.fetch.as_ref().is_some_and(|f| !f.paused)
+    }
+
+    /// A fetch waits for the network.
+    pub fn is_paused(&self) -> bool {
+        self.fetch.as_ref().is_some_and(|f| f.paused)
+    }
+
+    /// A fetch is running or paused: another one would be shared with it.
+    pub fn has_fetch(&self) -> bool {
         self.fetch.is_some()
     }
 
-    /// What the running fetch is for.
+    /// What the running fetch is for (none while paused).
     pub fn fetch_direction(&self) -> Option<Direction> {
-        self.fetch.as_ref().map(|f| f.direction)
+        self.fetch
+            .as_ref()
+            .filter(|f| !f.paused)
+            .map(|f| f.direction)
+    }
+
+    fn fetch_status(&self) -> FetchStatus {
+        match &self.fetch {
+            Some(f) if f.paused => FetchStatus::Paused,
+            Some(_) => FetchStatus::Fetching,
+            None => FetchStatus::Idle,
+        }
     }
 
     /// Stale for a component that keeps data fresh for `stale_time`.
@@ -170,11 +206,7 @@ impl Entry {
         QueryState {
             key: self.key.clone(),
             status: self.status(),
-            fetch_status: if self.is_fetching() {
-                FetchStatus::Fetching
-            } else {
-                FetchStatus::Idle
-            },
+            fetch_status: self.fetch_status(),
             data_updated_at: self.data_updated_at,
             error_updated_at: self.error_updated_at,
             failure_count: self.failure_count,
@@ -202,6 +234,9 @@ pub enum Status {
 pub enum FetchStatus {
     /// A fetch (or the wait before a retry) is running.
     Fetching,
+    /// A fetch waits for the device to come back online
+    /// ([`NetworkMode`](crate::NetworkMode)).
+    Paused,
     /// Nothing is running.
     Idle,
 }
@@ -358,6 +393,10 @@ pub(crate) struct Inner {
     pub(crate) mutation_defaults: RefCell<MutationDefaults>,
     pub(crate) mutation_key_defaults: RefCell<Vec<(QueryKey, MutationDefaults)>>,
     pub(crate) callbacks: RefCell<Callbacks>,
+    /// Whether the device is online, as last told.
+    online: Cell<bool>,
+    /// Whether the app is in the foreground, as last told.
+    focused: Cell<bool>,
 }
 
 /// The cache of queries, and what fetches, refetches and invalidates them.
@@ -402,6 +441,8 @@ impl QueryClient {
             mutation_defaults: RefCell::new(MutationDefaults::default()),
             mutation_key_defaults: RefCell::new(Vec::new()),
             callbacks: RefCell::new(Callbacks::default()),
+            online: Cell::new(true),
+            focused: Cell::new(true),
         }))
     }
 
@@ -491,6 +532,7 @@ impl QueryClient {
             e.observers.push(observer);
             e.unobserved_since = None;
         }
+        self.sync_interval(key);
     }
 
     pub(crate) fn detach(&self, key: &QueryKey, id: u64) {
@@ -501,6 +543,7 @@ impl QueryClient {
                 e.unobserved_since = Some(now);
             }
         }
+        self.sync_interval(key);
         self.sweep();
     }
 
@@ -514,7 +557,7 @@ impl QueryClient {
     /// Fetches the page after (or before) those an infinite query has,
     /// unless a fetch is already running. Returns whether it started one.
     pub(crate) fn fetch_page(&self, key: &QueryKey, direction: Direction) -> bool {
-        if self.with_entry(key, Entry::is_fetching).unwrap_or(true) {
+        if self.with_entry(key, Entry::has_fetch).unwrap_or(true) {
             return false;
         }
         self.fetch_in(key, false, direction)
@@ -537,6 +580,7 @@ impl QueryClient {
                 id,
                 direction,
                 task: None,
+                paused: false,
             });
             e.failure_count = 0;
             e.failure_reason = None;
@@ -550,8 +594,27 @@ impl QueryClient {
         true
     }
 
-    /// Runs one attempt of fetch `id` of `key`.
+    /// Runs one attempt of fetch `id` of `key`, or pauses the fetch if
+    /// its network mode says to wait for the network.
     fn attempt(&self, key: &QueryKey, id: u64) {
+        let online = self.is_online();
+        let paused = {
+            let mut cache = self.0.cache.borrow_mut();
+            let Some(e) = cache.get_mut(key) else {
+                return;
+            };
+            let first = e.failure_count == 0;
+            let may_run = e.config.network_mode.may_run(online, first);
+            let Some(f) = e.fetch.as_mut().filter(|f| f.id == id) else {
+                return;
+            };
+            f.paused = !may_run;
+            f.paused
+        };
+        if paused {
+            self.notify(key);
+            return;
+        }
         let found = self.with_entry(key, |e| {
             let fetch = e.fetch.as_ref().filter(|f| f.id == id)?;
             Some((e.fetcher.clone()?, fetch.direction, e.data.clone()))
@@ -861,7 +924,7 @@ impl QueryClient {
         let now = self.now();
         let stale = self
             .with_entry(&options.key, |e| {
-                !e.is_fetching() && e.is_stale_by_time(config.stale_time, now)
+                !e.has_fetch() && e.is_stale_by_time(config.stale_time, now)
             })
             .unwrap_or(false);
         if stale {
@@ -951,6 +1014,9 @@ impl QueryClient {
                 if let Some(task) = removed.as_ref().and_then(|e| e.fetch.as_ref()?.task) {
                     task.cancel();
                 }
+                if let Some(task) = removed.as_ref().and_then(|e| e.interval.as_ref()?.task) {
+                    task.cancel();
+                }
                 let was_there = removed.is_some();
                 drop(removed);
                 self.notify(&key);
@@ -1009,6 +1075,179 @@ impl QueryClient {
             .filter(|e| e.is_fetching())
             .filter(|e| filters.matches(&e.state(now)))
             .count()
+    }
+
+    // -----------------------------------------------------------------------
+    // Focus, network and intervals
+
+    /// Whether the client thinks the device is online.
+    pub fn is_online(&self) -> bool {
+        self.0.online.get()
+    }
+
+    /// Tells the client whether the device is online.
+    /// [`provide_query_client`](crate::provide_query_client) does it from
+    /// [`nilk_network`]; call it in tests, or to follow another source.
+    ///
+    /// Coming back online resumes the paused fetches and mutations, oldest
+    /// first, then refetches the queries components use, as their
+    /// [`refetch_on_reconnect`](crate::QueryDefaults::refetch_on_reconnect)
+    /// says.
+    pub fn set_online(&self, online: bool) {
+        if self.0.online.replace(online) == online {
+            return;
+        }
+        log::debug!("nilk-query: {}", if online { "online" } else { "offline" });
+        if !online {
+            return;
+        }
+        let paused: Vec<(QueryKey, u64)> = self
+            .0
+            .cache
+            .borrow()
+            .values()
+            .filter_map(|e| {
+                let f = e.fetch.as_ref().filter(|f| f.paused)?;
+                Some((e.key.clone(), f.id))
+            })
+            .collect();
+        for (key, id) in paused {
+            self.attempt(&key, id);
+        }
+        self.resume_mutations();
+        self.refetch_observed(|c| c.refetch_on_reconnect);
+    }
+
+    /// Whether the client thinks the app is in the foreground.
+    pub fn is_focused(&self) -> bool {
+        self.0.focused.get()
+    }
+
+    /// Tells the client whether the app is in the foreground.
+    /// [`provide_query_client`](crate::provide_query_client) does it from
+    /// [`use_app_state`](nilk::use_app_state): false in
+    /// [`AppState::Background`](nilk::AppState::Background), true when the
+    /// app is active again. Call it in tests, or to follow another source.
+    ///
+    /// Coming to the foreground refetches the queries components use, as
+    /// their [`refetch_on_foreground`](crate::QueryDefaults::refetch_on_foreground)
+    /// says. Refetch intervals stop in the background, unless
+    /// [`refetch_interval_in_background`](crate::QueryDefaults::refetch_interval_in_background).
+    pub fn set_focused(&self, focused: bool) {
+        if self.0.focused.replace(focused) == focused {
+            return;
+        }
+        if focused {
+            self.refetch_observed(|c| c.refetch_on_foreground);
+        }
+        let keys: Vec<QueryKey> = self.0.cache.borrow().keys().cloned().collect();
+        for key in keys {
+            self.sync_interval(&key);
+        }
+    }
+
+    /// Refetches the queries an enabled component uses whose setting,
+    /// `which` of the component's options, asks for it.
+    fn refetch_observed(&self, which: impl Fn(&Config) -> crate::options::Refetch) {
+        let now = self.now();
+        let keys: Vec<QueryKey> = self
+            .0
+            .cache
+            .borrow()
+            .values()
+            .filter(|e| !e.has_fetch())
+            .filter(|e| {
+                e.observers.iter().filter(|o| o.enabled()).any(|o| {
+                    let config = o.config();
+                    which(&config).wants(e.is_stale_by_time(config.stale_time, now))
+                })
+            })
+            .map(|e| e.key.clone())
+            .collect();
+        for key in keys {
+            self.fetch(&key, false);
+        }
+    }
+
+    /// Starts, changes or stops the refetch interval of `key`, for the
+    /// components using it now and whether the app is in the foreground.
+    pub(crate) fn sync_interval(&self, key: &QueryKey) {
+        let focused = self.is_focused();
+        let (stop, start) = {
+            let mut cache = self.0.cache.borrow_mut();
+            let Some(e) = cache.get_mut(key) else {
+                return;
+            };
+            let every = e
+                .observers
+                .iter()
+                .filter(|o| o.enabled())
+                .map(|o| o.config())
+                .filter(|c| focused || c.refetch_interval_in_background)
+                .filter_map(|c| c.refetch_interval)
+                .min();
+            if e.interval.as_ref().map(|i| i.every) == every {
+                return;
+            }
+            let stop = e.interval.take().and_then(|i| i.task);
+            let start = every.map(|every| {
+                let id = self.next_id();
+                e.interval = Some(Interval {
+                    every,
+                    id,
+                    task: None,
+                });
+                (every, id)
+            });
+            (stop, start)
+        };
+        if let Some(task) = stop {
+            task.cancel();
+        }
+        if let Some((every, id)) = start {
+            self.wait_interval(key, every, id);
+        }
+    }
+
+    fn wait_interval(&self, key: &QueryKey, every: Duration, id: u64) {
+        let client = self.clone();
+        let k = key.clone();
+        let task = nilk::detached(|| {
+            nilk::spawn_then(nilk::task::sleep(every), move |()| {
+                client.interval_tick(&k, id)
+            })
+        });
+        let stale = {
+            let mut cache = self.0.cache.borrow_mut();
+            match cache
+                .get_mut(key)
+                .and_then(|e| e.interval.as_mut())
+                .filter(|i| i.id == id)
+            {
+                Some(i) => {
+                    i.task = Some(task);
+                    false
+                }
+                None => true,
+            }
+        };
+        if stale {
+            task.cancel();
+        }
+    }
+
+    fn interval_tick(&self, key: &QueryKey, id: u64) {
+        let every = self
+            .with_entry(key, |e| {
+                e.interval.as_ref().filter(|i| i.id == id).map(|i| i.every)
+            })
+            .flatten();
+        let Some(every) = every else {
+            return;
+        };
+        // A fetch already running (or paused) counts as this refetch.
+        self.fetch(key, false);
+        self.wait_interval(key, every, id);
     }
 
     /// Empties the cache: on logout, say. Running fetches are cancelled;

@@ -1,0 +1,27 @@
+[package]
+name = "nilk-network"
+description = "Whether a Nilk app is online, and on Wi-Fi or a metered connection, as it changes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords = ["mobile", "network", "offline", "nilk", "plugin"]
+categories = ["gui", "network-programming"]
+readme = "README.md"
+
+[dependencies]
+nilk.workspace = true
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+nilk-test.workspace = true
+
+[package.metadata.nilk.plugin.android]
+class = "dev.nilk.plugins.network.NetworkPlugin"
+permissions = ["android.permission.ACCESS_NETWORK_STATE"]
+
+[package.metadata.nilk.plugin.ios]
+class = "NilkNetworkPlugin"
+frameworks = ["Network"]

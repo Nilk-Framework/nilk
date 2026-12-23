@@ -49,6 +49,7 @@ export const SECTIONS: DocSection[] = [
       { slug: "plugins/date-picker", title: "Date picker", description: "nilk-date-picker: the native date and time pickers, and the Date and Time types." },
       { slug: "plugins/http", title: "HTTP", description: "nilk-http: HTTP requests with JSON, in pure Rust." },
       { slug: "plugins/query", title: "Queries", description: "nilk-query: cached, shared and retried data fetching, like TanStack Query." },
+      { slug: "plugins/network", title: "Network", description: "nilk-network: whether the device is online, and on Wi-Fi or a metered connection." },
       { slug: "plugins/crypto", title: "Crypto", description: "nilk-crypto: random bytes, UUIDs, SHA-2, HMAC, PBKDF2 and AES-256-GCM, in pure Rust." },
       { slug: "nilk-mcp", title: "MCP client", description: "nilk-mcp: connect to any MCP server, list and call tools, read resources and prompts." },
       { slug: "plugins/permissions", title: "Permissions", description: "nilk-permissions: check and request runtime permissions." },

@@ -2933,6 +2933,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nilk-network"
+version = "0.0.14"
+dependencies = [
+ "nilk",
+ "nilk-test",
+ "serde",
+]
+
+[[package]]
 name = "nilk-notes"
 version = "0.0.14"
 dependencies = [
@@ -2977,6 +2986,7 @@ dependencies = [
  "nilk-image-picker",
  "nilk-ios",
  "nilk-local-auth",
+ "nilk-network",
  "nilk-notifications",
  "nilk-permissions",
  "nilk-query",
@@ -2993,7 +3003,9 @@ dependencies = [
 name = "nilk-query"
 version = "0.0.14"
 dependencies = [
+ "log",
  "nilk",
+ "nilk-network",
  "nilk-test",
  "serde",
  "serde_json",

@@ -220,7 +220,8 @@ First-party plugins (in `plugins/`; `examples/plugins` uses them all):
 |---|---|
 | `nilk-storage` | Key-value storage of any serde value: SharedPreferences, UserDefaults |
 | `nilk-http` | HTTP requests with JSON, on the task pool (pure Rust: rustls, Mozilla roots) |
-| `nilk-query` | Cached, shared, retried and invalidated queries, like TanStack Query |
+| `nilk-query` | Cached, shared, retried and invalidated queries, infinite lists and mutations, like TanStack Query; pauses offline |
+| `nilk-network` | Whether the device is online, and on Wi-Fi or a metered connection |
 | `nilk-crypto` | Random bytes, UUIDs, SHA-2, HMAC, PBKDF2 and AES-256-GCM (pure Rust, RustCrypto) |
 | `nilk-device-info` | Model, maker, OS version, emulator or not |
 | `nilk-clipboard` | Copy and paste text |

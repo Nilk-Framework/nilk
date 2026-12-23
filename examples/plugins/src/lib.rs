@@ -452,12 +452,21 @@ async fn note_key() -> Result<nilk_crypto::aead::Key, String> {
 }
 
 /// nilk-query: hide the row and show it again within 30 s to see the cached
-/// page at once; after that it shows, then refetches.
+/// page at once; after that it shows, then refetches. Leave the app for
+/// 30 s and come back: it refetches (the fetch count goes up). Turn on
+/// airplane mode: Invalidate pauses until the phone reconnects.
 #[component]
 fn QueryDemo() -> Widget {
     let shown = use_signal(|| true);
     let client = nilk_query::use_query_client();
     let busy = nilk_query::use_is_fetching("example");
+    let network = nilk_network::use_network();
+    let network = if network.online {
+        let metered = if network.metered { ", metered" } else { "" };
+        format!("Network: online ({:?}{metered})", network.connection)
+    } else {
+        "Network: offline".to_string()
+    };
     let toggle = if shown.get() { "Hide" } else { "Show" };
     let row = if shown.get() {
         ui! { QueryRow() }
@@ -466,6 +475,7 @@ fn QueryDemo() -> Widget {
     };
     ui! {
         Column(spacing: 8, children: [
+            Text(network),
             { row },
             Row(spacing: 8, children: [
                 Button(label: toggle, on_pressed: move |_| shown.set(!shown.get())),
@@ -476,12 +486,14 @@ fn QueryDemo() -> Widget {
     }
 }
 
+static FETCHES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static LIKES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static LIKE_SENDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// nilk-query mutations: Like adds one at once (an optimistic update), then
 /// a fake server takes 1.5 s. Every second Like fails, and the count rolls
-/// back.
+/// back. Offline, Likes wait ("waiting for the network") and are sent,
+/// oldest first, when the phone reconnects.
 #[component]
 fn MutationDemo() -> Widget {
     use std::sync::atomic::Ordering::SeqCst;
@@ -523,6 +535,9 @@ fn MutationDemo() -> Widget {
         String::new()
     };
     let last = match like.status() {
+        nilk_query::MutationStatus::Pending if like.is_paused() => {
+            ", waiting for the network".to_string()
+        }
         nilk_query::MutationStatus::Error(e) => format!(", last: {e}"),
         nilk_query::MutationStatus::Success(_) => ", last: saved".to_string(),
         _ => String::new(),
@@ -540,6 +555,7 @@ fn MutationDemo() -> Widget {
 fn QueryRow() -> Widget {
     let page = nilk_query::use_query_with(
         nilk_query::query_options(("example", "home"), |_| async {
+            FETCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             nilk_http::get("https://example.com/")
                 .send()
                 .await?
@@ -555,13 +571,21 @@ fn QueryRow() -> Widget {
         .unwrap_or_default();
     let refetching = if page.is_refetching() {
         ", refetching"
+    } else if page.is_paused() {
+        ", waiting for the network"
     } else {
         ""
     };
+    let fetches = FETCHES.load(std::sync::atomic::Ordering::SeqCst);
     let text = match page.status() {
+        nilk_query::QueryStatus::Pending if page.is_paused() => {
+            "Query: offline, waiting for the network".to_string()
+        }
         nilk_query::QueryStatus::Pending => "Query: loading…".to_string(),
         nilk_query::QueryStatus::Error(e) => format!("Query: error: {e}{refetching}"),
-        nilk_query::QueryStatus::Success(n) => format!("Query: {n} bytes{age}{refetching}"),
+        nilk_query::QueryStatus::Success(n) => {
+            format!("Query: {n} bytes{age}, fetch {fetches}{refetching}")
+        }
     };
     ui! { Text(text) }
 }
