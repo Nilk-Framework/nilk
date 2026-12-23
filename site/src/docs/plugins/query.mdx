@@ -4,7 +4,8 @@
 TanStack Query. A query is identified by a key. Every component using the
 same key shares its data and a single request. A screen you return to shows
 its data at once, refetched in the background if stale. Failed fetches are
-retried, and after a change you invalidate the queries it affected.
+retried, and long lists load a page at a time. Mutations send changes, then invalidate the queries they affected
+or update them optimistically and roll back if they fail.
 
 The cache doesn't care where data comes from. A query's fetch is any
 future: a `nilk-http` request, a plugin call, a web3 RPC. It is pure Rust,
@@ -137,7 +138,8 @@ provide_query_client(use_hook(|| {
 | `get_query_state(key)`, `queries(filters)` | Status, fetch status, staleness and number of users. |
 | `is_fetching(filters)` | How many are fetching. `use_is_fetching(filters)` is the hook. |
 | `set_query_defaults(prefix, defaults)` | Options for keys under a prefix, between the defaults and a query's own. |
-| `clear()` | Empties the cache: on logout. |
+| `default_mutation_options(..)`, `set_mutation_defaults(prefix, ..)` | The same for mutations, by mutation key. |
+| `clear()` | Empties the cache: on logout. Finished mutations go too; running ones carry on. |
 
 Filters are a key prefix (`"notes"`), or a `QueryFilters`:
 `QueryFilters::key(..)`, `exact(..)` or `all()`, then `.kind(QueryType::Active)`,
@@ -146,11 +148,222 @@ Filters are a key prefix (`"notes"`), or a `QueryFilters`:
 Unused data is dropped by the first cache operation after its `gc_time`
 (a component mounting, a fetch finishing, an invalidation), not by a timer.
 
+## Infinite queries
+
+A list fetched a page at a time: `use_infinite_query` gives an
+`InfiniteQuery`, whose data is `InfiniteData { pages, page_params }`. The
+first page is fetched with the initial page param; each after it with what
+`get_next_page_param(last_page, pages, last_param, params)` returns, until it
+returns `None`.
+
+```rust
+#[derive(Clone, PartialEq, Deserialize)]
+struct FeedPage { posts: Vec<Post>, next_cursor: Option<u32> }
+
+fn feed() -> InfiniteQueryOptions<&'static str, FeedPage, u32, nilk_http::Error> {
+    infinite_query_options(
+        "feed",
+        0,
+        |_, cursor| async move {
+            nilk_http::get(&format!("{API}/feed?cursor={cursor}")).send().await?
+                .error_for_status()?.json::<FeedPage>()
+        },
+        |last: &FeedPage, _, _, _| last.next_cursor,
+    )
+}
+
+#[component]
+fn Feed() -> Widget {
+    let feed = use_infinite_query_with(feed());
+    let posts: Vec<Post> = feed
+        .with_data(|d| d.map(|d| d.items(|page| &page.posts).cloned().collect()))
+        .unwrap_or_default();
+    let footer = if feed.is_fetching_next_page() { "Loading more…" } else { "" };
+    ui! {
+        Column(children: [
+            Expanded(child: {
+                FlatList::new()
+                    .data(posts)
+                    .render_item(|post: &Post, _| PostRow(post.clone()))
+                    .on_end_reached(move |_| feed.fetch_next_page())
+            }),
+            Text(footer),
+        ])
+    }
+}
+```
+
+The fetch and the page param functions run on the task pool when every page
+is refetched, so they must be `Send + Sync`.
+
+| | |
+|---|---|
+| `fetch_next_page()`, `fetch_previous_page()` | Fetch the page after the last or before the first, if there is one and nothing is fetching. Safe to call on every `on_end_reached`. |
+| `has_next_page()`, `has_previous_page()` | Whether the param functions return a param. |
+| `is_fetching_next_page()`, `is_fetching_previous_page()` | For a spinner at either end. |
+| `refetch()`, `invalidate(..)` | Refetch every loaded page, in order, from the first page's param. |
+| `.get_previous_page_param(f)` | How to find the page before the first; without it there are none. |
+| `.max_pages(n)` | Keeps at most `n` pages, dropping from the other end. |
+
+An `InfiniteQuery` derefs to a `Query`, so `status()`, `data()`,
+`is_fetching()` and the rest work as usual, and the other options
+(`stale_time`, `select`, `enabled`, ..) are the same. `InfiniteData::items`
+iterates over every item of every page. `client.prefetch_infinite_query`
+fetches the first page ahead of time, and `get_query_data::<InfiniteData<_, _>>`
+and `update_query_data` work on the pages, for optimistic updates.
+
+## A list of queries
+
+`use_queries` takes a list of query options whose length can change from
+render to render, and returns a `Query` for each. A key already in the list
+keeps its state; only new keys are fetched, and keys that left are let go.
+
+```rust
+let authors = use_queries(ids.iter().map(|id| author(*id)).collect());
+let names: Vec<String> = authors
+    .iter()
+    .map(|q| q.data().map_or("…".into(), |a| a.name))
+    .collect();
+```
+
+Combine the results with ordinary code: the component re-renders when any
+of them changes.
+
+## Mutations
+
+A mutation sends a change. `use_mutation(f)` gives a `Mutation` handle;
+`mutate(variables)` starts it, and `f(variables)` sends it.
+
+```rust
+let client = use_query_client();
+let add = use_mutation_with(
+    mutation_options(|note: NewNote| async move {
+        nilk_http::post(&format!("{API}/notes")).json(&note).send().await?
+            .error_for_status()?.json::<Note>()
+    })
+    .on_success(move |_, _, _| client.invalidate("notes")),
+);
+
+ui! {
+    Button(
+        label: if add.is_pending() { "Saving…" } else { "Add" },
+        on_pressed: move |_| add.mutate(draft.get()),
+    )
+}
+```
+
+The mutation isn't tied to the component: if the user leaves the screen,
+it still finishes and its callbacks still run.
+
+### Optimistic updates
+
+`on_mutate` runs when the mutation starts, before it's sent. Change the
+cache there and return what you need to undo it; the other callbacks get it
+as their third argument.
+
+```rust
+let (c1, c2, c3) = (client.clone(), client.clone(), client.clone());
+let add = use_mutation_with(
+    mutation_options(send_note)
+        .on_mutate(move |note: &NewNote| {
+            c1.cancel_queries("notes"); // a refetch mustn't overwrite it
+            let before = c1.get_query_data::<Vec<Note>>("notes");
+            c1.update_query_data("notes", |old: Option<&Vec<Note>>| {
+                let mut list = old.cloned().unwrap_or_default();
+                list.push(note.draft());
+                Some(list)
+            });
+            before
+        })
+        .on_error(move |_, _, before| {
+            if let Some(before) = before {
+                c2.set_query_data("notes", before.clone());
+            }
+        })
+        .on_settled(move |_, _, _| c3.invalidate("notes")),
+);
+```
+
+### Options
+
+| | |
+|---|---|
+| `on_mutate(f)` | `f(&variables)` when it starts; returns the context. Call it before the others, or not at all. |
+| `on_success(f)`, `on_error(f)`, `on_settled(f)` | `f(&data or &error or result, &variables, &context)`. While `on_success` runs, the mutation still counts as pending, so a refetch it starts doesn't flash. |
+| `mutation_key(key)` | Names it, for `MutationFilters`, `use_mutation_state` and `set_mutation_defaults`. |
+| `scope(id)` | Mutations in the same scope run one at a time, in order. A waiting one is `is_paused()`; its `on_mutate` runs at once. |
+| `retry(..)`, `retry_delay(..)` | Not retried by default: a change is only repeated when asked. |
+| `gc_time(d)` | How long a finished mutation no component shows is kept (5 minutes). |
+
+### The `Mutation` handle
+
+It shows the latest mutation the component started, and is `Copy`.
+
+| | |
+|---|---|
+| `mutate(v)` | Starts a mutation. |
+| `mutate_with(v, MutateCallbacks::new().on_success(..))` | The same, with callbacks for this call only. They run only if the component is still there and this is its latest call. |
+| `mutate_async(v)` | Starts it and returns a `Send` future of the result, to await in a task. |
+| `status()` | `MutationStatus::Idle`, `Pending`, `Error(e)` or `Success(data)`. |
+| `data()`, `error()`, `variables()` | Show `variables()` while pending for a simple optimistic row. |
+| `is_idle()`, `is_pending()`, `is_error()`, `is_success()`, `is_paused()` | |
+| `failure_count()`, `failure_reason()`, `submitted_at()` | |
+| `reset()` | Back to idle. A running mutation carries on. |
+
+### Mutations elsewhere in the app
+
+```rust
+// A "saving" indicator anywhere:
+let saving = use_is_mutating("notes") > 0;
+
+// Draft rows for notes being added from another screen:
+let adding: Vec<NewNote> = use_mutation_state(
+    MutationFilters::key(("notes", "add")).status(MutationStatusKind::Pending),
+    |m| m.variables::<NewNote>().cloned().unwrap(),
+);
+```
+
+`client.mutations(filters)` and `client.is_mutating(filters)` are the same
+without a component.
+
+## Cache events
+
+Callbacks on the client run for every query or mutation, before the
+mutation's own: a global error toast, say. Values come as `&dyn Any`.
+
+```rust
+provide_query_client(use_hook(move || {
+    QueryClient::new()
+        .on_query_error(move |key, e| {
+            if let Some(e) = e.downcast_ref::<nilk_http::Error>() {
+                toast.show(format!("Couldn't load {key}: {e}"));
+            }
+        })
+        .on_mutation_error(move |_, _| toast.show("Couldn't save"))
+}));
+```
+
+There are `on_query_success`, `on_query_error`, `on_query_settled`,
+`on_mutation_success`, `on_mutation_error` and `on_mutation_settled`.
+`client.subscribe(|event| ..)` reports every change to the cache as a
+`CacheEvent` (a query or mutation added, updated or removed), until
+`client.unsubscribe(id)`.
+
+## Example
+
+`examples/query-feed` is a feed of 200 posts paged with
+`use_infinite_query`, with optimistic likes and a `use_queries` line of
+writers:
+
+```sh
+cargo nilk run android --app examples/query-feed
+```
+
 ## Testing
 
 `nilk_query::testing::TestClock` is a clock that moves only when told.
 `clock.client()` makes a client on it, with retries off and nothing
-collected:
+collected (queries or finished mutations):
 
 ```rust
 let clock = TestClock::new();
@@ -165,6 +378,6 @@ clock.advance(Duration::from_secs(61)); // past the stale time
 
 ## Coming next
 
-Mutations (`use_mutation`, optimistic updates, offline queues), infinite
-queries, refetching on focus and reconnect, persistence and devtools are
-planned in [#243](https://github.com/Nilk-Framework/nilk/issues/243).
+Refetching on focus and reconnect, offline mutations, persistence and
+devtools are planned in
+[#243](https://github.com/Nilk-Framework/nilk/issues/243).

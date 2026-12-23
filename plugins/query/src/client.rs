@@ -9,21 +9,36 @@ use std::time::{Duration, Instant};
 use nilk::TaskHandle;
 use serde::Serialize;
 
+use crate::events::{CacheEvent, Callbacks};
 use crate::key::QueryKey;
+use crate::mutation::{MutationDefaults, MutationEntry};
 use crate::options::{BoxFuture, Config, QueryDefaults, QueryOptions};
+
+/// What a fetch is for: an infinite query fetches a page before or after
+/// those it has, or refetches them all; a plain query always fetches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Direction {
+    Refetch,
+    Next,
+    Previous,
+}
+
+pub(crate) type FetchFuture = BoxFuture<Result<Box<dyn Any + Send>, Box<dyn Any + Send>>>;
 
 /// Starts one attempt of a query's fetch, and compares its data. Typed by
 /// the query that last set it; the cache only sees `dyn Any`.
 pub(crate) trait Fetcher {
-    fn start(&self) -> BoxFuture<Result<Box<dyn Any + Send>, Box<dyn Any + Send>>>;
+    /// The attempt, given the data cached now; `None` if there's nothing
+    /// to fetch (no next page).
+    fn start(&self, current: Option<&dyn Any>, direction: Direction) -> Option<FetchFuture>;
     /// Whether two values of the data are equal (false if either isn't of
     /// this query's data type).
     fn same(&self, old: &dyn Any, new: &dyn Any) -> bool;
 }
 
-struct TypedFetcher<K, T, E> {
-    key: K,
-    fetch: Rc<dyn Fn(K) -> BoxFuture<Result<T, E>>>,
+pub(crate) struct TypedFetcher<K, T, E> {
+    pub(crate) key: K,
+    pub(crate) fetch: Rc<dyn Fn(K) -> BoxFuture<Result<T, E>>>,
 }
 
 impl<K, T, E> Fetcher for TypedFetcher<K, T, E>
@@ -32,14 +47,14 @@ where
     T: PartialEq + Send + 'static,
     E: Send + 'static,
 {
-    fn start(&self) -> BoxFuture<Result<Box<dyn Any + Send>, Box<dyn Any + Send>>> {
+    fn start(&self, _: Option<&dyn Any>, _: Direction) -> Option<FetchFuture> {
         let future = (self.fetch)(self.key.clone());
-        Box::pin(async move {
+        Some(Box::pin(async move {
             match future.await {
                 Ok(data) => Ok(Box::new(data) as Box<dyn Any + Send>),
                 Err(error) => Err(Box::new(error) as Box<dyn Any + Send>),
             }
-        })
+        }))
     }
 
     fn same(&self, old: &dyn Any, new: &dyn Any) -> bool {
@@ -61,6 +76,7 @@ pub(crate) trait Observer {
 
 struct Fetch {
     id: u64,
+    direction: Direction,
     /// The running attempt, or the wait before the next one.
     task: Option<TaskHandle>,
 }
@@ -106,6 +122,11 @@ impl Entry {
 
     pub fn is_fetching(&self) -> bool {
         self.fetch.is_some()
+    }
+
+    /// What the running fetch is for.
+    pub fn fetch_direction(&self) -> Option<Direction> {
+        self.fetch.as_ref().map(|f| f.direction)
     }
 
     /// Stale for a component that keeps data fresh for `stale_time`.
@@ -325,13 +346,18 @@ impl<K: Serialize> From<K> for QueryFilters {
 type Predicate = Rc<dyn Fn(&QueryState) -> bool>;
 type Listener = Rc<dyn Fn()>;
 
-struct Inner {
+pub(crate) struct Inner {
     cache: RefCell<HashMap<QueryKey, Entry>>,
     defaults: RefCell<QueryDefaults>,
     key_defaults: RefCell<Vec<(QueryKey, QueryDefaults)>>,
     clock: Rc<dyn Fn() -> Instant>,
     next_id: Cell<u64>,
-    fetch_listeners: RefCell<Vec<(u64, Listener)>>,
+    /// Told of every change to a query or mutation (the counting hooks).
+    listeners: RefCell<Vec<(u64, Listener)>>,
+    pub(crate) mutations: RefCell<Vec<MutationEntry>>,
+    pub(crate) mutation_defaults: RefCell<MutationDefaults>,
+    pub(crate) mutation_key_defaults: RefCell<Vec<(QueryKey, MutationDefaults)>>,
+    pub(crate) callbacks: RefCell<Callbacks>,
 }
 
 /// The cache of queries, and what fetches, refetches and invalidates them.
@@ -347,7 +373,7 @@ struct Inner {
 /// }));
 /// ```
 #[derive(Clone)]
-pub struct QueryClient(Rc<Inner>);
+pub struct QueryClient(pub(crate) Rc<Inner>);
 
 impl Default for QueryClient {
     fn default() -> Self {
@@ -371,7 +397,11 @@ impl QueryClient {
             key_defaults: RefCell::new(Vec::new()),
             clock: Rc::new(now),
             next_id: Cell::new(1),
-            fetch_listeners: RefCell::new(Vec::new()),
+            listeners: RefCell::new(Vec::new()),
+            mutations: RefCell::new(Vec::new()),
+            mutation_defaults: RefCell::new(MutationDefaults::default()),
+            mutation_key_defaults: RefCell::new(Vec::new()),
+            callbacks: RefCell::new(Callbacks::default()),
         }))
     }
 
@@ -427,22 +457,27 @@ impl QueryClient {
     {
         self.sweep();
         let config = self.config_for(&options.key, &options.defaults);
-        let fetcher: Rc<dyn Fetcher> = Rc::new(TypedFetcher {
-            key: options.key_value.clone(),
-            fetch: options.fetch.clone(),
-        });
+        let fetcher = (options.fetcher)(&options.key_value);
         let now = self.now();
-        let mut cache = self.0.cache.borrow_mut();
-        let entry = cache.entry(options.key.clone()).or_insert_with(|| {
-            let mut e = Entry::new(options.key.clone(), config.clone(), now);
-            if let Some((data, at)) = &options.initial_data {
-                e.data = Some(data.clone() as Rc<dyn Any>);
-                e.data_updated_at = Some(at.unwrap_or(now));
-            }
-            e
-        });
-        entry.fetcher = Some(fetcher);
-        entry.config = config.clone();
+        let added = {
+            let mut cache = self.0.cache.borrow_mut();
+            let mut added = false;
+            let entry = cache.entry(options.key.clone()).or_insert_with(|| {
+                added = true;
+                let mut e = Entry::new(options.key.clone(), config.clone(), now);
+                if let Some((data, at)) = &options.initial_data {
+                    e.data = Some(data.clone() as Rc<dyn Any>);
+                    e.data_updated_at = Some(at.unwrap_or(now));
+                }
+                e
+            });
+            entry.fetcher = Some(fetcher);
+            entry.config = config.clone();
+            added
+        };
+        if added {
+            self.emit(CacheEvent::QueryAdded(options.key.clone()));
+        }
         config
     }
 
@@ -473,6 +508,19 @@ impl QueryClient {
     /// fetch (`restart` false: requests are shared) or cancels it and
     /// starts again. Returns whether a fetch is running now.
     pub(crate) fn fetch(&self, key: &QueryKey, restart: bool) -> bool {
+        self.fetch_in(key, restart, Direction::Refetch)
+    }
+
+    /// Fetches the page after (or before) those an infinite query has,
+    /// unless a fetch is already running. Returns whether it started one.
+    pub(crate) fn fetch_page(&self, key: &QueryKey, direction: Direction) -> bool {
+        if self.with_entry(key, Entry::is_fetching).unwrap_or(true) {
+            return false;
+        }
+        self.fetch_in(key, false, direction)
+    }
+
+    fn fetch_in(&self, key: &QueryKey, restart: bool, direction: Direction) -> bool {
         let id = self.next_id();
         let cancelled = {
             let mut cache = self.0.cache.borrow_mut();
@@ -485,7 +533,11 @@ impl QueryClient {
             if e.fetch.is_some() && !restart {
                 return true;
             }
-            let old = e.fetch.replace(Fetch { id, task: None });
+            let old = e.fetch.replace(Fetch {
+                id,
+                direction,
+                task: None,
+            });
             e.failure_count = 0;
             e.failure_reason = None;
             old.and_then(|f| f.task)
@@ -500,16 +552,30 @@ impl QueryClient {
 
     /// Runs one attempt of fetch `id` of `key`.
     fn attempt(&self, key: &QueryKey, id: u64) {
-        let fetcher = self.with_entry(key, |e| {
-            e.fetch
-                .as_ref()
-                .filter(|f| f.id == id)
-                .and(e.fetcher.clone())
+        let found = self.with_entry(key, |e| {
+            let fetch = e.fetch.as_ref().filter(|f| f.id == id)?;
+            Some((e.fetcher.clone()?, fetch.direction, e.data.clone()))
         });
-        let Some(Some(fetcher)) = fetcher else {
+        let Some(Some((fetcher, direction, data))) = found else {
             return;
         };
-        let future = fetcher.start();
+        let Some(future) = fetcher.start(data.as_deref(), direction) else {
+            // Nothing to fetch (no next page): the fetch is over.
+            let ended = {
+                let mut cache = self.0.cache.borrow_mut();
+                match cache.get_mut(key) {
+                    Some(e) if e.fetch.as_ref().map(|f| f.id) == Some(id) => {
+                        e.fetch = None;
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            if ended {
+                self.notify(key);
+            }
+            return;
+        };
         let client = self.clone();
         let k = key.clone();
         let task = nilk::detached(|| {
@@ -546,6 +612,8 @@ impl QueryClient {
         result: Result<Box<dyn Any + Send>, Box<dyn Any + Send>>,
     ) {
         let now = self.now();
+        // The outcome, once there are no more retries.
+        let mut outcome: Option<Result<Rc<dyn Any>, Rc<dyn Any>>> = None;
         let retry_in = {
             let mut cache = self.0.cache.borrow_mut();
             let Some(e) = cache.get_mut(key) else {
@@ -573,6 +641,7 @@ impl QueryClient {
                     e.failure_reason = None;
                     e.invalidated = false;
                     e.fetch = None;
+                    outcome = e.data.clone().map(Ok);
                     None
                 }
                 Err(error) => {
@@ -584,6 +653,7 @@ impl QueryClient {
                     if e.config.retry.should_retry(failures, &*error) {
                         Some(e.config.retry_delay.delay(failures))
                     } else {
+                        outcome = Some(Err(error.clone()));
                         e.error = Some(error);
                         e.error_updated_at = Some(now);
                         e.error_update_count += 1;
@@ -602,6 +672,10 @@ impl QueryClient {
             self.set_task(key, id, task);
         }
         self.notify(key);
+        if let Some(outcome) = &outcome {
+            let result = outcome.as_ref().map(|d| &**d).map_err(|e| &**e);
+            self.query_callbacks(key, result);
+        }
         self.sweep();
     }
 
@@ -612,9 +686,15 @@ impl QueryClient {
         for o in observers.into_iter().flatten() {
             o.changed();
         }
+        self.notify_listeners();
+        self.emit(CacheEvent::QueryUpdated(key.clone()));
+    }
+
+    /// Tells the counting hooks that something changed.
+    pub(crate) fn notify_listeners(&self) {
         let listeners: Vec<_> = self
             .0
-            .fetch_listeners
+            .listeners
             .borrow()
             .iter()
             .map(|(_, f)| f.clone())
@@ -624,21 +704,19 @@ impl QueryClient {
         }
     }
 
-    pub(crate) fn add_fetch_listener(&self, id: u64, f: Rc<dyn Fn()>) {
-        self.0.fetch_listeners.borrow_mut().push((id, f));
+    pub(crate) fn add_listener(&self, id: u64, f: Rc<dyn Fn()>) {
+        self.0.listeners.borrow_mut().push((id, f));
     }
 
-    pub(crate) fn remove_fetch_listener(&self, id: u64) {
-        self.0
-            .fetch_listeners
-            .borrow_mut()
-            .retain(|(i, _)| *i != id);
+    pub(crate) fn remove_listener(&self, id: u64) {
+        self.0.listeners.borrow_mut().retain(|(i, _)| *i != id);
     }
 
-    /// Drops the queries no component has used for their `gc_time`. Run by
-    /// every cache operation rather than a timer per query, so no task is
-    /// left waiting (which would keep `TestApp::settle` from returning).
-    fn sweep(&self) {
+    /// Drops the queries no component has used for their `gc_time`, and
+    /// the finished mutations no component shows. Run by every cache
+    /// operation rather than a timer per query, so no task is left waiting
+    /// (which would keep `TestApp::settle` from returning).
+    pub(crate) fn sweep(&self) {
         let now = self.now();
         let removed: Vec<Entry> = {
             let mut cache = self.0.cache.borrow_mut();
@@ -657,8 +735,12 @@ impl QueryClient {
                 .collect();
             expired.iter().filter_map(|k| cache.remove(k)).collect()
         };
+        for e in &removed {
+            self.emit(CacheEvent::QueryRemoved(e.key.clone()));
+        }
         // Data is dropped here, with the cache free again.
         drop(removed);
+        self.sweep_mutations();
     }
 
     fn matching(&self, filters: &QueryFilters) -> Vec<QueryKey> {
@@ -717,9 +799,11 @@ impl QueryClient {
             return;
         };
         let now = self.now();
+        let mut added = false;
         let replaced = {
             let mut cache = self.0.cache.borrow_mut();
             let entry = cache.entry(key.clone()).or_insert_with(|| {
+                added = true;
                 let config = self.config_for(&key, &QueryDefaults::default());
                 Entry::new(key.clone(), config, now)
             });
@@ -735,6 +819,9 @@ impl QueryClient {
             replaced
         };
         drop((replaced, old));
+        if added {
+            self.emit(CacheEvent::QueryAdded(key.clone()));
+        }
         self.notify(&key);
     }
 
@@ -864,8 +951,12 @@ impl QueryClient {
                 if let Some(task) = removed.as_ref().and_then(|e| e.fetch.as_ref()?.task) {
                     task.cancel();
                 }
+                let was_there = removed.is_some();
                 drop(removed);
                 self.notify(&key);
+                if was_there {
+                    self.emit(CacheEvent::QueryRemoved(key.clone()));
+                }
             }
         }
     }
@@ -922,12 +1013,14 @@ impl QueryClient {
 
     /// Empties the cache: on logout, say. Running fetches are cancelled;
     /// components using a query show it as pending until they fetch again.
+    /// Finished mutations are forgotten too; those still running carry on.
     pub fn clear(&self) {
         let all: Vec<QueryKey> = self.0.cache.borrow().keys().cloned().collect();
         self.remove_queries(QueryFilters::all());
         for key in all {
             self.notify(&key);
         }
+        self.clear_mutations();
     }
 }
 

@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::client::QueryClient;
+use crate::mutation::MutationDefaults;
 use crate::options::{INFINITY, QueryDefaults, Retry};
 
 /// A clock that moves only when told, so tests can step past a
@@ -42,11 +43,14 @@ impl TestClock {
     }
 
     /// A client on this clock, set up for tests: failed fetches aren't
-    /// retried and unused data is never collected. Override either with
-    /// [`QueryClient::set_default_options`].
+    /// retried and unused data (and finished mutations) are never
+    /// collected. Override either with
+    /// [`QueryClient::set_default_options`] and
+    /// [`QueryClient::set_default_mutation_options`].
     pub fn client(&self) -> QueryClient {
         let clock = self.0.clone();
         QueryClient::with_clock(move || clock.get())
             .default_options(QueryDefaults::new().retry(Retry::Never).gc_time(INFINITY))
+            .default_mutation_options(MutationDefaults::new().gc_time(INFINITY))
     }
 }

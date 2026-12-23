@@ -20,6 +20,7 @@ examples/counter      Phase 2 demo (default app)
 examples/hello        Phase 1 demo, now a Phase 3 gallery (text, decoration, Stack, Wrap)
 examples/login        Phase 3 demo: TextField, GestureDetector, Image.asset
 examples/feed         Phase 3 demo: 1,000-post virtualized ListView, Image.network
+examples/query-feed   nilk-query: infinite feed, optimistic likes, use_queries
 examples/todo         rsx! demo: View, TextInput, FlatList, StyleSheet!
 ```
 
