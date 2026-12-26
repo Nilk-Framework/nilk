@@ -23,7 +23,7 @@ targets:
       - path: nilk
         type: folder
         buildPhase: resources
-    dependencies:
+{{icon_source}}    dependencies:
       # The Rust static library and its header, built by cargo-nilk.
       - framework: Frameworks/NilkFFI.xcframework
         embed: false
@@ -37,7 +37,7 @@ targets:
         # NILK_INFO_<key> for each Info.plist entry.
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: {{conditions}}
         TARGETED_DEVICE_FAMILY: "1,2"
-        # Rust builds only aarch64-apple-ios-sim (Apple-silicon simulators).
+{{icon_setting}}        # Rust builds only aarch64-apple-ios-sim (Apple-silicon simulators).
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
     info:
       path: Support/Info.plist

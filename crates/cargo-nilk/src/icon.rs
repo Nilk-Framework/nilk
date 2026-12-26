@@ -1,16 +1,19 @@
-//! App icons: the Android launcher icons from `Nilk.toml`'s
-//! `[app] icon` and `[android.icon]`.
+//! App icons: the Android launcher icons and the iOS asset catalog from
+//! `Nilk.toml`'s `[app] icon`, `[android.icon]` and `[ios.icon]`.
 //!
 //! Android gets an adaptive icon (API 26+: a 108 dp background and
 //! foreground, optionally a monochrome layer for themed icons) and, for
 //! API 24-25, a flat `ic_launcher.png` per density. All sizes are made
 //! from the source PNGs by area averaging, so a 1024 px icon stays sharp.
+//!
+//! iOS gets one 1024 px `AppIcon` (Xcode makes the other sizes), with the
+//! dark and tinted appearances when given.
 
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-use crate::config::{Android, App};
+use crate::config::{Android, App, Ios};
 use crate::files;
 
 /// An RGBA image, 8 bits a channel, not premultiplied.
@@ -94,6 +97,33 @@ impl Image {
         encoder.set_depth(png::BitDepth::Eight);
         encoder.write_header()?.write_image_data(&self.rgba)?;
         Ok(out)
+    }
+
+    /// As a PNG with no alpha channel: see-through pixels are not kept.
+    fn encode_opaque(&self) -> Result<Vec<u8>> {
+        let rgb: Vec<u8> = self
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect();
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, self.width as u32, self.height as u32);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header()?.write_image_data(&rgb)?;
+        Ok(out)
+    }
+
+    fn has_alpha(&self) -> bool {
+        self.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255)
+    }
+
+    /// The colour of the top left corner, or `or` if that is see-through.
+    fn corner_or(&self, or: [u8; 4]) -> [u8; 4] {
+        let corner = self.pixel(0, 0);
+        if corner[3] == 255 { corner } else { or }
     }
 
     /// The `w` x `h` area of this image from `(x, y)`, scaled to `size`
@@ -256,12 +286,7 @@ pub fn android(dir: &Path, app: &App, android: &Android, res: &Path) -> Result<S
         None => {
             // The icon centred in the safe zone, on the colour of its
             // corner (white if that is see-through).
-            let corner = source.pixel(0, 0);
-            let color = if corner[3] == 255 {
-                corner
-            } else {
-                [255, 255, 255, 255]
-            };
+            let color = source.corner_or([255; 4]);
             (Layer::Color(color), padded(&source), None)
         }
     };
@@ -316,6 +341,108 @@ pub fn android(dir: &Path, app: &App, android: &Android, res: &Path) -> Result<S
         )?;
     }
     Ok("        android:icon=\"@mipmap/ic_launcher\"\n        android:roundIcon=\"@mipmap/ic_launcher_round\"\n".to_owned())
+}
+
+/// The size of the one image iOS needs.
+const IOS_PX: usize = 1024;
+
+/// Writes `Assets.xcassets/AppIcon.appiconset` under `out` (the Xcode
+/// project's folder). `dir` holds `Nilk.toml`. Without `app.icon` the
+/// catalog is removed and the answer is `false`.
+pub fn ios(dir: &Path, app: &App, ios: &Ios, out: &Path) -> Result<bool> {
+    let catalog = out.join("Assets.xcassets");
+    let layers = ios.icon.as_ref();
+    let Some(icon_path) = &app.icon else {
+        if layers.is_some() {
+            bail!("ios.icon needs app.icon: the icon for the light home screen");
+        }
+        if catalog.exists() {
+            std::fs::remove_dir_all(&catalog)
+                .with_context(|| format!("removing {}", catalog.display()))?;
+        }
+        return Ok(false);
+    };
+    let set = catalog.join("AppIcon.appiconset");
+    // `(file, appearance, path in Nilk.toml, what it is called there,
+    // colour behind see-through pixels)`. The dark icon keeps its alpha:
+    // iOS draws the dark background itself.
+    let variants = [
+        (
+            "icon.png",
+            None,
+            Some(icon_path),
+            "app.icon",
+            Some([255; 4]),
+        ),
+        (
+            "dark.png",
+            Some("dark"),
+            layers.and_then(|l| l.dark.as_ref()),
+            "ios.icon.dark",
+            None,
+        ),
+        (
+            "tinted.png",
+            Some("tinted"),
+            layers.and_then(|l| l.tinted.as_ref()),
+            "ios.icon.tinted",
+            Some([0, 0, 0, 255]),
+        ),
+    ];
+    let mut images = Vec::new();
+    for (file, appearance, path, what, behind) in variants {
+        let dest = set.join(file);
+        let Some(path) = path else {
+            if dest.exists() {
+                std::fs::remove_file(&dest)
+                    .with_context(|| format!("removing {}", dest.display()))?;
+            }
+            continue;
+        };
+        let source = load(dir, what, path)?;
+        let scaled = source.scaled(source.whole(), IOS_PX);
+        let png = match behind {
+            Some(behind) => {
+                let mut flat = Image::blank(IOS_PX, IOS_PX, source.corner_or(behind));
+                if scaled.has_alpha() {
+                    eprintln!(
+                        "warning: {what}: {path} has see-through pixels, which iOS icons \
+                         can't have; they are filled in"
+                    );
+                }
+                flat.over(&scaled);
+                flat.encode_opaque()?
+            }
+            None => scaled.encode()?,
+        };
+        files::write(&dest, png)?;
+
+        let mut image = serde_json::json!({
+            "filename": file,
+            "idiom": "universal",
+            "platform": "ios",
+            "size": "1024x1024",
+        });
+        if let Some(value) = appearance {
+            image["appearances"] =
+                serde_json::json!([{ "appearance": "luminosity", "value": value }]);
+        }
+        images.push(image);
+    }
+    let info = serde_json::json!({ "author": "xcode", "version": 1 });
+    for (path, json) in [
+        (
+            catalog.join("Contents.json"),
+            serde_json::json!({ "info": info }),
+        ),
+        (
+            set.join("Contents.json"),
+            serde_json::json!({ "images": images, "info": info }),
+        ),
+    ] {
+        files::write(&path, format!("{json:#}\n"))?;
+    }
+    Ok(true)
 }
 
 enum Layer {
@@ -463,6 +590,72 @@ mod tests {
             Image::decode(&std::fs::read(res.join("mipmap-xxxhdpi/ic_launcher.png")).unwrap())
                 .unwrap();
         assert_eq!(flat.pixel(96, 96), [255, 255, 255, 255]);
+    }
+
+    fn png(path: &Path) -> (png::ColorType, Image) {
+        let bytes = std::fs::read(path).unwrap();
+        let decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
+        let color = decoder.read_info().unwrap().info().color_type;
+        (color, Image::decode(&bytes).unwrap())
+    }
+
+    fn contents(out: &Path) -> serde_json::Value {
+        let text =
+            std::fs::read_to_string(out.join("Assets.xcassets/AppIcon.appiconset/Contents.json"))
+                .unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn ios_gets_one_opaque_1024_icon() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Blue with a see-through pixel in the middle.
+        let mut icon = solid(1024, [46, 77, 224, 255]);
+        let middle = (512 * 1024 + 512) * 4;
+        icon.rgba[middle..middle + 4].copy_from_slice(&[0, 0, 0, 0]);
+        write_png(tmp.path(), "icon.png", &icon);
+        let out = tmp.path().join("ios");
+        let wrote = ios(tmp.path(), &app(Some("icon.png")), &Ios::default(), &out).unwrap();
+        assert!(wrote);
+        assert!(out.join("Assets.xcassets/Contents.json").is_file());
+        let json = contents(&out);
+        assert_eq!(json["images"].as_array().unwrap().len(), 1);
+        assert_eq!(json["images"][0]["size"], "1024x1024");
+        assert!(json["images"][0].get("appearances").is_none());
+        let (color, image) = png(&out.join("Assets.xcassets/AppIcon.appiconset/icon.png"));
+        assert_eq!((color, image.width), (png::ColorType::Rgb, 1024));
+        assert_eq!(image.pixel(512, 512), [46, 77, 224, 255]);
+    }
+
+    #[test]
+    fn ios_dark_keeps_alpha_tinted_does_not_and_both_go_when_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_png(tmp.path(), "icon.png", &solid(1024, [0, 0, 0, 255]));
+        write_png(tmp.path(), "dark.png", &solid(1024, [0; 4]));
+        write_png(tmp.path(), "tinted.png", &solid(1024, [0; 4]));
+        let layers: crate::config::IosIcon =
+            toml::from_str("dark = \"dark.png\"\ntinted = \"tinted.png\"\n").unwrap();
+        let config = Ios {
+            icon: Some(layers),
+            ..Ios::default()
+        };
+        let out = tmp.path().join("ios");
+        ios(tmp.path(), &app(Some("icon.png")), &config, &out).unwrap();
+        let set = out.join("Assets.xcassets/AppIcon.appiconset");
+        let images = contents(&out)["images"].clone();
+        assert_eq!(images[1]["appearances"][0]["value"], "dark");
+        assert_eq!(images[2]["appearances"][0]["value"], "tinted");
+        assert_eq!(png(&set.join("dark.png")).0, png::ColorType::Rgba);
+        let (color, tinted) = png(&set.join("tinted.png"));
+        assert_eq!(color, png::ColorType::Rgb);
+        assert_eq!(tinted.pixel(0, 0), [0, 0, 0, 255]);
+
+        ios(tmp.path(), &app(Some("icon.png")), &Ios::default(), &out).unwrap();
+        assert!(!set.join("dark.png").exists() && !set.join("tinted.png").exists());
+        assert!(!ios(tmp.path(), &app(None), &Ios::default(), &out).unwrap());
+        assert!(!out.join("Assets.xcassets").exists());
+        let err = ios(tmp.path(), &app(None), &config, &out).unwrap_err();
+        assert!(err.to_string().contains("needs app.icon"), "{err}");
     }
 
     #[test]
