@@ -131,6 +131,73 @@ fn gradient_stops() {
     assert!(!BoxDecoration::new().gradient(g).is_empty());
 }
 
+/// The color drawn at `pos`: the platforms blend the stops in sRGB.
+fn drawn(g: &LinearGradient, pos: f32) -> [f32; 4] {
+    let stops = g.resolved_stops();
+    let i = stops.iter().rposition(|s| *s <= pos).unwrap();
+    let j = (i + 1).min(stops.len() - 1);
+    let span = stops[j] - stops[i];
+    let t = if span > 0.0 {
+        (pos - stops[i]) / span
+    } else {
+        0.0
+    };
+    let c = |c: Color| [c.alpha(), c.red(), c.green(), c.blue()].map(f32::from);
+    let (a, b) = (c(g.colors[i]), c(g.colors[j]));
+    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
+}
+
+fn close(got: [f32; 4], want: [u8; 4], by: f32) -> bool {
+    got.iter()
+        .zip(want)
+        .all(|(g, w)| (g - w as f32).abs() <= by)
+}
+
+#[test]
+fn oklab_gradients() {
+    let (black, white) = (Color::new(0xFF000000), Color::new(0xFFFFFFFF));
+    let (blue, yellow) = (Color::new(0xFF0000FF), Color::new(0xFFFFFF00));
+
+    // CSS `color-mix(in oklab, ..)` gives the same middles.
+    let g = LinearGradient::new([black, white]).oklab();
+    assert!(close(drawn(&g, 0.5), [255, 99, 99, 99], 1.0));
+    let g = LinearGradient::new([blue, yellow]).oklab();
+    assert!(close(drawn(&g, 0.5), [255, 108, 171, 199], 1.0));
+    // In sRGB it is grey.
+    let srgb = LinearGradient::new([blue, yellow]);
+    assert!(close(drawn(&srgb, 0.5), [255, 128, 128, 128], 1.0));
+
+    // The colors stay where they were, and the stops increase.
+    let g = LinearGradient::new([blue, yellow, black])
+        .stops([0.1, 0.4, 0.9])
+        .oklab();
+    let stops = g.resolved_stops();
+    assert!(stops.is_sorted(), "{stops:?}");
+    for (color, stop) in [(blue, 0.1), (yellow, 0.4), (black, 0.9)] {
+        let i = stops.iter().position(|s| *s == stop).unwrap();
+        assert_eq!(g.colors[i], color);
+    }
+
+    // Nothing to blend: a hard edge, equal colors, one color, none.
+    for g in [
+        LinearGradient::new([blue, yellow]).stops([0.5, 0.5]),
+        LinearGradient::new([blue, blue]),
+        LinearGradient::new([blue]),
+        LinearGradient::new([]),
+    ] {
+        assert_eq!(g.clone().oklab().colors, g.colors);
+    }
+
+    // Fading out doesn't tint towards the transparent end's black.
+    let g = LinearGradient::new([yellow, Color::new(0)]).oklab();
+    assert!(close(drawn(&g, 0.5), [128, 255, 255, 0], 1.0));
+
+    let radial = RadialGradient::new([black, white]).oklab();
+    let sweep = SweepGradient::new([black, white]).oklab();
+    assert_eq!(radial.colors, sweep.colors);
+    assert_eq!(radial.stops, sweep.stops);
+}
+
 #[component]
 fn DecoUi(n: i32) -> Widget {
     let gradient = LinearGradient::new([Colors::BLUE, Colors::PURPLE])

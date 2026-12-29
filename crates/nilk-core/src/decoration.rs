@@ -280,6 +280,16 @@ impl LinearGradient {
         self
     }
 
+    /// Blends the colors in OKLab, as CSS `linear-gradient(in oklab, ..)`:
+    /// even steps to the eye, without the grey middle of blue to yellow in
+    /// sRGB. It adds stops between the colors, so set `stops` before it.
+    pub fn oklab(mut self) -> Self {
+        let (colors, stops) = oklab_stops(&self.colors, &self.resolved_stops());
+        self.colors = colors;
+        self.stops = Some(stops);
+        self
+    }
+
     /// The stops, evenly spaced if unset, one per color.
     pub fn resolved_stops(&self) -> Vec<f32> {
         resolve_stops(&self.colors, &self.stops)
@@ -360,6 +370,16 @@ impl RadialGradient {
         self
     }
 
+    /// Blends the colors in OKLab, as CSS `radial-gradient(in oklab, ..)`:
+    /// even steps to the eye, without the grey middle of blue to yellow in
+    /// sRGB. It adds stops between the colors, so set `stops` before it.
+    pub fn oklab(mut self) -> Self {
+        let (colors, stops) = oklab_stops(&self.colors, &self.resolved_stops());
+        self.colors = colors;
+        self.stops = Some(stops);
+        self
+    }
+
     pub fn resolved_stops(&self) -> Vec<f32> {
         resolve_stops(&self.colors, &self.stops)
     }
@@ -424,6 +444,16 @@ impl SweepGradient {
         self
     }
 
+    /// Blends the colors in OKLab, as CSS `conic-gradient(in oklab, ..)`:
+    /// even steps to the eye, without the grey middle of blue to yellow in
+    /// sRGB. It adds stops between the colors, so set `stops` before it.
+    pub fn oklab(mut self) -> Self {
+        let (colors, stops) = oklab_stops(&self.colors, &self.resolved_stops());
+        self.colors = colors;
+        self.stops = Some(stops);
+        self
+    }
+
     pub fn resolved_stops(&self) -> Vec<f32> {
         resolve_stops(&self.colors, &self.stops)
     }
@@ -470,6 +500,116 @@ impl Gradient {
     pub fn resolved_stops(&self) -> Vec<f32> {
         resolve_stops(self.colors(), self.stops())
     }
+}
+
+/// A color in OKLab (<https://bottosson.github.io/posts/oklab/>):
+/// lightness, green-red, blue-yellow, each times alpha, and alpha. Blending
+/// them premultiplied, as CSS does, keeps a transparent end from tinting.
+type Oklab = [f32; 4];
+
+fn to_oklab(c: Color) -> Oklab {
+    let linear = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let (r, g, b) = (linear(c.red()), linear(c.green()), linear(c.blue()));
+    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    let alpha = c.alpha() as f32 / 255.0;
+    [
+        alpha * (0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s),
+        alpha * (1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s),
+        alpha * (0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s),
+        alpha,
+    ]
+}
+
+fn from_oklab([l, a, b, alpha]: Oklab) -> Color {
+    if alpha <= 0.0 {
+        return Color::new(0);
+    }
+    let (l, a, b) = (l / alpha, a / alpha, b / alpha);
+    let x = (l + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
+    let y = (l - 0.105_561_346 * a - 0.063_854_17 * b).powi(3);
+    let z = (l - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
+    let channel = |v: f32| {
+        let v = v.clamp(0.0, 1.0);
+        let v = if v <= 0.003_130_8 {
+            12.92 * v
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        };
+        (v * 255.0).round() as u8
+    };
+    Color::from_argb(
+        (alpha * 255.0).round() as u8,
+        channel(4.076_741_7 * x - 3.307_711_6 * y + 0.230_969_94 * z),
+        channel(-1.268_438 * x + 2.609_757_4 * y - 0.341_319_4 * z),
+        channel(-0.004_196_086_3 * x - 0.703_418_6 * y + 1.707_614_7 * z),
+    )
+}
+
+/// `colors` at `stops` with stops added between them, so that the sRGB
+/// blend the platforms draw follows the OKLab one.
+fn oklab_stops(colors: &[Color], stops: &[f32]) -> (Vec<Color>, Vec<f32>) {
+    let mut out = (Vec::new(), Vec::new());
+    for (i, (&color, &stop)) in colors.iter().zip(stops).enumerate() {
+        if i > 0 && colors[i - 1] != color && stops[i - 1] < stop {
+            let ends = (to_oklab(colors[i - 1]), to_oklab(color));
+            split_oklab(
+                ends,
+                (stops[i - 1], stop),
+                (0.0, colors[i - 1]),
+                (1.0, color),
+                0,
+                &mut out,
+            );
+        }
+        out.0.push(color);
+        out.1.push(stop);
+    }
+    out
+}
+
+/// Adds the stops needed strictly between `from` and `to` (a position
+/// between `ends`, 0.0-1.0, and the color there), halving until sRGB
+/// blending is within 2/255 of OKLab. Even steps would not do: near black
+/// the two part quickly, elsewhere a few stops are enough.
+fn split_oklab(
+    ends: (Oklab, Oklab),
+    stops: (f32, f32),
+    from: (f32, Color),
+    to: (f32, Color),
+    depth: u32,
+    out: &mut (Vec<Color>, Vec<f32>),
+) {
+    let blend = |at| from_oklab(std::array::from_fn(|i| lerp_f32(ends.0[i], ends.1[i], at)));
+    let close = |t| {
+        let want = blend(lerp_f32(from.0, to.0, t));
+        let drawn = lerp_color(from.1, to.1, t);
+        // What is nearly transparent hardly shows its color.
+        let seen = want.alpha() as f32 / 255.0;
+        let off = |a: u8, b: u8| a.abs_diff(b) as f32;
+        off(want.alpha(), drawn.alpha()) <= 2.0
+            && off(want.red(), drawn.red()) * seen <= 2.0
+            && off(want.green(), drawn.green()) * seen <= 2.0
+            && off(want.blue(), drawn.blue()) * seen <= 2.0
+    };
+    // Not only in the middle, where the two blends can cross.
+    if depth >= 7 || [0.25, 0.5, 0.75].into_iter().all(close) {
+        return;
+    }
+    let at = (from.0 + to.0) / 2.0;
+    let mid = blend(at);
+    split_oklab(ends, stops, from, (at, mid), depth + 1, out);
+    out.0.push(mid);
+    out.1.push(lerp_f32(stops.0, stops.1, at));
+    split_oklab(ends, stops, (at, mid), to, depth + 1, out);
 }
 
 /// `a` to `b` by `t` (0.0 is `a`, 1.0 is `b`), per channel, in sRGB.
@@ -865,5 +1005,41 @@ mod gradient_lerp_tests {
             panic!()
         };
         assert_eq!(m.start_angle, 45.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Over every pair of a palette, at 257 points: what is drawn (the
+    /// stops blended in sRGB) is close to OKLab, with few stops.
+    #[test]
+    fn oklab_stops_follow_the_oklab_blend() {
+        let levels = [0u8, 128, 255];
+        let palette: Vec<Color> = (0..27)
+            .map(|i| Color::from_argb(255, levels[i / 9], levels[i / 3 % 3], levels[i % 3]))
+            .collect();
+        let (mut worst, mut most) = (0, 0);
+        for &a in &palette {
+            for &b in &palette {
+                let (colors, stops) = oklab_stops(&[a, b], &[0.0, 1.0]);
+                most = most.max(colors.len());
+                let (from, to) = (to_oklab(a), to_oklab(b));
+                for i in 0..=256 {
+                    let t = i as f32 / 256.0;
+                    let want = from_oklab(std::array::from_fn(|k| lerp_f32(from[k], to[k], t)));
+                    let got = color_at(&colors, &stops, t);
+                    for (g, w) in [
+                        (got.red(), want.red()),
+                        (got.green(), want.green()),
+                        (got.blue(), want.blue()),
+                    ] {
+                        worst = worst.max(g.abs_diff(w));
+                    }
+                }
+            }
+        }
+        assert!(worst <= 4 && most <= 40, "off by {worst}, {most} stops");
     }
 }
