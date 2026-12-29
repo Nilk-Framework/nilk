@@ -74,6 +74,7 @@ take the remaining space goes in `Expanded`:
 | `AspectRatio` | `aspect_ratio`, `child` | Sizes the child to a width-to-height ratio. |
 | `FittedBox` | `fit`, `alignment`, `clip`, `child` | Scales the child down (or up) to fit the box, as Flutter's. See below. |
 | `IntrinsicHeight` | `child` | Sizes the child to its content's height, so a `Row` with `cross_axis_alignment: CrossAxisAlignment::Stretch` is as tall as its tallest child instead of its parent. See below. |
+| `LayoutBuilder` | `builder` | Builds its child from the space the parent gives it. See [Adapting to the parent](#adapting-to-the-parent). |
 | `IntrinsicWidth` | `child` | The same for width: a stretching `Column` is as wide as its widest child. Text inside does not wrap. |
 | `Container` | `child`, `padding`, `margin`, `color`, `decoration`, `width`, `height`, `alignment`, `constraints` | Padding, margin, size, constraints, alignment and decoration in one widget, as in Flutter. |
 | `SafeArea` | `child`, `left`, `top`, `right`, `bottom`, `minimum` | Insets the child out of the status bar, notch and gesture areas. Each side can be switched off; `minimum` is an `EdgeInsets` it always keeps. |
@@ -218,8 +219,41 @@ fn Grid() -> Widget {
 }
 ```
 
+## Adapting to the parent
+
+`LayoutBuilder` builds its child from the space its parent gives it. Use it
+for a component that has to fit a narrow pane as well as a full screen,
+where the window's size says nothing about the room there is:
+
+```rust
+#[component]
+fn Profile() -> Widget {
+    rsx! {
+        <LayoutBuilder builder={|c: BoxConstraints| {
+            if c.max_width > 400.0 {
+                ui! { Row(spacing: 12, children: [Avatar(), Expanded(child: Bio())]) }
+            } else {
+                ui! { Column(spacing: 12, children: [Avatar(), Bio()]) }
+            }
+        }} />
+    }
+}
+```
+
+- The builder gets `BoxConstraints`: `min_width`, `max_width`, `min_height`
+  and `max_height`. Where the parent sets no limit, such as the height in a
+  `Column` or a scroll view, the maximum is `f32::INFINITY`.
+- It fills the axes its parent limits, and is as large as its child on the
+  others. In a `Column` it takes the full width and its child's height.
+- The builder runs again when the constraints change, when a signal it read
+  changes, or when the parent renders again. State in the child is kept as
+  long as the builder returns the same widgets.
+- The child is built in the same update as the layout that measured the
+  space, so there is no frame without it.
+
 ## Differences from Flutter
 
-- There are no `LayoutBuilder` or `IntrinsicHeight` widgets yet.
+- `LayoutBuilder` fills the axes its parent limits; Flutter's is as large as
+  its child.
 - Everything is laid out in Rust, so a layout bug is a Rust bug: the host
   tests can check layout without a device (see [Testing](/docs/testing)).

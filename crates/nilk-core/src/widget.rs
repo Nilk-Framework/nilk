@@ -64,6 +64,10 @@ pub enum Event {
     ImageFailed(String),
     /// A node's new frame, relative to its parent element.
     Layout(Rect),
+    /// The constraints a `LayoutBuilder` was given, which it gets in place
+    /// of a `Layout` frame.
+    #[doc(hidden)]
+    Constraints(BoxConstraints),
     /// A navigator's user popped screens natively: how many screens are
     /// left on its stack.
     NavigatorPopped(usize),
@@ -85,7 +89,7 @@ impl Event {
             Event::TextSubmitted(_) => EventKind::TextSubmitted,
             Event::Scroll(_) => EventKind::Scroll,
             Event::ImageLoaded(_) | Event::ImageFailed(_) => EventKind::ImageLoad,
-            Event::Layout(_) => EventKind::Layout,
+            Event::Layout(_) | Event::Constraints(_) => EventKind::Layout,
             Event::NavigatorPopped(_) => EventKind::NavigatorPop,
             Event::TabSelected(_) => EventKind::TabSelect,
         }

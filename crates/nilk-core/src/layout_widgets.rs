@@ -3,18 +3,20 @@
 
 use std::fmt;
 use std::marker::PhantomData;
+use std::rc::Rc;
 
-use crate::backend::NodeKind;
+use crate::backend::{EventKind, NodeKind};
 use crate::decoration::{BoxDecoration, Gradient, Offset};
-use crate::hooks::use_safe_area;
+use crate::hooks::{use_safe_area, use_signal};
 use crate::interactive::BoxFit;
 use crate::layout::{
-    Alignment, Axis, EdgeInsets, FlexFit, Insets, IntoDimension, IntoDp, LayoutKind, StackFit,
-    WrapAlignment, WrapCrossAlignment,
+    Alignment, Axis, BoxConstraints, EdgeInsets, FlexFit, Insets, IntoDimension, IntoDp,
+    LayoutKind, StackFit, WrapAlignment, WrapCrossAlignment,
 };
 use crate::style::{BorderRadius, ClipShape, ColorFilter, ShapePath, StyleProp, ViewTransform};
 use crate::widget::{
-    Properties, VElement, Widget, collect_children, component, element, key_string,
+    Event, EventHandler, Properties, VElement, Widget, collect_children, component, element,
+    key_string,
 };
 
 /// Typestate: a required argument has been set.
@@ -730,6 +732,102 @@ impl From<FittedBox> for Widget {
         outer.children = vec![Widget::Element(Box::new(content))];
         Widget::Element(Box::new(outer))
     }
+}
+
+/// Builds its child from the space its parent gives it, as Flutter's
+/// `LayoutBuilder`: the builder gets the [`BoxConstraints`], so a component
+/// can adapt to the pane it is in rather than to the whole window
+/// (`use_window`).
+///
+/// ```ignore
+/// LayoutBuilder::new().builder(|c| if c.max_width > 400.0 { wide() } else { narrow() })
+/// ```
+///
+/// It fills each axis on which its parent bounds it. Where there is no
+/// bound (the height, in a `Column` or a scroll view) the maximum is
+/// `f32::INFINITY` and it is as large as its child.
+///
+/// The builder runs again when the constraints change, when a signal it
+/// read changes and when the parent renders again. The first build is part
+/// of the same update as the layout that measured the space, so nothing is
+/// drawn without it.
+pub struct LayoutBuilder {
+    build: BuildFn,
+    key: Option<String>,
+}
+
+type BuildFn = Rc<dyn Fn(BoxConstraints) -> Widget>;
+
+impl LayoutBuilder {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        LayoutBuilder {
+            build: Rc::new(|_| Widget::Empty),
+            key: None,
+        }
+    }
+
+    pub fn builder<W: Into<Widget>>(mut self, f: impl Fn(BoxConstraints) -> W + 'static) -> Self {
+        self.build = Rc::new(move |c| f(c).into());
+        self
+    }
+
+    /// Key for list diffing.
+    pub fn key(mut self, key: impl fmt::Display) -> Self {
+        self.key = key_string(key);
+        self
+    }
+}
+
+impl From<LayoutBuilder> for Widget {
+    fn from(l: LayoutBuilder) -> Widget {
+        component(render_layout_builder, LayoutBuilderProps(l.build)).set_key(l.key)
+    }
+}
+
+#[derive(Clone)]
+struct LayoutBuilderProps(BuildFn);
+
+impl Properties for LayoutBuilderProps {
+    fn memo_eq(&self, _: &Self) -> bool {
+        // Builder closures never compare equal.
+        false
+    }
+}
+
+#[derive(Clone)]
+struct BuiltProps(BuildFn, BoxConstraints);
+
+impl Properties for BuiltProps {
+    fn memo_eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0) && self.1 == other.1
+    }
+}
+
+fn render_layout_builder(LayoutBuilderProps(build): LayoutBuilderProps) -> Widget {
+    let constraints = use_signal(|| None);
+    let mut e = element("LayoutBuilder", None, LayoutKind::Builder);
+    e.on(
+        EventKind::Layout,
+        Some(EventHandler::new(move |c: BoxConstraints| {
+            if constraints.peek() != Some(c) {
+                constraints.set(Some(c));
+            }
+        })),
+        |event| match event {
+            Event::Constraints(c) => Some(*c),
+            _ => None,
+        },
+    );
+    // A component of its own, so hooks in the builder start with its first
+    // build, once the constraints are known.
+    if let Some(c) = constraints.get() {
+        e.children = vec![component(
+            |BuiltProps(build, c)| build(c),
+            BuiltProps(build, c),
+        )];
+    }
+    Widget::Element(Box::new(e))
 }
 
 /// Paints a decoration behind its child; the border insets the child.
