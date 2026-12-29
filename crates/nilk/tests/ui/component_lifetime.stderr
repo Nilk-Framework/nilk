@@ -1,0 +1,5 @@
+error: components cannot have lifetime parameters: props are `'static`
+ --> tests/ui/component_lifetime.rs:4:10
+  |
+4 | fn Label<'a>(text: &'a str) -> Widget {
+  |          ^^
