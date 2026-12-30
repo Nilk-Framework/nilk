@@ -1,0 +1,80 @@
+# Calendar
+
+`nilk-calendar` adds events to the user's calendar: a booking, an
+appointment, a reminder. It opens the system's own event editor, filled in,
+and the user saves or cancels.
+
+```toml
+[dependencies]
+nilk-calendar = "0.0.14"
+```
+
+```rust
+use nilk_calendar::{EditorResult, Event};
+
+fn add_to_calendar(day: Date, added: Signal<bool>) {
+    let event = Event::new("Dentist", (day, Time::new(9, 30)), (day, Time::new(10, 0)))
+        .location("12 Allen Ave")
+        .notes("Bring the X-ray");
+    spawn_then(nilk_calendar::open_editor(event), move |r| match r {
+        Ok(EditorResult::Saved) => added.set(true),
+        Ok(_) => {} // cancelled, or the system didn't say
+        Err(e) => nilk::log::warn!("no event editor: {e}"),
+    });
+}
+```
+
+## Events
+
+`Event::new` takes the start and the end as a [`Date` and a
+`Time`](/docs/plugins/date-picker), the types the date and time pickers
+answer. They are in the device's time zone, unless the event names another:
+
+```rust
+Event::new("Call with Lagos", start, end).time_zone("Africa/Lagos")
+```
+
+`Event::all_day("Trip", first, last)` takes whole days, with the last one
+included.
+
+## The answer
+
+| `EditorResult` | |
+|---|---|
+| `Saved` | The event was saved. |
+| `Cancelled` | The user cancelled (iOS). |
+| `Unknown` | The user is back, and the calendar app didn't say. The usual answer on Android. |
+
+Android calendar apps report "cancelled" even after a save, so don't tell
+the user that nothing was added.
+
+`open_editor` fails with one of these codes:
+
+- `NO_CALENDAR_APP`: an Android device without a calendar app.
+- `PERMISSION_DENIED`: the user refused calendar access (iOS 15 and 16).
+- `UNKNOWN_TIME_ZONE`: the device doesn't know the event's time zone.
+
+## On each platform
+
+- **Android**: the calendar app, through `Intent.ACTION_INSERT`. It needs
+  no permission. An event in another time zone starts at the right moment,
+  but some calendar apps show it in the device's zone.
+- **iOS**: an `EKEventEditViewController`. iOS 17 and later need no
+  permission. iOS 15 and 16 ask for calendar access first; set the text in
+  `Nilk.toml`:
+
+```toml
+[ios]
+info = { NSCalendarsUsageDescription = "Adds your bookings to your calendar" }
+```
+
+## Testing
+
+The mock platform answers like the device would:
+
+```rust
+let native = MockPlatform::install();
+native.on("nilk.calendar", "open_editor", |_: serde::de::IgnoredAny| {
+    Ok(EditorResult::Saved)
+});
+```

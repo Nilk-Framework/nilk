@@ -70,6 +70,11 @@ pub static DOCS: &[DocPage] = &[
         "Plugin: Date picker",
         "plugins/date-picker.mdx"
     ),
+    doc!(
+        "plugins/calendar",
+        "Plugin: Calendar",
+        "plugins/calendar.mdx"
+    ),
     doc!("plugins/http", "Plugin: HTTP", "plugins/http.mdx"),
     doc!("plugins/query", "Plugin: Queries", "plugins/query.mdx"),
     doc!("plugins/network", "Plugin: Network", "plugins/network.mdx"),
