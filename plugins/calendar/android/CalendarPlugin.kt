@@ -20,6 +20,9 @@ class CalendarPlugin : NilkPlugin {
     /** The call waiting for the editor to close. */
     private var waiting: NilkCall? = null
 
+    /** The activity that opened the editor. */
+    private var opener: Activity? = null
+
     override fun attach(host: NilkPluginHost) {
         this.host = host
     }
@@ -28,6 +31,8 @@ class CalendarPlugin : NilkPlugin {
         if (call.method != "open_editor") {
             return call.error("unimplemented", "nilk.calendar has no ${call.method}")
         }
+        // A calendar app that crashes takes the opener with it: no result comes.
+        if (opener?.isDestroyed == true) finish("unknown")
         if (waiting != null) return call.error("busy", "an event editor is already showing")
         val activity = host.activity ?: return call.error("no_activity", "no activity to show it from")
 
@@ -56,10 +61,12 @@ class CalendarPlugin : NilkPlugin {
             zoneName?.let { putExtra(Events.EVENT_TIMEZONE, it) }
         }
         waiting = call
+        opener = activity
         try {
             activity.startActivityForResult(intent, REQUEST)
         } catch (e: ActivityNotFoundException) {
             waiting = null
+            opener = null
             call.error("no_calendar_app", "no app to add the event with")
         }
     }
@@ -67,9 +74,14 @@ class CalendarPlugin : NilkPlugin {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         if (requestCode != REQUEST) return false
         // Calendar apps answer RESULT_CANCELED after a save too.
-        waiting?.success(if (resultCode == Activity.RESULT_OK) "saved" else "unknown")
-        waiting = null
+        finish(if (resultCode == Activity.RESULT_OK) "saved" else "unknown")
         return true
+    }
+
+    private fun finish(result: String) {
+        waiting?.success(result)
+        waiting = null
+        opener = null
     }
 
     /** A `{date, time}` map as that moment in [zone]. */
