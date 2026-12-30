@@ -57,8 +57,8 @@ the user that nothing was added.
 ## On each platform
 
 - **Android**: the calendar app, through `Intent.ACTION_INSERT`. It needs
-  no permission. An event in another time zone starts at the right moment,
-  but some calendar apps show it in the device's zone.
+  no permission. Google Calendar keeps the event's time zone; another
+  calendar app may show the same moment in the device's.
 - **iOS**: an `EKEventEditViewController`. iOS 17 and later need no
   permission. iOS 15 and 16 ask for calendar access first; set the text in
   `Nilk.toml`:
