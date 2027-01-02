@@ -130,6 +130,16 @@ fn Card(title: String) -> Widget {
 | `box_shadow` | A list of `BoxShadow`s, each with `color`, `offset`, `blur_radius` and `spread_radius`. |
 | `shape` | `BoxShape::Rectangle` (the default) or `BoxShape::Circle`. |
 
+Colors blend in sRGB, which turns some pairs grey or dark in the middle,
+such as blue to yellow. `.oklab()` on any of the three gradients blends them
+in OKLab instead, as CSS `linear-gradient(in oklab, ..)` does:
+
+```rust
+LinearGradient::new([Colors::BLUE, Colors::YELLOW]).oklab()
+```
+
+It works by adding stops between the colors, so call it after `stops`.
+
 A border insets the box's child, as it does in Flutter. On Android a
 decoration is drawn by a `Drawable`; on iOS by `CALayer` properties and a
 gradient layer.
