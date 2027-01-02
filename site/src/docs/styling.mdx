@@ -140,6 +140,19 @@ LinearGradient::new([Colors::BLUE, Colors::YELLOW]).oklab()
 
 It works by adding stops between the colors, so call it after `stops`.
 
+A gradient's first and last colors extend beyond its ends. `tile_mode` lays
+the ramp out more than once instead, like CSS's repeating gradients:
+
+```rust
+// Four copies of the ramp, each starting over from blue.
+LinearGradient::new([Colors::BLUE, Colors::PURPLE]).tile_mode(TileMode::Repeat, 4)
+// Four copies running back and forth, so the colors meet where it turns.
+LinearGradient::new([Colors::BLUE, Colors::PURPLE]).tile_mode(TileMode::Mirror, 4)
+```
+
+`TileMode::Clamp` is the default and changes nothing. Like `.oklab()`, it
+rewrites the colors and stops, so call it after `stops`.
+
 A border insets the box's child, as it does in Flutter. On Android a
 decoration is drawn by a `Drawable`; on iOS by `CALayer` properties and a
 gradient layer.

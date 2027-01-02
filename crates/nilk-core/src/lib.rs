@@ -51,7 +51,7 @@ pub use color_scheme::{ColorScheme, use_color_scheme};
 pub use datetime::{Date, DateOutOfRange, Time, Weekday, days_in_month};
 pub use decoration::{
     Border, BorderSide, BoxDecoration, BoxShadow, BoxShape, Gradient, LinearGradient, Offset,
-    RadialGradient, SweepGradient,
+    RadialGradient, SweepGradient, TileMode,
 };
 pub use guard::{ffi_guard, install_panic_hook};
 pub use hooks::{
