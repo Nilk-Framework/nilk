@@ -12,7 +12,8 @@ use crate::backend::{Backend, EventKind, NodeId, NodeKind, PropValue};
 use crate::hooks::{self, HookSlot};
 use crate::interactive::BoxFit;
 use crate::layout::{
-    Alignment, EdgeInsets, LayoutKind, LayoutSpec, Mode, Orientation, Rect, Size, fitted_transform,
+    Alignment, EdgeInsets, LayoutKind, LayoutSpec, Mode, Orientation, Rect, Size,
+    builder_constraints, fitted_transform,
 };
 use crate::reactive::{self, ObserverKey, ScopeId, Signal};
 use crate::style::{StyleProp, ViewTransform};
@@ -172,11 +173,11 @@ pub struct VirtualDom {
     /// The `value` each controlled text field was last rendered with.
     field_values: HashMap<NodeId, String>,
     /// Frames last reported to `Layout` handlers.
-    reported_layout: HashMap<NodeId, Rect>,
+    reported_layout: HashMap<NodeId, Event>,
     /// Nodes whose `Layout` handler was (re)set since the last report.
     fresh_layout: HashSet<NodeId>,
     /// `Layout` events to dispatch after the current layout pass.
-    pending_layout: Vec<(NodeId, Rect)>,
+    pending_layout: Vec<(NodeId, Event)>,
     /// Content sizes last sent to scroll views.
     content_sizes: HashMap<NodeId, Size>,
     /// Content sizes to send after the frames of the current layout pass.
@@ -918,10 +919,10 @@ impl VirtualDom {
 
     /// Calls `Layout` handlers for the frames the last layout pass changed.
     fn dispatch_layout_events(&mut self) {
-        for (node, frame) in std::mem::take(&mut self.pending_layout) {
+        for (node, event) in std::mem::take(&mut self.pending_layout) {
             if let Some((scope, handler)) = self.handlers.get(&(node, EventKind::Layout)).cloned() {
                 reactive::with_owner(scope, || {
-                    reactive::untrack(|| (handler.borrow_mut())(&Event::Layout(frame)))
+                    reactive::untrack(|| (handler.borrow_mut())(&event))
                 });
             }
         }
@@ -1094,6 +1095,11 @@ impl VirtualDom {
             data.style = style;
             self.layout_dirty = true;
         }
+        if modes_changed && data.spec.kind == LayoutKind::Builder {
+            // Loose or tight, it has the same style: only what it reports
+            // to its builder changes.
+            self.layout_dirty = true;
+        }
         let children = data.children.clone();
         for c in children {
             if force_children || modes_changed || self.nodes[&c].modes.is_none() {
@@ -1166,16 +1172,22 @@ impl VirtualDom {
             out.push((node, frame));
         }
         if self.handlers.contains_key(&(node, EventKind::Layout)) {
-            let local = Rect::new(
-                layout.location.x,
-                layout.location.y,
-                layout.size.width,
-                layout.size.height,
-            );
+            let size = Size::new(layout.size.width, layout.size.height);
+            let event = match (&data.spec.kind, data.modes) {
+                (LayoutKind::Builder, Some(modes)) => {
+                    Event::Constraints(builder_constraints(modes, size))
+                }
+                _ => Event::Layout(Rect::new(
+                    layout.location.x,
+                    layout.location.y,
+                    size.width,
+                    size.height,
+                )),
+            };
             let fresh = self.fresh_layout.remove(&node);
-            if fresh || self.reported_layout.get(&node) != Some(&local) {
-                self.reported_layout.insert(node, local);
-                self.pending_layout.push((node, local));
+            if fresh || self.reported_layout.get(&node) != Some(&event) {
+                self.reported_layout.insert(node, event.clone());
+                self.pending_layout.push((node, event));
             }
         }
         if let LayoutKind::Scroll { .. } = self.nodes[&node].spec.kind {

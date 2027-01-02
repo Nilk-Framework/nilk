@@ -393,6 +393,24 @@ pub(crate) enum Mode {
     Unbounded,
 }
 
+/// The constraints of a `LayoutBuilder` that took `size` in `modes`: it
+/// fills the bounded axes, so its size there is the most it was allowed.
+pub(crate) fn builder_constraints(modes: [Mode; 2], size: Size) -> BoxConstraints {
+    let range = |mode, size| match mode {
+        Mode::Tight => (size, size),
+        Mode::Loose => (0.0, size),
+        Mode::Unbounded => (0.0, f32::INFINITY),
+    };
+    let (min_width, max_width) = range(modes[0], size.width);
+    let (min_height, max_height) = range(modes[1], size.height);
+    BoxConstraints {
+        min_width,
+        max_width,
+        min_height,
+        max_height,
+    }
+}
+
 impl Mode {
     fn loosen(self) -> Mode {
         match self {
@@ -438,6 +456,10 @@ pub(crate) enum LayoutKind {
         run_spacing: f32,
         cross: WrapCrossAlignment,
     },
+    /// A `LayoutBuilder`: fills each bounded axis whatever its child's
+    /// size, so its own size tells the constraints it was given. They pass
+    /// through to the child.
+    Builder,
     /// Sized by measuring its content (text, native controls).
     Leaf,
     /// A scroll view: expands along `axis`, where its children are
@@ -517,6 +539,7 @@ impl LayoutSpec {
             LayoutKind::Stack { .. } => self.size(axis).is_none(),
             LayoutKind::Scroll { axis: a } => cross_index(*a) == axis,
             LayoutKind::Aligned(_)
+            | LayoutKind::Builder
             | LayoutKind::Fitted { .. }
             | LayoutKind::Wrap { .. }
             | LayoutKind::Leaf => false,
@@ -528,7 +551,7 @@ impl LayoutSpec {
     pub(crate) fn wants_fill(&self, axis: usize) -> bool {
         self.fill[axis]
             || match &self.kind {
-                LayoutKind::Aligned(_) => true,
+                LayoutKind::Aligned(_) | LayoutKind::Builder => true,
                 LayoutKind::Scroll { axis: a } => main_index(*a) == axis,
                 LayoutKind::Flex {
                     axis: a,
@@ -576,6 +599,7 @@ impl LayoutSpec {
                 })
             }
             LayoutKind::Aligned(_) => own.map(Mode::loosen),
+            LayoutKind::Builder => own,
             // Laid out at its natural size, then scaled to fit.
             LayoutKind::Fitted { .. } => [Mode::Unbounded; 2],
             LayoutKind::Flex { axis, cross, .. } => {
@@ -641,7 +665,7 @@ impl LayoutSpec {
             ..Style::default()
         };
         match &self.kind {
-            LayoutKind::Box | LayoutKind::Leaf => {
+            LayoutKind::Box | LayoutKind::Builder | LayoutKind::Leaf => {
                 s.display = Display::Flex;
                 s.flex_direction = FlexDirection::Column;
                 s.align_items = AlignItems::START;

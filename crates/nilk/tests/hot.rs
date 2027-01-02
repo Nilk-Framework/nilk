@@ -92,6 +92,21 @@ fn MergedStyled() -> Widget {
     }
 }
 
+#[component]
+fn Responsive() -> Widget {
+    ui! {
+        LayoutBuilder(builder: |c: BoxConstraints| {
+            let mut taps = use_signal(|| 0);
+            ui! {
+                Column(children: [
+                    Text("Room for {c.max_width}"),
+                    Button(label: "taps {taps}", on_pressed: move |_| taps += 1),
+                ])
+            }
+        })
+    }
+}
+
 /// Applies the patches that turn this file into `edited` (as `cargo nilk`
 /// would); `Err` if the edit needs a rebuild.
 fn edit(edited: &str) -> Result<(), String> {
@@ -418,4 +433,13 @@ fn style_sheet_edits_update_merged_style_arrays() {
             && op.contains("w700")),
         "{log:?}"
     );
+}
+
+#[test]
+fn layout_builder_closures() {
+    let mut app = TestApp::with_window(Responsive::new(), nilk::Size::new(400, 800));
+    app.press_button("taps 0");
+    apply(&mut app, &[("Room for {c", "Up to {c")]);
+    assert!(app.tree().contains("Up to 400"), "{}", app.tree());
+    assert!(app.tree().contains("taps 1"), "{}", app.tree());
 }
