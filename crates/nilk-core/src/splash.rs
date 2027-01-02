@@ -17,7 +17,8 @@
 //! Call [`hold`] during the first render: once the first frame is on screen
 //! the splash is gone and holding does nothing. A hold ends by itself after
 //! [`TIME_LIMIT`], so a bug can't leave the user on the splash. Android only
-//! for now: iOS's splash goes away as before.
+//! for now: iOS draws its launch screen before the app runs, so holding it
+//! needs an overlay the app draws itself.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};

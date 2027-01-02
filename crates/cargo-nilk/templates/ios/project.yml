@@ -23,7 +23,7 @@ targets:
       - path: nilk
         type: folder
         buildPhase: resources
-{{icon_source}}    dependencies:
+{{catalog_source}}    dependencies:
       # The Rust static library and its header, built by cargo-nilk.
       - framework: Frameworks/NilkFFI.xcframework
         embed: false
@@ -43,8 +43,8 @@ targets:
       path: Support/Info.plist
       properties:
         CFBundleDisplayName: "{{app_name}}"
-        UILaunchScreen: {}
-        # The app's plugins' entries.
+        # The splash screen, from Nilk.toml's [splash].
+{{launch_screen}}        # The app's plugins' entries.
 {{info}}        # The app's font files, from assets/.
 {{app_fonts}}        # The app's URL schemes (deep links).
 {{url_types}}        UIApplicationSceneManifest:

@@ -9,7 +9,7 @@
 //! iOS gets one 1024 px `AppIcon` (Xcode makes the other sizes), with the
 //! dark and tinted appearances when given.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
@@ -346,23 +346,56 @@ pub fn android(dir: &Path, app: &App, android: &Android, res: &Path) -> Result<S
 /// The size of the one image iOS needs.
 const IOS_PX: usize = 1024;
 
+/// The asset catalog in the Xcode project at `out`, which the app icon and
+/// the splash screen (see [`crate::splash::ios`]) share.
+pub fn catalog(out: &Path) -> PathBuf {
+    out.join("Assets.xcassets")
+}
+
+fn catalog_info() -> serde_json::Value {
+    serde_json::json!({ "author": "xcode", "version": 1 })
+}
+
+/// Writes one set's `Contents.json` (an appiconset, colorset or imageset),
+/// adding the `info` every set carries.
+pub fn write_set(set: &Path, mut contents: serde_json::Value) -> Result<()> {
+    contents["info"] = catalog_info();
+    files::write(&set.join("Contents.json"), format!("{contents:#}\n"))
+}
+
+/// Finishes the asset catalog: its own `Contents.json` when the icon or the
+/// splash put something in it, or no catalog at all when neither did.
+pub fn finish_catalog(out: &Path, used: bool) -> Result<()> {
+    let catalog = catalog(out);
+    if !used {
+        if catalog.exists() {
+            std::fs::remove_dir_all(&catalog)
+                .with_context(|| format!("removing {}", catalog.display()))?;
+        }
+        return Ok(());
+    }
+    files::write(
+        &catalog.join("Contents.json"),
+        format!("{:#}\n", serde_json::json!({ "info": catalog_info() })),
+    )
+}
+
 /// Writes `Assets.xcassets/AppIcon.appiconset` under `out` (the Xcode
-/// project's folder). `dir` holds `Nilk.toml`. Without `app.icon` the
-/// catalog is removed and the answer is `false`.
+/// project's folder). `dir` holds `Nilk.toml`. Without `app.icon` the icon
+/// set is removed and the answer is `false`; the catalog itself is
+/// [`finish_catalog`]'s, since the splash screen shares it.
 pub fn ios(dir: &Path, app: &App, ios: &Ios, out: &Path) -> Result<bool> {
-    let catalog = out.join("Assets.xcassets");
+    let set = catalog(out).join("AppIcon.appiconset");
     let layers = ios.icon.as_ref();
     let Some(icon_path) = &app.icon else {
         if layers.is_some() {
             bail!("ios.icon needs app.icon: the icon for the light home screen");
         }
-        if catalog.exists() {
-            std::fs::remove_dir_all(&catalog)
-                .with_context(|| format!("removing {}", catalog.display()))?;
+        if set.exists() {
+            std::fs::remove_dir_all(&set).with_context(|| format!("removing {}", set.display()))?;
         }
         return Ok(false);
     };
-    let set = catalog.join("AppIcon.appiconset");
     // `(file, appearance, path in Nilk.toml, what it is called there,
     // colour behind see-through pixels)`. The dark icon keeps its alpha:
     // iOS draws the dark background itself.
@@ -429,19 +462,7 @@ pub fn ios(dir: &Path, app: &App, ios: &Ios, out: &Path) -> Result<bool> {
         }
         images.push(image);
     }
-    let info = serde_json::json!({ "author": "xcode", "version": 1 });
-    for (path, json) in [
-        (
-            catalog.join("Contents.json"),
-            serde_json::json!({ "info": info }),
-        ),
-        (
-            set.join("Contents.json"),
-            serde_json::json!({ "images": images, "info": info }),
-        ),
-    ] {
-        files::write(&path, format!("{json:#}\n"))?;
-    }
+    write_set(&set, serde_json::json!({ "images": images }))?;
     Ok(true)
 }
 
@@ -617,6 +638,8 @@ mod tests {
         let out = tmp.path().join("ios");
         let wrote = ios(tmp.path(), &app(Some("icon.png")), &Ios::default(), &out).unwrap();
         assert!(wrote);
+        // The catalog's own Contents.json is written once both halves ran.
+        finish_catalog(&out, wrote).unwrap();
         assert!(out.join("Assets.xcassets/Contents.json").is_file());
         let json = contents(&out);
         assert_eq!(json["images"].as_array().unwrap().len(), 1);
@@ -652,7 +675,11 @@ mod tests {
 
         ios(tmp.path(), &app(Some("icon.png")), &Ios::default(), &out).unwrap();
         assert!(!set.join("dark.png").exists() && !set.join("tinted.png").exists());
-        assert!(!ios(tmp.path(), &app(None), &Ios::default(), &out).unwrap());
+        let wrote = ios(tmp.path(), &app(None), &Ios::default(), &out).unwrap();
+        assert!(!wrote);
+        assert!(!set.exists());
+        // Nothing left in the catalog, and no splash: no catalog either.
+        finish_catalog(&out, wrote).unwrap();
         assert!(!out.join("Assets.xcassets").exists());
         let err = ios(tmp.path(), &app(None), &config, &out).unwrap_err();
         assert!(err.to_string().contains("needs app.icon"), "{err}");

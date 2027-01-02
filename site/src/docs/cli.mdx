@@ -134,7 +134,10 @@ background. Either way the app switches to its normal theme before it draws,
 so the splash colour doesn't stay behind your screens. Some launchers show
 the colour without the logo.
 
-Only Android is covered so far: iOS keeps its empty launch screen.
+On iOS the same table becomes the launch screen: `cargo nilk` puts the
+colour and the logo in the project's asset catalog (with the dark ones as
+the catalog's dark appearance) and names them in Info.plist's
+`UILaunchScreen`, which the system draws before the app runs.
 
 To keep the splash up until the app has something to show, hold it during the
 first render and release it when the data is there:
@@ -152,7 +155,8 @@ use_hook(|| {
 
 A hold ends by itself after five seconds, with a warning in the log, so a bug
 can't leave the user on the splash. After the first frame `hold` does nothing.
-On iOS it has no effect yet.
+Holding is Android-only so far: iOS renders its launch screen before the app
+runs, so keeping it up needs an overlay the app draws itself.
 
 ### Permissions and purpose strings
 
