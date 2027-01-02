@@ -123,6 +123,18 @@ cargo clippy --workspace --all-targets --features nilk/hot-reload -- -D warnings
 NILK_HOT_IDENTITY=1 cargo test --workspace --features nilk/hot-reload
 ```
 
+If you changed `crates/nilk-android` or the Android side of `cargo-nilk`,
+tap through an app on a device or an emulator, as CI does (`--abi x86_64`
+for an emulator). It needs `adb` and Python 3:
+
+```sh
+cargo nilk build android --app examples/notes --abi arm64-v8a
+python3 scripts/android-smoke.py target/nilk/nilk-notes/android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+It reinstalls the notes example, and leaves the log and a screenshot of each
+step in `target/android-smoke`.
+
 If you changed `nilk-evm`, `nilk-solana` or `nilk-stellar`, run their
 tests against local chains too. It needs
 [anvil](https://book.getfoundry.sh/getting-started/installation),
