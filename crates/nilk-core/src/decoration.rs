@@ -225,6 +225,20 @@ impl fmt::Display for BoxShadow {
     }
 }
 
+/// What a gradient does with the room beyond its ramp of colors, set by
+/// `tile_mode` on [`LinearGradient`], [`RadialGradient`] and
+/// [`SweepGradient`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TileMode {
+    /// The first and last colors extend, as CSS and Flutter do by default.
+    #[default]
+    Clamp,
+    /// The ramp starts over, as CSS `repeating-linear-gradient` does.
+    Repeat,
+    /// The ramp runs back and forth, so the colors meet where it turns.
+    Mirror,
+}
+
 /// Colors blending along a line from `begin` to `end` (alignments within the
 /// box: `(-1, -1)` is the top left). Beyond the ends the end colors extend.
 ///
@@ -277,6 +291,25 @@ impl LinearGradient {
     /// One stop per color, increasing.
     pub fn stops(mut self, stops: impl IntoIterator<Item = f32>) -> Self {
         self.stops = Some(stops.into_iter().collect());
+        self
+    }
+
+    /// Repeats the colors `times` times across the box, instead of letting
+    /// the first and last extend: [`TileMode::Repeat`] starts the ramp
+    /// over each time, as CSS `repeating-linear-gradient` does, and
+    /// [`TileMode::Mirror`] runs it back and forth.
+    /// [`TileMode::Clamp`], the default, changes nothing, and so does
+    /// `times` below 2.
+    ///
+    /// It rewrites the colors and stops, squeezing the ramp into each
+    /// `1 / times` of the box, so set `stops` (within 0.0-1.0) before it.
+    pub fn tile_mode(mut self, mode: TileMode, times: u32) -> Self {
+        if let Some((colors, stops)) =
+            tiled_stops(&self.colors, &self.resolved_stops(), mode, times)
+        {
+            self.colors = colors;
+            self.stops = Some(stops);
+        }
         self
     }
 
@@ -370,6 +403,25 @@ impl RadialGradient {
         self
     }
 
+    /// Repeats the colors `times` times across the box, instead of letting
+    /// the first and last extend: [`TileMode::Repeat`] starts the ramp
+    /// over each time, as CSS `repeating-radial-gradient` does, and
+    /// [`TileMode::Mirror`] runs it back and forth.
+    /// [`TileMode::Clamp`], the default, changes nothing, and so does
+    /// `times` below 2.
+    ///
+    /// It rewrites the colors and stops, squeezing the ramp into each
+    /// `1 / times` of the box, so set `stops` (within 0.0-1.0) before it.
+    pub fn tile_mode(mut self, mode: TileMode, times: u32) -> Self {
+        if let Some((colors, stops)) =
+            tiled_stops(&self.colors, &self.resolved_stops(), mode, times)
+        {
+            self.colors = colors;
+            self.stops = Some(stops);
+        }
+        self
+    }
+
     /// Blends the colors in OKLab, as CSS `radial-gradient(in oklab, ..)`:
     /// even steps to the eye, without the grey middle of blue to yellow in
     /// sRGB. It adds stops between the colors, so set `stops` before it.
@@ -441,6 +493,25 @@ impl SweepGradient {
     /// One stop per color, increasing.
     pub fn stops(mut self, stops: impl IntoIterator<Item = f32>) -> Self {
         self.stops = Some(stops.into_iter().collect());
+        self
+    }
+
+    /// Repeats the colors `times` times across the box, instead of letting
+    /// the first and last extend: [`TileMode::Repeat`] starts the ramp
+    /// over each time, as CSS `repeating-conic-gradient` does, and
+    /// [`TileMode::Mirror`] runs it back and forth.
+    /// [`TileMode::Clamp`], the default, changes nothing, and so does
+    /// `times` below 2.
+    ///
+    /// It rewrites the colors and stops, squeezing the ramp into each
+    /// `1 / times` of the box, so set `stops` (within 0.0-1.0) before it.
+    pub fn tile_mode(mut self, mode: TileMode, times: u32) -> Self {
+        if let Some((colors, stops)) =
+            tiled_stops(&self.colors, &self.resolved_stops(), mode, times)
+        {
+            self.colors = colors;
+            self.stops = Some(stops);
+        }
         self
     }
 
@@ -552,6 +623,47 @@ fn from_oklab([l, a, b, alpha]: Oklab) -> Color {
         channel(-1.268_438 * x + 2.609_757_4 * y - 0.341_319_4 * z),
         channel(-0.004_196_086_3 * x - 0.703_418_6 * y + 1.707_614_7 * z),
     )
+}
+
+/// `colors` at `stops` laid out `times` times across 0.0-1.0, every other
+/// copy reversed when `mode` mirrors. `None` when there is nothing to do:
+/// the platforms clamp, which is already [`TileMode::Clamp`].
+fn tiled_stops(
+    colors: &[Color],
+    stops: &[f32],
+    mode: TileMode,
+    times: u32,
+) -> Option<(Vec<Color>, Vec<f32>)> {
+    let mirror = match mode {
+        TileMode::Clamp => return None,
+        TileMode::Repeat => false,
+        TileMode::Mirror => true,
+    };
+    if times < 2 || colors.len() < 2 {
+        return None;
+    }
+    let span = 1.0 / times as f32;
+    let last = colors.len() - 1;
+    let mut out: (Vec<Color>, Vec<f32>) = (Vec::new(), Vec::new());
+    for tile in 0..times {
+        let base = tile as f32 * span;
+        let flip = mirror && tile % 2 == 1;
+        for i in 0..colors.len() {
+            let (color, stop) = if flip {
+                (colors[last - i], 1.0 - stops[last - i])
+            } else {
+                (colors[i], stops[i])
+            };
+            let at = base + stop * span;
+            // Where a mirrored ramp turns, it repeats the color it turns on.
+            if out.1.last().is_some_and(|&prev| prev >= at) && out.0.last() == Some(&color) {
+                continue;
+            }
+            out.0.push(color);
+            out.1.push(at);
+        }
+    }
+    Some(out)
 }
 
 /// `colors` at `stops` with stops added between them, so that the sRGB

@@ -198,6 +198,70 @@ fn oklab_gradients() {
     assert_eq!(radial.stops, sweep.stops);
 }
 
+#[test]
+fn tile_mode_gradients() {
+    let (red, blue) = (Colors::RED, Colors::BLUE);
+    let g = LinearGradient::new([red, blue]);
+
+    // Clamp is what the platforms already do, and one tile is no tiling.
+    for mode in [TileMode::Clamp, TileMode::Repeat, TileMode::Mirror] {
+        let times = if matches!(mode, TileMode::Clamp) {
+            4
+        } else {
+            1
+        };
+        let tiled = g.clone().tile_mode(mode, times);
+        assert_eq!(tiled.colors, g.colors);
+        assert_eq!(tiled.stops, g.stops);
+    }
+
+    // Repeat: the ramp over again in each quarter, with a hard edge between.
+    let r = g.clone().tile_mode(TileMode::Repeat, 4);
+    assert_eq!(r.colors, [red, blue, red, blue, red, blue, red, blue]);
+    assert_eq!(
+        r.resolved_stops(),
+        [0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0]
+    );
+
+    // Mirror: back and forth, so the colors meet where it turns.
+    let m = g.clone().tile_mode(TileMode::Mirror, 4);
+    assert_eq!(m.colors, [red, blue, red, blue, red]);
+    assert_eq!(m.resolved_stops(), [0.0, 0.25, 0.5, 0.75, 1.0]);
+
+    // Stops ride along, and stay sorted inside 0.0-1.0.
+    let s = LinearGradient::new([red, blue])
+        .stops([0.25, 0.75])
+        .tile_mode(TileMode::Repeat, 2);
+    assert_eq!(s.colors, [red, blue, red, blue]);
+    assert_eq!(s.resolved_stops(), [0.125, 0.375, 0.625, 0.875]);
+    for g in [r, m, s] {
+        let stops = g.resolved_stops();
+        assert!(stops.is_sorted(), "{stops:?}");
+        assert!(stops.iter().all(|s| (0.0..=1.0).contains(s)), "{stops:?}");
+        assert_eq!(stops.len(), g.colors.len());
+    }
+
+    // Nothing to repeat: one color, or none.
+    for g in [LinearGradient::new([red]), LinearGradient::new([])] {
+        let tiled = g.clone().tile_mode(TileMode::Repeat, 3);
+        assert_eq!(tiled.colors, g.colors);
+    }
+
+    // The same on all three kinds.
+    let radial = RadialGradient::new([red, blue]).tile_mode(TileMode::Mirror, 4);
+    let sweep = SweepGradient::new([red, blue]).tile_mode(TileMode::Mirror, 4);
+    assert_eq!(radial.colors, sweep.colors);
+    assert_eq!(radial.stops, sweep.stops);
+    assert_eq!(radial.colors, [red, blue, red, blue, red]);
+
+    // It draws what it says: red at the ends of a mirrored ramp, blue between.
+    let tiled = LinearGradient::new([Color::new(0xFFFF0000), Color::new(0xFF0000FF)])
+        .tile_mode(TileMode::Mirror, 2);
+    assert!(close(drawn(&tiled, 0.0), [255, 255, 0, 0], 1.0));
+    assert!(close(drawn(&tiled, 0.5), [255, 0, 0, 255], 1.0));
+    assert!(close(drawn(&tiled, 1.0), [255, 255, 0, 0], 1.0));
+}
+
 #[component]
 fn DecoUi(n: i32) -> Widget {
     let gradient = LinearGradient::new([Colors::BLUE, Colors::PURPLE])
