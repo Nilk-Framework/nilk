@@ -130,17 +130,26 @@ fn generate(project: &Project, runtime: &Path, out: &Path) -> Result<()> {
     let generated = out.join("nilk");
     std::fs::create_dir_all(&generated)?;
     crate::fonts::write_manifest(&faces, out)?;
-    let (icon_source, icon_setting) = if crate::icon::ios(&project.dir, app, ios, out)? {
-        (
-            "      # The app icon, from Nilk.toml.\n      - Assets.xcassets\n",
-            "        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon\n",
-        )
-    } else {
-        ("", "")
+    // The app icon and the splash screen share one asset catalog.
+    let has_icon = crate::icon::ios(&project.dir, app, ios, out)?;
+    let launch_screen = crate::splash::ios(&project.dir, project.config.splash.as_ref(), out)?;
+    crate::icon::finish_catalog(out, has_icon || launch_screen.is_some())?;
+    let catalog_source = match has_icon || launch_screen.is_some() {
+        true => {
+            "      # The app icon and splash screen, from Nilk.toml.\n      - Assets.xcassets\n"
+        }
+        false => "",
     };
+    let icon_setting = match has_icon {
+        true => "        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon\n",
+        false => "",
+    };
+    // An empty launch screen without `[splash]`, as iOS requires the key.
+    let launch_screen = launch_screen.unwrap_or_else(|| "        UILaunchScreen: {}\n".to_owned());
     let vars = [
-        ("icon_source", icon_source),
+        ("catalog_source", catalog_source),
         ("icon_setting", icon_setting),
+        ("launch_screen", launch_screen.as_str()),
         ("app_fonts", app_fonts.as_str()),
         ("url_types", url_types.as_str()),
         ("frameworks", parts.frameworks.as_str()),
