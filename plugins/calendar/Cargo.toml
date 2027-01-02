@@ -1,0 +1,28 @@
+[package]
+name = "nilk-calendar"
+description = "Add events to the user's calendar from Nilk apps, in the system's own editor."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords = ["mobile", "android", "ios", "nilk", "calendar"]
+categories = ["gui", "date-and-time"]
+readme = "README.md"
+
+[dependencies]
+nilk.workspace = true
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+nilk-test.workspace = true
+
+[package.metadata.nilk.plugin.android]
+class = "dev.nilk.plugins.calendar.CalendarPlugin"
+
+[package.metadata.nilk.plugin.ios]
+class = "NilkCalendarPlugin"
+frameworks = ["EventKit", "EventKitUI"]
+# Only iOS 15 and 16 ask; the app can set its own text in Nilk.toml.
+info = { NSCalendarsUsageDescription = "Adds events to your calendar" }

@@ -2672,6 +2672,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nilk-calendar"
+version = "0.0.14"
+dependencies = [
+ "nilk",
+ "nilk-test",
+ "serde",
+]
+
+[[package]]
 name = "nilk-clipboard"
 version = "0.0.14"
 dependencies = [
@@ -2977,6 +2986,7 @@ dependencies = [
  "nilk",
  "nilk-alert",
  "nilk-android",
+ "nilk-calendar",
  "nilk-clipboard",
  "nilk-crypto",
  "nilk-date-picker",

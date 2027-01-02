@@ -54,6 +54,7 @@ pub fn App() -> Widget {
     let toasted = use_signal(|| "…".to_string());
     let alerted = use_signal(|| "…".to_string());
     let picked = use_signal(|| None::<Result<String, String>>);
+    let event = use_signal(|| None::<Result<String, String>>);
     // Shows which action an alert or a sheet answered with.
     let show_choice = move |choice: Option<usize>| {
         alerted.set(match choice {
@@ -357,6 +358,27 @@ pub fn App() -> Widget {
                     });
                 }),
             ]),
+            Text(format!("Calendar: {}", show(event.get(), |s| s))),
+            Button(label: "Add an event", on_pressed: move |_| {
+                spawn_then(
+                    async {
+                        let day = nilk_date_picker::today().await?.add_days(1);
+                        nilk_calendar::open_editor(
+                            nilk_calendar::Event::new(
+                                "Dentist",
+                                (day, Time::new(9, 30)),
+                                (day, Time::new(10, 0)),
+                            )
+                            .location("12 Allen Ave")
+                            .notes("Added by Nilk"),
+                        )
+                        .await
+                    },
+                    move |r| {
+                        event.set(Some(r.map(|r| format!("{r:?}")).map_err(|e| e.to_string())))
+                    },
+                );
+            }),
             Button(label: "App settings", on_pressed: |_| {
                 spawn(async {
                     let _ = nilk_permissions::open_settings().await;

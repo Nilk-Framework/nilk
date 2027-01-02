@@ -47,6 +47,7 @@ export const SECTIONS: DocSection[] = [
       { slug: "plugins/secure-storage", title: "Secure storage", description: "nilk-secure-storage: secrets in the Android Keystore and the iOS Keychain." },
       { slug: "plugins/local-auth", title: "Local auth", description: "nilk-local-auth: fingerprint, Face ID and the device PIN or passcode." },
       { slug: "plugins/date-picker", title: "Date picker", description: "nilk-date-picker: the native date and time pickers, and the Date and Time types." },
+      { slug: "plugins/calendar", title: "Calendar", description: "nilk-calendar: add events to the user's calendar, in the system's own editor." },
       { slug: "plugins/http", title: "HTTP", description: "nilk-http: HTTP requests with JSON, in pure Rust." },
       { slug: "plugins/query", title: "Queries", description: "nilk-query: cached, shared and retried data fetching, like TanStack Query." },
       { slug: "plugins/network", title: "Network", description: "nilk-network: whether the device is online, and on Wi-Fi or a metered connection." },
