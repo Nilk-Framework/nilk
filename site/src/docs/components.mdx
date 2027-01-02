@@ -113,6 +113,40 @@ ui! {
 In `rsx!`, elements between the tags go to `child` or `children`:
 `<Card title="Today"><Text>"Water the plants"</Text></Card>`.
 
+## Generic components
+
+A component can take type parameters, with bounds or a `where` clause, for
+example a list of any item type:
+
+```rust
+#[component]
+fn Picker<T: Clone + PartialEq + Display + 'static>(
+    items: Vec<T>,
+    on_pick: EventHandler<T>,
+) -> Widget {
+    let buttons = items.into_iter().map(move |item| {
+        let on_pick = on_pick.clone();
+        Button::new()
+            .label(item.to_string())
+            .on_pressed(move |_| on_pick.call(item.clone()))
+    });
+    Column::new().children(buttons).into()
+}
+
+// Using it: `T` comes from the props.
+ui! { Picker(items: vec![1, 2, 3], on_pick: |n| nilk::log::info!("{n}")) }
+```
+
+- Props must be `Clone + PartialEq + 'static`, so a `T` in the props needs
+  those bounds.
+- A prop whose type names `T` takes exactly that type, without the `Into`
+  conversion other props have: pass a `Vec<T>`, not an array.
+- Set the prop that decides `T` before a closure that calls methods on it:
+  `items` before `on_pick`.
+- `Picker` of numbers and `Picker` of strings are different components:
+  switching from one to the other mounts a new one.
+- Const parameters (`const N: usize`) work too. Lifetimes don't.
+
 ## When a component re-renders
 
 A component renders once when it mounts, then again only when:
@@ -134,5 +168,3 @@ sends only the changes to the native views.
 - **Unmount**: its native views are removed, its effect cleanups run, and
   the signals and memos it created are freed. Tasks it started are
   cancelled (see [Async](/docs/async)).
-
-Components can't be generic yet.

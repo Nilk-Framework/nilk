@@ -847,8 +847,7 @@ xcrun simctl spawn booted log stream --level debug --predicate 'subsystem == "de
   its hook state and starts again from scratch on its next render.
 - **Runaway effects.** An effect that keeps writing the signals it reads
   stops after 100 flush rounds, with an error in the log.
-- **Components** can't be generic yet. Every prop must be `Clone +
-  PartialEq`.
+- **Components.** Every prop must be `Clone + PartialEq`.
 - **Events.** `on_pressed` is the only event, and only on `Button`.
   (Phase 3 adds gestures, text input and scrolling.)
 

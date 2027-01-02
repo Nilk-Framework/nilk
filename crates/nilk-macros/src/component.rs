@@ -8,11 +8,14 @@
 //! - `impl From<Name<Set, ..>> for Widget`, available only once every
 //!   required prop is set, with a readable error otherwise;
 //! - the render function, renamed `__Name_render`.
+//!
+//! A generic component's own parameters come first on each of these
+//! (`Name<T, ..>`), with their bounds.
 
-use proc_macro2::TokenStream;
-use quote::{format_ident, quote, quote_spanned};
+use proc_macro2::{TokenStream, TokenTree};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
-use syn::{Expr, FnArg, Ident, ItemFn, Pat, PatType, Type};
+use syn::{Expr, FnArg, GenericParam, Ident, ItemFn, Pat, PatType, Type};
 
 #[allow(clippy::large_enum_variant)] // see nilk-syntax
 enum PropDefault {
@@ -27,6 +30,9 @@ enum PropDefault {
 enum Setter {
     /// `impl Into<T>`.
     Into,
+    /// The type itself, for a type that names a generic parameter: the
+    /// compiler can't infer `T` through `impl Into<T>`.
+    Exact,
     /// `Option<T>` field: `impl Into<T>`, stored as `Some`.
     Option(Type),
     /// `EventHandler<T>`: a closure.
@@ -45,12 +51,23 @@ struct Field {
 
 pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
     let name = f.sig.ident.clone();
-    if !f.sig.generics.params.is_empty() {
+    if let Some(lifetime) = f.sig.generics.lifetimes().next() {
         return Err(syn::Error::new(
-            f.sig.generics.span(),
-            "generic components are not supported yet",
+            lifetime.span(),
+            "components cannot have lifetime parameters: props are `'static`",
         ));
     }
+    let type_params: Vec<Ident> = f
+        .sig
+        .generics
+        .params
+        .iter()
+        .filter_map(|p| match p {
+            GenericParam::Type(t) => Some(t.ident.clone()),
+            GenericParam::Const(c) => Some(c.ident.clone()),
+            GenericParam::Lifetime(_) => None,
+        })
+        .collect();
     if let Some(asyncness) = f.sig.asyncness {
         return Err(syn::Error::new(
             asyncness.span(),
@@ -111,6 +128,8 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
             Setter::Handler(arg)
         } else if last_segment_is(ty, "EventHandler") {
             Setter::Handler(syn::parse_quote!(()))
+        } else if mentions(ty.to_token_stream(), &type_params) {
+            Setter::Exact
         } else {
             Setter::Into
         };
@@ -135,6 +154,18 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
     let render = format_ident!("__{}_render", name);
     let field_names: Vec<_> = fields.iter().map(|f| &f.name).collect();
     let field_types: Vec<_> = fields.iter().map(|f| &f.ty).collect();
+
+    // The component's own parameters, before the ones that track props.
+    let own: Vec<_> = f.sig.generics.params.iter().collect();
+    let (_, own_args, own_where) = f.sig.generics.split_for_impl();
+    let own_turbofish = own_args.as_turbofish();
+    let own_predicates: Vec<_> = f
+        .sig
+        .generics
+        .where_clause
+        .iter()
+        .flat_map(|w| &w.predicates)
+        .collect();
 
     // One type parameter per required prop: `Unset` until its setter runs.
     let required: Vec<usize> = fields
@@ -161,6 +192,11 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
                 quote!(),
                 quote!(::nilk::EventHandler::new(value)),
             ),
+            Setter::Option(inner) if mentions(inner.to_token_stream(), &type_params) => (
+                quote!(#inner),
+                quote!(),
+                quote!(::std::option::Option::Some(value)),
+            ),
             Setter::Option(inner) => (
                 quote!(impl ::std::convert::Into<#inner>),
                 quote!(),
@@ -174,6 +210,10 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
                     quote!(<__I: ::std::iter::IntoIterator<Item: ::std::convert::Into<::nilk::Widget>>>),
                     store,
                 )
+            }
+            Setter::Exact => {
+                let ty = &field.ty;
+                (quote!(#ty), quote!(), quote!(value))
             }
             Setter::Into => {
                 let ty = &field.ty;
@@ -195,9 +235,9 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
                 });
                 quote_spanned! {span=>
                     #[allow(non_camel_case_types)]
-                    impl<#(#others),*> #name<#(#before),*> {
+                    impl<#(#own,)* #(#others),*> #name<#(#type_params,)* #(#before),*> #own_where {
                         #[doc = #doc]
-                        pub fn #fname #generics(self, value: #arg_ty) -> #name<#(#after),*> {
+                        pub fn #fname #generics(self, value: #arg_ty) -> #name<#(#type_params,)* #(#after),*> {
                             #name { #(#moves,)* __key: self.__key, __state: ::std::marker::PhantomData }
                         }
                     }
@@ -205,7 +245,7 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
             }
             None => quote_spanned! {span=>
                 #[allow(non_camel_case_types)]
-                impl<#(#params),*> #name<#(#params),*> {
+                impl<#(#own,)* #(#params),*> #name<#(#type_params,)* #(#params),*> #own_where {
                     #[doc = #doc]
                     pub fn #fname #generics(mut self, value: #arg_ty) -> Self {
                         self.#fname = ::std::option::Option::Some(#store);
@@ -257,11 +297,11 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
         #[doc = #props_doc]
         #[doc(hidden)]
         #[derive(::std::clone::Clone, ::std::cmp::PartialEq)]
-        #vis struct #props {
+        #vis struct #props<#(#own),*> #own_where {
             #(pub #field_names: #field_types,)*
         }
 
-        impl ::nilk::Properties for #props {
+        impl<#(#own),*> ::nilk::Properties for #props #own_args #own_where {
             fn memo_eq(&self, other: &Self) -> bool {
                 self == other
             }
@@ -271,7 +311,7 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
         #[doc = #doc]
         #[allow(non_camel_case_types)]
         #[must_use = "a widget does nothing until it is used in the tree"]
-        #vis struct #name<#(#param_defaults),*> {
+        #vis struct #name<#(#own,)* #(#param_defaults),*> #own_where {
             #(#field_names: ::std::option::Option<#field_types>,)*
             __key: ::std::option::Option<::std::string::String>,
             __state: ::std::marker::PhantomData<(#(#params,)*)>,
@@ -279,7 +319,7 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
 
         #(#marker_defs)*
 
-        impl #name<#(#all_unset),*> {
+        impl<#(#own),*> #name<#(#type_params,)* #(#all_unset),*> #own_where {
             #[allow(clippy::new_without_default)]
             pub fn new() -> Self {
                 #name {
@@ -291,7 +331,7 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
         }
 
         #[allow(non_camel_case_types)]
-        impl<#(#params),*> #name<#(#params),*> {
+        impl<#(#own,)* #(#params),*> #name<#(#type_params,)* #(#params),*> #own_where {
             /// Key for list diffing.
             pub fn key(mut self, key: impl ::std::fmt::Display) -> Self {
                 self.__key = ::std::option::Option::Some(key.to_string());
@@ -302,22 +342,32 @@ pub fn expand(mut f: ItemFn) -> syn::Result<TokenStream> {
         #(#setters)*
 
         #[allow(non_camel_case_types)]
-        impl<#(#params),*> ::std::convert::From<#name<#(#params),*>> for ::nilk::Widget
+        impl<#(#own,)* #(#params),*> ::std::convert::From<#name<#(#type_params,)* #(#params),*>> for ::nilk::Widget
         where
+            #(#own_predicates,)*
             #(#params: #markers,)*
         {
-            fn from(w: #name<#(#params),*>) -> ::nilk::Widget {
+            fn from(w: #name<#(#type_params,)* #(#params),*>) -> ::nilk::Widget {
                 let props = #props { #(#build_fields,)* };
-                ::nilk::component(#render, props).set_key(w.__key)
+                ::nilk::component(#render #own_turbofish, props).set_key(w.__key)
             }
         }
 
         #[allow(non_snake_case)]
         #[doc(hidden)]
-        fn #render(__props: #props) #output {
+        fn #render<#(#own),*>(__props: #props #own_args) #output #own_where {
             let #props { #(#field_names,)* } = __props;
             #block
         }
+    })
+}
+
+/// Whether `tokens` names one of `params`.
+fn mentions(tokens: TokenStream, params: &[Ident]) -> bool {
+    tokens.into_iter().any(|t| match t {
+        TokenTree::Ident(i) => params.contains(&i),
+        TokenTree::Group(g) => mentions(g.stream(), params),
+        _ => false,
     })
 }
 
